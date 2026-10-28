@@ -10,7 +10,7 @@ audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和
 """
 
 import json
-from datetime import datetime
+from datetime import date, datetime
 from functools import wraps
 from hashlib import sha256
 from io import BytesIO, StringIO
@@ -215,6 +215,58 @@ def annotate(ctx: typer.Context, path: Path):
     output(ledger(ctx).add_annotation(request).model_dump(mode="json"))
 
 
+@app.command("prepare-epu")
+@friendly_errors
+def prepare_epu(
+    source: Path,
+    nav: Path,
+    source_manifest: Annotated[
+        Path, typer.Option(help="下载来源清单，含真实 retrieved_at 和 SHA256")
+    ],
+    start_date: Annotated[str, typer.Option(help="研究起始净值日期 YYYY-MM-DD")],
+    end_date: Annotated[str, typer.Option(help="研究末尾净值日期 YYYY-MM-DD")],
+    destination: Annotated[Path, typer.Option(help="导出目录，必须尚不存在")],
+):
+    """将本地 EPU 历史序列按固定一日滞后对齐；只准备材料，不训练或登记预测。"""
+    from .epu import prepare_epu_features
+
+    if destination.exists():
+        raise ValueError("研究输出目录已存在，不能覆盖旧输入")
+    start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
+    if end < start:
+        raise ValueError("研究末尾日期不能早于起始日期")
+    nav_bytes = nav.read_bytes()
+    history = pd.read_csv(BytesIO(nav_bytes), dtype={"fund_code": str})
+    if not {"fund_code", "nav_date", "unit_nav"}.issubset(history):
+        raise ValueError("行情缺少 fund_code/nav_date/unit_nav")
+    dates = pd.to_datetime(history["nav_date"], format="%Y-%m-%d", errors="raise")
+    if dates.isna().any():
+        raise ValueError("行情净值日期不能缺失")
+    selected = history.loc[(dates.dt.date >= start) & (dates.dt.date <= end)].copy()
+    keys = selected[["fund_code", "nav_date"]].rename(columns={"nav_date": "base_nav_date"})
+    result = prepare_epu_features(source, read_json(source_manifest), keys)
+    files = {
+        "nav.csv": selected.to_csv(index=False).encode("utf-8"),
+        "features.csv": result["features"].to_csv(index=False).encode("utf-8"),
+    }
+    provenance = result["provenance"]
+    provenance["manifest"]["research_input"] = {
+        "nav_source_sha256": sha256(nav_bytes).hexdigest(),
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "exports_sha256": {name: sha256(payload).hexdigest() for name, payload in files.items()},
+    }
+    destination.mkdir(parents=True, exist_ok=False)
+    for name, payload in files.items():
+        (destination / name).write_bytes(payload)
+    (destination / "provenance.json").write_bytes(
+        json.dumps(provenance, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    )
+    output(
+        {"export_directory": str(destination), "feature_rows": len(keys), "provenance": provenance}
+    )
+
+
 @app.command("build-sentiment")
 @friendly_errors
 def build_sentiment(
@@ -381,6 +433,12 @@ def experiment(
     test_fraction: Annotated[float, typer.Option(min=0.01, max=0.49)] = 0.2,
     candidate_set: Annotated[str, typer.Option(help="default 或 extended")] = "default",
     evaluation_mode: Annotated[str, typer.Option(help="full 或 development_only")] = "full",
+    sentiment_time_mode: Annotated[
+        str, typer.Option(help="observed 或显式历史假设 archive_assumption")
+    ] = "observed",
+    archive_provenance: Annotated[
+        Path | None, typer.Option(help="历史档案来源及可用时间假设 JSON，不能用于正式推理")
+    ] = None,
 ):
     """运行 sklearn 时间顺序研究；所有结果保留为候选，不自动晋升。"""
     from .experiment import ExperimentError, run_experiment
@@ -392,8 +450,28 @@ def experiment(
         raise ValueError("模型文件已存在；请使用新实验路径")
     store = ledger(ctx)
     store.prepare_experiments()
-    history = read_history(nav)
-    features, provenance = resolve_sentiment(ctx, sentiment, sentiment_snapshot)
+    nav_bytes = nav.read_bytes()
+    history = pd.read_csv(BytesIO(nav_bytes), dtype={"fund_code": str})
+    if archive_provenance:
+        if sentiment_time_mode != "archive_assumption" or sentiment is None or sentiment_snapshot:
+            raise ValueError(
+                "档案来源仅能与 --sentiment CSV 和 --sentiment-time-mode archive_assumption 一起使用"
+            )
+        provenance = read_json(archive_provenance)
+        declared = provenance
+        for key in ("manifest", "research_input", "exports_sha256"):
+            declared = declared.get(key) if isinstance(declared, dict) else None
+        if not isinstance(declared, dict) or not {"nav.csv", "features.csv"}.issubset(declared):
+            raise ValueError("档案来源缺少 research_input.exports_sha256 中的 nav.csv/features.csv")
+        feature_bytes = sentiment.read_bytes()
+        for name, payload in (("nav.csv", nav_bytes), ("features.csv", feature_bytes)):
+            if declared[name] != sha256(payload).hexdigest():
+                raise ValueError(f"档案输入 {name} 的 SHA256 与准备清单不一致")
+        features = pd.read_csv(BytesIO(feature_bytes), dtype={"fund_code": str})
+    elif sentiment_time_mode == "archive_assumption":
+        raise ValueError("档案假设模式须显式提供 --archive-provenance JSON")
+    else:
+        features, provenance = resolve_sentiment(ctx, sentiment, sentiment_snapshot)
     try:
         result = run_experiment(
             history,
@@ -408,6 +486,7 @@ def experiment(
             test_fraction=test_fraction,
             candidate_set=candidate_set,
             evaluation_mode=evaluation_mode,
+            sentiment_time_mode=sentiment_time_mode,
         )
     except ExperimentError as exc:
         save_experiment_result(store, exc.record)

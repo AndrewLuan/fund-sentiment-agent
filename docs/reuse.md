@@ -15,6 +15,7 @@
 | 技术指标与非线性候选 | [ta](https://technical-analysis-library-in-python.readthedocs.io/en/latest/ta.html) 的 RSI/PPO/Bollinger；[sklearn HGB](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingClassifier.html) | 将单位净值作为 close 序列；固定候选参数并共享原有日期切分，不自行实现指标或树训练 | ta 为 MIT；候选入口 `extended`，效果单独记录 |
 | 时间相关的不确定性 | [arch StationaryBootstrap](https://bashtage.github.io/arch/bootstrap/timeseries-bootstraps.html) | 每日先汇总基金配对差异，再交给包计算区间；不自己写采样器 | arch 为 NCSA；入口 `compare`，只描述已有结果 |
 | 历史新闻归档结构审计 | [DuckDB CSV rejects](https://duckdb.org/docs/2.0/data/csv/reading_faulty_csv_files)、标准库 zipfile | 固定 GKG 27 列契约，完整保存坏行及定位；不写 CSV 修复器或额外下载器 | DuckDB 2.0.0，MIT；来源与实测限制见[历史舆情资料](historical-sentiment.md) |
+| 历史报纸不确定性因子 | [作者公开 EPU 指数](https://economicpolicyuncertaintyinchina.weebly.com/index.html)、pandas/openpyxl、numpy.log1p | 校验下载文件和页脚，按显式滞后精确匹配基金日期；复用已有 sklearn 实验入口 | 包版本锁定；指数未提供逐日历史版本，仅进入档案开发模式 |
 | 基金估值、回测和模拟账户 | 后续评估 [WealthAgent](https://github.com/hkwuks/WealthAgent) 的非 LLM 数据与计算 API | 为所需端点编写薄适配器；接入前检查完整调用链，确认不会启动其 LLM 功能 | GPL-3.0；已读部分源码，未部署、未验证成交或确认规则 |
 | Prompt 与 Skill 的候选优化 | 参考 [GEPA](https://github.com/gepa-ai/gepa) 的“候选—评分—反馈”接口；候选内容当前由 Codex 修改 | 评分函数输出数值和失败案例；项目保存候选内容、父版本与评估结果 | MIT；当前禁用其优化运行入口 |
 | 指标与小模型研究 | 参考 [RD-Agent](https://github.com/microsoft/RD-Agent) 的因子、模型、实验与反馈分工 | Codex 编写或修改候选；本地非 LLM 程序训练、预测和评分 | MIT；当前不启动 `fin_factor`、`fin_model` 或 `fin_quant` |
@@ -36,5 +37,6 @@ GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-A
 5. 新增技术指标和区间估计直接复用 `ta` 与 `arch`。本项目新增的是净值列映射、日期等权配对与结果字段；数据包不提供本项目的基金目标、留出规则或证据账本，因此只在这些领域边界增加适配。
 6. `sentiment.py` 复用 Pydantic 定义标注，pandas 计算比例和均值，已有 jsonlines/filelock 账本保存修订及 CSV/清单。当前包不掌握 Codex 实际何时理解材料、采用哪个标注方法，所以本项目补这部分时间和版本约束；没有添加情绪模型、embedding 或第二套检索框架。
 7. `gdelt.py` 使用 DuckDB 解析归档并输出拒绝表。pandas 的 Python `on_bad_lines` 回调不会拦截缺列短行，现成 GDELT 下载器也没有本项目所需的大小限制和完整坏行留证；因此仅补本地 ZIP 边界、GKG schema 和审计清单。未复制上游下载器，也未调用第三方摘要或情绪推理服务。
+8. `epu.py` 复用现成 Excel 读取、数值变换和精确日期关联，只补源文件契约、非数据行审计及时间假设。`experiment.py` 增加可用时间的明确语义，继续使用原候选、训练器、切分和指标，不为档案研究再建一套实验框架。CLI 消费端按同一批原始字节检查准备阶段的净值/因子哈希。
 
 第三方包 API 依据：[Pydantic](https://docs.pydantic.dev/latest/concepts/models/)、[Typer](https://typer.tiangolo.com/)、[jsonlines](https://jsonlines.readthedocs.io/en/latest/)、[filelock](https://py-filelock.readthedocs.io/en/latest/)、[sklearn Brier 指标](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.brier_score_loss.html)。依赖完整解析由 `uv.lock` 保存；没有将现成模型、通用文件解析或 Agent 框架重写进项目。WealthAgent、GEPA 和 RD-Agent 尚未安装或集成；若后续整合 WealthAgent 源码，需按实际用法处理 GPL-3.0 要求。

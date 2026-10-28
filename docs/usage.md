@@ -113,3 +113,29 @@ CSV 的 `observed_at` 取证据获取/登记、标注登记以及方法登记时
 `audit-gdelt` 接受已有 GKG ZIP，默认限制压缩包 15 MiB、解压内容 100 MiB，仅接收单个数据成员。新输出目录保存 `manifest.json`、`valid-records.csv`、`rejects.json`、`scans.json`；已有目录不覆盖。清单包含输入和输出哈希、解析参数、包版本和行数。
 
 有坏行时仍导出可检查的结果，但状态为 `partial`、退出码为 1。有效记录的内容重复不删除，破损记录不自动修复；不能将部分读取说成整个归档通过。损坏或超限 ZIP 直接拒绝。命令不下载数据，不训练模型；来源范围和时间限制见[历史舆情资料](historical-sentiment.md)。
+
+## 研究事后取得的日频指数
+
+先保留原始 EPU 工作簿和下载清单（`sha256`、`bytes`、带时区的真实 `retrieved_at`、来源 URL），再显式选择研究日期：
+
+```bash
+uv run fund-research prepare-epu data/epu.xlsx data/nav.csv \
+  --source-manifest data/epu-source.json \
+  --start-date 2015-01-01 --end-date 2022-06-17 \
+  --destination data/epu-prepared
+uv run fund-research experiment data/epu-prepared/nav.csv \
+  --hypothesis '检验滞后一天的报纸政策不确定性是否增加行情之外的信息' \
+  --sentiment data/epu-prepared/features.csv \
+  --archive-provenance data/epu-prepared/provenance.json \
+  --sentiment-time-mode archive_assumption \
+  --evaluation-mode development_only --min-train-dates 252 \
+  --model-output data/models/epu-development.joblib
+```
+
+准备命令复用 pandas/openpyxl，导出限定日期的 `nav.csv`、`features.csv` 和来源清单，保留输入/导出哈希；输出目录不得存在。当前 CLI 固定一个自然日滞后、上海时间中午假定可用、23:00 截止。Python 适配入口允许显式设置其他正整数自然日滞后与小时，研究前应另存协议。
+
+实验 CLI 从同一批字节读取并核对来源清单中 `manifest.research_input.exports_sha256` 的 `nav.csv` 与 `features.csv`；缺少哈希、文件改写或清单错配都会在训练前拒绝。哈希用于检查输入是否一致，不认证来源清单本身的真实性。
+
+档案特征列是 `fund_code,base_nav_date,source_date,assumed_available_at,cutoff_at` 和数值因子。不得混入 `observed_at` 或账本快照；默认 `observed` 模式不自动接受这类资料。实验逐行校验声明的日期/小时规则，仍复用原来的切分、清除跨界标签和评分。实际下载时间只是当前取得档案的时间，不能用时间假设补出当年的发布记录。
+
+目前档案模式仅支持 `default` 候选和 `development_only`，并保存 `archival_research_only` 限制；即使选中价格模型，该次产物也不能交给 `model-predict`。先使用开发结果判断是否值得补充真正可追溯的资料，不自动晋升。

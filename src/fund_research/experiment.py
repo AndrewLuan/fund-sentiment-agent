@@ -17,9 +17,14 @@
 # _training_sentiment_source 按实际开发样本筛选快照；_source_method_ids 仅检查声明的
 # 日期覆盖与方法 ID 完整性。推理双方声明完整时要求标注/聚合方法 ID 一致，否则拒绝；
 # 缺少来源时保持兼容并标为 unverified，matched 不表示真实性或签名认证。
+# sentiment_time_mode="archive_assumption" 仅允许开发研究：_archive_context 核对独立记录的
+# retrieved_at 与声明的自然日滞后/小时；_add_sentiment 用 source_date、assumed_available_at
+# 和 cutoff_at 校验假设，不接受混入 observed_at。假设不证明历史发布或修订版本可用。
+# 此模式生成的模型统一标记 archival_research_only，predict_model 拒绝进入现有推理入口。
 # ExperimentError 的 record 保存失败上下文，调用方可与成功返回值一样追加到实验账本。
 # 代码库关系：输入是数据适配层的 fund_code/nav_date/unit_nav DataFrame；可选舆情
-# 特征由当前 Codex 研究任务提供，必须携带 observed_at/cutoff_at。使用 joblib 保存
+# 特征由当前 Codex 研究任务提供；默认模式须携带 observed_at/cutoff_at，档案模式使用
+# 独立的假定可用时间与来源清单。使用 joblib 保存
 # 已在开发集拟合的模型、特征名和元数据；本文件不负责采集、调度、账本写入或预测发布。
 # 输入输出与副作用：返回可 JSON 序列化的实验记录；model_output 非空时写模型及其
 # 同路径 .json 清单。清单检查只识别格式和意外损坏，调用方仍须只提供项目自己生成、
@@ -70,6 +75,7 @@ TREE_PARAMETERS = {
 HISTORY_COLUMNS = ["fund_code", "nav_date", "unit_nav"]
 SENTIMENT_KEYS = ["fund_code", "base_nav_date"]
 SENTIMENT_TIMES = ["observed_at", "cutoff_at"]
+ARCHIVE_TIMES = ["assumed_available_at", "cutoff_at"]
 SENTIMENT_PROVENANCE_NOTE = "来源元数据仅是调用方或本地账本声明；其中任何 verified 字段均不构成签名认证、权限或时间校验豁免。"
 
 
@@ -161,19 +167,57 @@ def _aware_timestamp(value: Any, name: str) -> pd.Timestamp:
     return stamp.tz_convert("UTC")
 
 
+def _archive_context(provenance: dict | None) -> dict:
+    """校验可追溯的档案假设；下载时间不能充当历史可用时间。"""
+    if not isinstance(provenance, dict):
+        raise ValueError("档案模式必须提供 sentiment_provenance 来源对象")
+    if provenance.get("kind") != "historical_archive":
+        raise ValueError("档案模式来源 kind 必须为 historical_archive，不能混用账本快照")
+    if not isinstance(provenance.get("manifest"), dict) or not provenance["manifest"]:
+        raise ValueError("档案来源必须含非空 manifest")
+    retrieved_at = _aware_timestamp(provenance.get("retrieved_at"), "档案 retrieved_at")
+    if retrieved_at > pd.Timestamp.now(tz="UTC"):
+        raise ValueError("档案 retrieved_at 不能晚于当前时间")
+    assumption = provenance.get("availability_assumption")
+    if not isinstance(assumption, dict):
+        raise ValueError("档案来源必须声明 availability_assumption")
+    lag = assumption.get("lag_calendar_days")
+    hour = assumption.get("available_hour")
+    if not isinstance(lag, int) or isinstance(lag, bool) or lag < 1:
+        raise ValueError("档案 lag_calendar_days 必须为正整数")
+    if not isinstance(hour, int) or isinstance(hour, bool) or not 0 <= hour <= 23:
+        raise ValueError("档案 available_hour 必须为 0..23 的整数")
+    if assumption.get("timezone") != "Asia/Shanghai":
+        raise ValueError("档案 availability_assumption.timezone 必须为 Asia/Shanghai")
+    return {
+        "lag_calendar_days": lag,
+        "available_hour": hour,
+        "timezone": "Asia/Shanghai",
+    }
+
+
 def _add_sentiment(
-    samples: pd.DataFrame, sentiment: pd.DataFrame | None
+    samples: pd.DataFrame,
+    sentiment: pd.DataFrame | None,
+    *,
+    time_mode: str = "observed",
+    availability_assumption: dict | None = None,
 ) -> tuple[pd.DataFrame, list[str]]:
     if sentiment is None:
         return samples, []
     if not isinstance(sentiment, pd.DataFrame) or sentiment.empty:
         raise ValueError("提供的舆情特征必须是非空 DataFrame")
-    missing = set(SENTIMENT_KEYS + SENTIMENT_TIMES) - set(sentiment.columns)
+    archive = time_mode == "archive_assumption"
+    times = ARCHIVE_TIMES if archive else SENTIMENT_TIMES
+    metadata = SENTIMENT_KEYS + times + (["source_date"] if archive else [])
+    if archive and "observed_at" in sentiment:
+        raise ValueError("档案假设模式不能携带 observed_at；真实下载时间请保存在来源 retrieved_at")
+    if not archive and {"source_date", "assumed_available_at"}.intersection(sentiment.columns):
+        raise ValueError("档案时间字段需要显式 sentiment_time_mode=archive_assumption")
+    missing = set(metadata) - set(sentiment.columns)
     if missing:
         raise ValueError(f"舆情缺少字段: {sorted(missing)}")
-    features = [
-        column for column in sentiment.columns if column not in SENTIMENT_KEYS + SENTIMENT_TIMES
-    ]
+    features = [column for column in sentiment.columns if column not in metadata]
     if not features:
         raise ValueError("舆情至少需要一个数值特征")
     reserved = set(samples.columns) - set(SENTIMENT_KEYS)
@@ -183,12 +227,29 @@ def _add_sentiment(
     frame["base_nav_date"] = _date_column(frame["base_nav_date"], "base_nav_date")
     if frame[SENTIMENT_KEYS].isna().any().any() or frame.duplicated(SENTIMENT_KEYS).any():
         raise ValueError("舆情每个基金/基础日期只能有一行汇总特征，且关联键不能缺失")
-    for name in SENTIMENT_TIMES:
+    for name in times:
         frame[name] = pd.to_datetime(
             [_aware_timestamp(value, name) for value in frame[name]], utc=True
         )
-    if (frame["observed_at"] > frame["cutoff_at"]).any():
-        raise ValueError("舆情 observed_at 晚于 cutoff_at，存在未来信息")
+    available_field = "assumed_available_at" if archive else "observed_at"
+    if (frame[available_field] > frame["cutoff_at"]).any():
+        raise ValueError(f"舆情 {available_field} 晚于 cutoff_at，存在未来信息")
+    if archive:
+        if availability_assumption is None:
+            raise ValueError("缺少已校验的档案 availability_assumption")
+        frame["source_date"] = _date_column(frame["source_date"], "source_date")
+        assumed_dates = frame["source_date"] + np.timedelta64(
+            availability_assumption["lag_calendar_days"], "D"
+        )
+        if (assumed_dates != frame["base_nav_date"]).any():
+            raise ValueError("档案 source_date 加声明的自然日滞后必须等于 base_nav_date")
+        expected_available = (
+            (assumed_dates + np.timedelta64(availability_assumption["available_hour"], "h"))
+            .dt.tz_localize(availability_assumption["timezone"])
+            .dt.tz_convert("UTC")
+        )
+        if (frame["assumed_available_at"] != expected_available).any():
+            raise ValueError("档案 assumed_available_at 与声明的可用日期/小时不一致")
     for name in features:
         frame[name] = pd.to_numeric(frame[name], errors="raise").astype(float)
         if np.isinf(frame[name]).any():
@@ -397,6 +458,7 @@ def run_experiment(
     candidate_set: str = "default",
     evaluation_mode: str = "full",
     sentiment_provenance: dict | None = None,
+    sentiment_time_mode: str = "observed",
 ) -> dict[str, Any]:
     """按时间比较候选；失败抛出带完整失败记录的 ExperimentError。"""
     started = time.monotonic()
@@ -407,6 +469,10 @@ def run_experiment(
         "mode": "historical_replay",
         "candidate_set": candidate_set,
         "evaluation_mode": evaluation_mode,
+        "sentiment_time_mode": sentiment_time_mode,
+        "usage_restriction": "archival_research_only"
+        if sentiment_time_mode == "archive_assumption"
+        else "candidate_only",
         "sentiment_provenance": deepcopy(sentiment_provenance)
         if sentiment_provenance is not None
         else {"kind": "caller_supplied_timestamps" if sentiment is not None else "not_provided"},
@@ -433,10 +499,18 @@ def run_experiment(
             "random_state": 0,
             "candidate_set": candidate_set,
             "evaluation_mode": evaluation_mode,
+            "sentiment_time_mode": sentiment_time_mode,
         },
         "candidates": [],
         "promotion": "candidate_only",
     }
+    if sentiment_time_mode == "archive_assumption":
+        record["point_in_time_status"] = "historical_archive_assumption"
+        record["archive_provenance"] = deepcopy(sentiment_provenance)
+        record["limitations"].append(
+            "档案的 source_date 与 assumed_available_at 仅描述实验假设，不证明历史发布或修订版本可用；"
+            "真实 retrieved_at 独立记录，滞后不能排除归档修订、回填或标准化影响。"
+        )
 
     def check_budget() -> None:
         if time.monotonic() - started > max_seconds:
@@ -447,6 +521,27 @@ def run_experiment(
             raise ValueError("candidate_set 必须为 default 或 extended")
         if evaluation_mode not in {"full", "development_only"}:
             raise ValueError("evaluation_mode 必须为 full 或 development_only")
+        if sentiment_time_mode not in {"observed", "archive_assumption"}:
+            raise ValueError("sentiment_time_mode 必须为 observed 或 archive_assumption")
+        if (
+            sentiment_time_mode == "observed"
+            and isinstance(sentiment_provenance, dict)
+            and sentiment_provenance.get("kind") == "historical_archive"
+        ):
+            raise ValueError(
+                "historical_archive 来源需要显式 sentiment_time_mode=archive_assumption"
+            )
+        availability_assumption = None
+        if sentiment_time_mode == "archive_assumption":
+            if evaluation_mode != "development_only":
+                raise ValueError("档案假设模式仅允许 evaluation_mode=development_only")
+            if candidate_set != "default":
+                raise ValueError("档案假设模式仅允许接入外部因子的 candidate_set=default")
+            if sentiment is None:
+                raise ValueError("档案假设模式必须提供档案特征")
+            availability_assumption = _archive_context(sentiment_provenance)
+            record["availability_assumption"] = availability_assumption
+            record["parameters"]["availability_assumption"] = availability_assumption
         if not isinstance(n_splits, int) or isinstance(n_splits, bool) or n_splits < 2:
             raise ValueError("n_splits 必须为不小于 2 的整数")
         if not 0 < test_fraction < 0.5:
@@ -473,7 +568,12 @@ def run_experiment(
             )
             record["versions"]["ta"] = version("ta")
         else:
-            samples, sentiment_features = _add_sentiment(build_features(history), sentiment)
+            samples, sentiment_features = _add_sentiment(
+                build_features(history),
+                sentiment,
+                time_mode=sentiment_time_mode,
+                availability_assumption=availability_assumption,
+            )
             record["sentiment_status"] = "used" if sentiment is not None else "not_provided"
         record["data_hashes"]["samples"] = _frame_hash(samples)
         dates = np.sort(samples["base_nav_date"].unique())
@@ -701,6 +801,8 @@ def run_experiment(
                     "feature_columns": selected["feature_columns"],
                     "estimator": selected["estimator"],
                     "estimator_parameters": selected["estimator_parameters"],
+                    "sentiment_time_mode": sentiment_time_mode,
+                    "availability_assumption": availability_assumption,
                 },
                 sort_keys=True,
             ).encode()
@@ -712,6 +814,10 @@ def run_experiment(
                 "candidate_name": selected["name"],
                 "candidate_set": candidate_set,
                 "evaluation_mode": evaluation_mode,
+                "sentiment_time_mode": sentiment_time_mode,
+                "usage_restriction": record["usage_restriction"],
+                "availability_assumption": availability_assumption,
+                "archive_provenance": record.get("archive_provenance"),
                 "estimator": selected["estimator"],
                 "estimator_parameters": selected["estimator_parameters"],
                 "feature_spec": {
@@ -792,6 +898,13 @@ def predict_model(
         or manifest.get("version") != 1
     ):
         raise ValueError("模型清单格式不属于本项目支持的生成版本")
+    if (
+        manifest.get("usage_restriction") == "archival_research_only"
+        or manifest.get("sentiment_time_mode") == "archive_assumption"
+    ):
+        raise ValueError(
+            "archival_research_only 模型只能用于历史档案研究，不能进入现有前向推理入口"
+        )
     model_bytes = path.read_bytes()
     model_sha256 = hashlib.sha256(model_bytes).hexdigest()
     if model_sha256 != manifest.get("model_sha256"):
@@ -813,9 +926,20 @@ def predict_model(
         "recommendation_basis",
         "training_sentiment_provenance",
         "sentiment_provenance_note",
+        "sentiment_time_mode",
+        "usage_restriction",
+        "availability_assumption",
+        "archive_provenance",
     ):
         if field in manifest and bundle.get(field) != manifest[field]:
             raise ValueError(f"模型与清单中的 {field} 不一致")
+    if (
+        bundle.get("usage_restriction") == "archival_research_only"
+        or bundle.get("sentiment_time_mode") == "archive_assumption"
+    ):
+        raise ValueError(
+            "archival_research_only 模型只能用于历史档案研究，不能进入现有前向推理入口"
+        )
     if bundle.get("trained_on_test") is not False:
         raise ValueError("模型缺少仅开发集训练的标记")
     feature_columns = bundle["feature_columns"]

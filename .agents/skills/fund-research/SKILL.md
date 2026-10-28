@@ -41,6 +41,8 @@ description: 在本项目内使用 Codex 搜集基金相关广域舆情，结合
 
 若研究需要旧新闻，先读[历史资料核验](../../../docs/historical-sentiment.md)。本地 GKG ZIP 可用 `audit-gdelt` 检查；坏行输出 `partial` 并保留诊断，不能悄悄跳过后声称整个归档通过。供应商处理批次不能替代本项目 `observed_at`，结构通过也不能证明历史时点可用。
 
+需要使用事后下载的日频指数时，保留真实 `retrieved_at`，另行声明 `source_date` 与 `assumed_available_at`。`prepare-epu` 可复用公开报纸不确定性序列；它不代表看空比例。档案资料须显式选择 `archive_assumption` 与 `development_only`，消费端核对准备清单的输入哈希。时间假设不能证明历史发布版本，其产物只用于档案研究，不进入现有正式推理入口。
+
 实验的成功和失败都保存。账本发现测试基金/日期已评估时标为 `development_reuse`；该结果只能继续指导开发。后续候选用 `experiment --evaluation-mode development_only` 比较开发折，保留新的未见日期。需要现成非线性与技术指标对照时选 `--candidate-set extended`；该组只使用行情，不接入舆情。`compare` 对既有测试结果计算日期块配对区间，不能借此重新选择候选。
 
 候选默认不自动晋升，待前向资料与晋升规则具备后再采用。开发主要指标未优于频率基线时保留基线结论，不用略高准确率代替概率评分。当前没有已启用日程；Codex 原生长期任务在后续指定时间后设置。

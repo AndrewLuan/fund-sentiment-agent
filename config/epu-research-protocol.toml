@@ -1,0 +1,41 @@
+# 在查看 EPU 候选指标前固定。原探针与补充时间假设保存在本地 autoresearch 日志。
+# 这是事后取得的报纸不确定性指数，只作历史开发研究，不代表实际历史可用快照。
+[cohort]
+fund_codes = ["000001", "000051", "110022", "161725"]
+start_date = "2015-01-01"
+end_date = "2022-06-17"
+reserved_from = "2026-01-01"
+
+[source]
+name = "Huang-Luk Daily China EPU"
+url = "https://economicpolicyuncertaintyinchina.weebly.com/uploads/1/2/2/7/122762465/cnepu_daily_18_june_2022_updated.xlsx"
+sha256 = "2c5d6c1d8adb31aa78dc751d786156ecced583c4c936f5a92757d30db34f3420"
+historical_publication_times_verified = false
+historical_vintages_available = false
+
+[availability_assumption]
+lag_calendar_days = 1
+available_hour = 12
+timezone = "Asia/Shanghai"
+cutoff_hour = 23
+join = "exact_source_date_no_fill"
+
+[features]
+columns = ["log_epu"]
+transform = "numpy.log1p(CNEPU_Daily)"
+meaning = "newspaper_economic_policy_uncertainty_not_positive_negative_sentiment"
+
+[evaluation]
+sentiment_time_mode = "archive_assumption"
+candidate_set = "default"
+candidates = ["price_only", "price_plus_sentiment"]
+evaluation_mode = "development_only"
+n_splits = 3
+test_fraction = 0.2
+min_train_dates = 252
+primary_metric = "brier_score"
+weighting = "equal_target_dates"
+baseline = "train_fold_up_frequency"
+max_seconds = 1200
+promote_automatically = false
+usage_restriction = "archival_research_only"
