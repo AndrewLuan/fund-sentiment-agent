@@ -208,6 +208,20 @@ uv run fund-research experiment data/epu-prepared/nav.csv \
 
 目前档案模式仅支持 `default` 候选和 `development_only`，并保存 `archival_research_only` 限制；即使选中价格模型，该次产物也不能交给 `model-predict`。先使用开发结果判断是否值得补充真正可追溯的资料，不自动晋升。
 
+来源时间出现明确问题时，在新的来源清单中记录 `temporal_integrity`，保留旧清单原样。例如：
+
+```json
+{
+  "temporal_integrity": {
+    "status": "challenged",
+    "reason": "原条目日期与可核对事件冲突，尚未查清原因",
+    "evidence_refs": ["data/source-review/row-and-event-evidence.json"]
+  }
+}
+```
+
+`status` 只接受 `unverified`、`challenged`、`rejected`；后两项须有非空原因和证据引用。准备及导出入口、档案实验入口会检查整个清单，包括集合中的单个文件；任一来源被质疑或拒绝，就不导出特征、不进入训练。引用按原文保存，不自动访问。缺字段的旧资料仍按未验证处理，只能在原有档案限制内研究。登记方法不能解除来源问题；此检查也不会自动识别错配或追溯撤销未携带新标记的旧副本。
+
 ## 研究本地新闻标题
 
 `prepare-titles` 接受 CMIN 中文标题工作簿的本地清单，不负责下载。清单为 JSON 对象，`format` 固定为 `fund-research-cmin-source-manifest`、`status` 为 `completed`，`sources` 是非空数组。每项提供 `xlsx_path`、`repository_path`、完整 `commit_sha`、`git_blob_sha`、`sha256`、`bytes`、真实 `retrieved_at` 和来源 `url`；相对文件路径以清单所在目录为准。只有全部选定文件齐全后才能声明完成，程序不会替换或跳过坏文件。

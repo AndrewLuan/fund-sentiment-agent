@@ -26,6 +26,8 @@
 # retrieved_at 与声明的自然日滞后/小时；_add_sentiment 用 source_date、assumed_available_at
 # 和 cutoff_at 校验假设，不接受混入 observed_at。假设不证明历史发布或修订版本可用。
 # 此模式生成的模型统一标记 archival_research_only，predict_model 拒绝进入现有推理入口。
+# _archive_context 还通过 models 检查整个来源对象的显式 temporal_integrity；嵌套来源
+# challenged/rejected 在特征构造和 fit 前失败，方法注册不解除该判断；缺标记仍仅为未验证。
 # candidate_set="event_mask" 显式比较原价格与事件遮蔽价格；先固定 build_features 样本，
 # 再调用 event_features.mask_event_features 增列，不改变标签、预热、切分或评分。事件
 # 档案、特征方法元数据及事件模块源码指纹独立保存并参与方法标识；本模式仅开发研究，
@@ -69,6 +71,8 @@ from sklearn.model_selection import TimeSeriesSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
+
+from .models import check_temporal_integrity
 
 PRICE_FEATURES = ["return_1", "return_3", "return_5", "volatility_5"]
 TECHNICAL_FEATURES = ["rsi_14", "ppo_12_26", "bollinger_position_20", "bollinger_width_20"]
@@ -180,6 +184,7 @@ def _archive_context(provenance: dict | None) -> dict:
     """校验可追溯的档案假设；下载时间不能充当历史可用时间。"""
     if not isinstance(provenance, dict):
         raise ValueError("档案模式必须提供 sentiment_provenance 来源对象")
+    check_temporal_integrity(provenance, location="archive_provenance")
     if provenance.get("kind") != "historical_archive":
         raise ValueError("档案模式来源 kind 必须为 historical_archive，不能混用账本快照")
     if not isinstance(provenance.get("manifest"), dict) or not provenance["manifest"]:

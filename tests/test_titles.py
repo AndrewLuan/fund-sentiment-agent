@@ -5,6 +5,7 @@
 # 代码库关系：仅调用 titles 公开函数及 experiment 的纯档案校验/合并 helper；不调用训练器。
 # 输入输出与副作用：openpyxl 在 tmp_path 写合成工作簿，返回结构与输入清单做深拷贝核对；
 # 全部测试无网络、LLM、真实基金资料或正式预测；不把本地摘要当作签名认证。
+# 多文件来源和既有 audit 的显式时间质疑均在特征准备前阻断，未验证声明原样传递。
 
 import hashlib
 import json
@@ -52,6 +53,37 @@ def _source(tmp_path, rows=None, *, name="one", extra_sheet=False):
 
 def _keys(dates=("2018-01-02", "2018-01-03", "2018-01-04")):
     return pd.DataFrame({"fund_code": ["000001"] * len(dates), "base_nav_date": list(dates)})
+
+
+def test_nested_second_source_temporal_issue_blocks_before_reading_any_workbook(
+    tmp_path, monkeypatch
+):
+    sources = [_source(tmp_path), _source(tmp_path, name="two")]
+    sources[1]["temporal_integrity"] = {
+        "status": "rejected",
+        "reason": "synthetic mismatch",
+        "evidence_refs": ["evidence.json"],
+    }
+    monkeypatch.setattr(
+        titles, "_read_rows", lambda *a: pytest.fail("blocked source must not parse")
+    )
+    with pytest.raises(ValueError, match=r"sources\[1\].temporal_integrity"):
+        read_cmin_titles(sources)
+
+
+def test_prepared_title_audit_cannot_bypass_explicit_temporal_issue(tmp_path):
+    source = _source(tmp_path)
+    source["temporal_integrity"] = {
+        "status": "unverified",
+        "reason": " still unknown ",
+        "evidence_refs": ["local/unread.json"],
+    }
+    archive = read_cmin_titles([source])
+    prepared = prepare_title_features(archive, _keys())
+    assert prepared["provenance"]["manifest"]["title_archive_audit"]["files"][0]["source"] == source
+    archive["audit"]["files"][0]["source"]["temporal_integrity"]["status"] = "challenged"
+    with pytest.raises(ValueError, match="来源时间判断阻止研究"):
+        prepare_title_features(archive, _keys())
 
 
 def test_read_keeps_source_order_original_rows_duplicates_and_complete_provenance(tmp_path):

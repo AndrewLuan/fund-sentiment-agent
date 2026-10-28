@@ -10,6 +10,8 @@
 # source_date 精确等于基准日减自然日 lag，假定可用时刻为基准日 available_hour 整点，
 # cutoff_at 固定基准日上海时间 23:00。provenance 保留真实 retrieved_at、原始下载
 # 清单、行审计及本方法源码哈希；这些时间是假设，不生成 observed_at 或历史已核验标签。
+# 来源清单中的显式 temporal_integrity 由 models 统一检查；质疑或拒绝状态在解析前阻断，
+# 未验证状态原样保留，缺字段不自动补为可信，证据引用只作文本留存。
 
 from __future__ import annotations
 
@@ -24,6 +26,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .models import check_temporal_integrity
+
 _TIMEZONE = "Asia/Shanghai"
 _KNOWN_FOOTER = "18 June 2022 updated"
 _KEY_COLUMNS = ["fund_code", "base_nav_date"]
@@ -33,6 +37,7 @@ def _source_manifest(raw: bytes, manifest: dict[str, Any]) -> tuple[str, str]:
     """校验下载清单；返回实际 SHA256 与带时区的下载时间。"""
     if not isinstance(manifest, dict):
         raise ValueError("source_manifest 必须是下载清单对象")
+    check_temporal_integrity(manifest, location="source_manifest")
     expected = manifest.get("sha256")
     if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
         raise ValueError("下载清单必须含完整 sha256")

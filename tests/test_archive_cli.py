@@ -4,6 +4,7 @@
 检查实际下载时间不会被改成历史观察时间，数据哈希可复核，研究模型不能正式推理。
 准备后的净值/因子改写、错配清单或缺少导出哈希必须在拟合前拒绝。
 全部数据来自固定公式，不联网、不使用真实基金记录、不启用日程或 LLM。
+显式的来源时间质疑须在 prepare-epu 导出前阻断，已有字节哈希不能覆盖这一判断。
 """
 
 import json
@@ -16,6 +17,57 @@ import pytest
 from typer.testing import CliRunner
 
 from fund_research.cli import app
+
+
+def test_epu_temporal_issue_does_not_export(tmp_path):
+    source = tmp_path / "index.xlsx"
+    pd.DataFrame({"Date": ["2020.01.01"], "CNEPU_Daily": [100]}).to_excel(
+        source, index=False, sheet_name="CNEPU_Daily"
+    )
+    manifest = tmp_path / "source.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "sha256": sha256(source.read_bytes()).hexdigest(),
+                "bytes": source.stat().st_size,
+                "retrieved_at": "2024-01-01T00:00:00Z",
+                "temporal_integrity": {
+                    "status": "challenged",
+                    "reason": "synthetic time conflict",
+                    "evidence_refs": ["local/issue.json"],
+                },
+            }
+        )
+    )
+    nav = tmp_path / "nav.csv"
+    pd.DataFrame({"fund_code": ["000001"], "nav_date": ["2020-01-02"], "unit_nav": [1]}).to_csv(
+        nav, index=False
+    )
+    destination = tmp_path / "prepared"
+    config = Path(__file__).resolve().parents[1] / "config/project.toml"
+    result = CliRunner().invoke(
+        app,
+        [
+            "--config",
+            str(config),
+            "--data-dir",
+            str(tmp_path / "ledger"),
+            "prepare-epu",
+            str(source),
+            str(nav),
+            "--source-manifest",
+            str(manifest),
+            "--start-date",
+            "2020-01-02",
+            "--end-date",
+            "2020-01-02",
+            "--destination",
+            str(destination),
+        ],
+    )
+    assert result.exit_code != 0
+    assert "temporal_integrity" in result.output
+    assert not destination.exists()
 
 
 @pytest.mark.parametrize("change", [None, "nav", "features", "wrong_manifest", "missing_hashes"])

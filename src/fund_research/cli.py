@@ -11,6 +11,8 @@ search-run 登记实际检索调用及可见结果，evidence 可引用具体结
 audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和全部解析拒绝项。
 prepare-epu/prepare-titles 共用本地净值裁剪与带哈希的导出交接；标题适配只计算字面词频，
 来源路径相对调用者提供的清单解析，完整清单进入 provenance，不下载或补齐缺失文件。
+prepare-titles 检查集合及各文件的显式来源时间状态；共用导出入口再次检查完整 provenance，
+challenged/rejected 不写出特征目录，未验证声明原样保留，方法登记仍可用于记录问题。
 fetch-events 仅取得基金事件页；audit-nav 将本地事件来源与指定区间净值关联，保留原始目标。
 只负责参数和文件交接，不自行搜索、不调用 LLM、不创建定时任务。配置路径决定项目根，
 --data-dir 可让演练写到独立输出目录。输入错误以非零退出码返回，输出采用 JSON。
@@ -28,7 +30,13 @@ import pandas as pd
 import typer
 
 from .ledger import Ledger
-from .models import EvidenceInput, ForecastInput, SearchRunInput, load_settings
+from .models import (
+    EvidenceInput,
+    ForecastInput,
+    SearchRunInput,
+    check_temporal_integrity,
+    load_settings,
+)
 from .sentiment import AnnotationInput, SnapshotInput
 
 app = typer.Typer(no_args_is_help=True, help="Codex 基金研究工具；不调用额外 LLM。")
@@ -365,6 +373,7 @@ def _archive_history(nav: Path, start_date: str, end_date: str):
 
 def _export_archive(destination: Path, selected: pd.DataFrame, result: dict, research_input: dict):
     """导出当前准备结果及哈希；消费端沿用 experiment 的同字节检查，不覆盖旧目录。"""
+    check_temporal_integrity(result["provenance"], location="archive_provenance")
     files = {
         "nav.csv": selected.to_csv(index=False).encode("utf-8"),
         "features.csv": result["features"].to_csv(index=False).encode("utf-8"),
@@ -436,6 +445,7 @@ def prepare_titles(
         or not manifest["sources"]
     ):
         raise ValueError("标题来源清单须声明正确 format、completed 状态及非空 sources")
+    check_temporal_integrity(manifest, location="collection_manifest")
     sources = []
     for source in manifest["sources"]:
         if (

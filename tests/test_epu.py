@@ -5,6 +5,7 @@
 # 工作簿和 pandas 断言返回特征，不调用实验训练器、网络、CLI 或额外模型。
 # 输入输出与副作用：仅在 pytest tmp_path 写合成文件；测试真实时间只用于拒绝未来下载，
 # 成功路径使用固定过去时间，并验证调用者 DataFrame 和下载清单未被修改。
+# 显式来源时间判断须在工作簿解析前阻断；未验证判断完整保留，不访问所列证据引用。
 
 import hashlib
 import json
@@ -126,6 +127,30 @@ def test_configurable_positive_calendar_lag_and_hour(tmp_path):
     assert row["assumed_available_at"] == pd.Timestamp("2015-01-04T00:00:00+08:00")
     assert row["log_epu"] == pytest.approx(np.log1p(99))
     assert result["provenance"]["availability_assumption"]["lag_calendar_days"] == 2
+
+
+@pytest.mark.parametrize("status", ["challenged", "rejected"])
+def test_temporal_issue_blocks_epu_before_parsing(tmp_path, keys, monkeypatch, status):
+    path, manifest = _workbook(tmp_path)
+    manifest["temporal_integrity"] = {
+        "status": status,
+        "reason": "synthetic mismatch",
+        "evidence_refs": ["local/report.json"],
+    }
+    monkeypatch.setattr(epu, "_read_index", lambda *a: pytest.fail("blocked source must not parse"))
+    with pytest.raises(ValueError, match="来源时间判断阻止研究"):
+        prepare_epu_features(path, manifest, keys)
+
+
+def test_unverified_epu_assessment_preserved(tmp_path, keys):
+    path, manifest = _workbook(tmp_path)
+    manifest["temporal_integrity"] = {
+        "status": "unverified",
+        "reason": " still unknown ",
+        "evidence_refs": ["local/unread.json"],
+    }
+    result = prepare_epu_features(path, manifest, keys)
+    assert result["provenance"]["manifest"]["source_manifest"] == manifest
 
 
 def test_key_column_order_does_not_change_features(tmp_path, keys):

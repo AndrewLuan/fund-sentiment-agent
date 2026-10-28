@@ -45,6 +45,7 @@ GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-A
 8. `epu.py` 复用现成 Excel 读取、数值变换和精确日期关联，只补源文件契约、非数据行审计及时间假设。`experiment.py` 增加可用时间的明确语义，继续使用原候选、训练器、切分和指标，不为档案研究再建一套实验框架。CLI 消费端按同一批原始字节检查准备阶段的净值/因子哈希。
 9. `titles.py` 复用 pandas/openpyxl、既有来源哈希和基金日期键校验，只补 CMIN 三列标题契约、字面包含比例与无记录日语义。`prepare-titles` 与 `prepare-epu` 共用净值裁剪、导出及消费端检查；无需另写训练器、分词器或情绪模型。
 10. 检索账本补充可选 `raw_response`，因为结构化结果无法保留手工转录遗漏的工具文本。复用 Pydantic 校验和标准库哈希，不新增解析器；原文、字节数和指纹共同保存，但不据此认证搜索覆盖率或结果清单完整性。
+11. 来源日期与内容发生冲突时，仅有哈希和格式校验不足以决定能否继续研究。复用 Pydantic 定义显式 `temporal_integrity` 状态，在现有准备、导出和实验入口检查嵌套来源；质疑或拒绝状态阻止训练。它只执行已记录的判断，不增加时间真实性模型或另建审核系统。
 
 另外核验了两个新闻采集候选。CNEquity 的新闻目录明确将 `news_headlines` 标为 `snapshot_only`；`flash_news_wire` 是同一来源的视图。按日期查股票新闻仍从最新页面向前翻，最多 100 页，不能保证十年历史。它保留原响应及 UTC 获取时间的契约可参考，但规范化入口硬编码去重，不能直接代替本项目保留重复的输入。仓库为 Apache-2.0；当前未安装。[目录](https://github.com/rootSunc/CNEquity/blob/main/docs/zh/datasets/catalog.md)、[采集入口](https://github.com/rootSunc/CNEquity/blob/main/src/cnequity/adapters/eastmoney/news_feed.py)
 

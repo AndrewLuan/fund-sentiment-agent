@@ -14,6 +14,8 @@
 # 零记录日仅在声明的 2018–2021 来源日历内补 count=0，五词 share 保持 NaN；这不代表
 # 全网无新闻。source_date=base-lag，假定可用时刻为基准日上海整点，cutoff 固定 23:00；
 # retrieved_at 仅保存真实获取时间，归档没有历史 vintage，不伪造 observed_at。
+# models.check_temporal_integrity 在读取来源和消费既有 audit 时检查全部嵌套来源判断；
+# 任一 challenged/rejected 均阻止特征准备，未验证声明在原 audit/provenance 中原样保留。
 
 from __future__ import annotations
 
@@ -31,6 +33,7 @@ import pandas as pd
 from pydantic import HttpUrl
 
 from .epu import _keys, _source_manifest
+from .models import check_temporal_integrity
 
 TITLE_WORDS = ("快跑", "恐慌", "暴跌", "大跌", "下跌")
 TITLE_FEATURES = ["title_log_count", *[f"literal_title_share_{word}" for word in TITLE_WORDS]]
@@ -161,6 +164,7 @@ def read_cmin_titles(sources: list[dict]) -> dict[str, Any]:
     """按来源和工作表行序保留全部标题；字节、日期或来源不符时拒绝输出。"""
     if not isinstance(sources, list) or not sources:
         raise ValueError("sources 必须是非空来源清单列表")
+    check_temporal_integrity(sources, location="sources")
     frames, files, paths = [], [], set()
     for source in sources:
         raw, saved = _source(source)
@@ -190,6 +194,7 @@ def _checked_archive(archive: dict) -> tuple[pd.DataFrame, dict]:
     if not isinstance(archive, dict) or not isinstance(archive.get("audit"), dict):
         raise ValueError("archive 必须来自 read_cmin_titles，含 rows 与 audit")
     rows, audit = archive.get("rows"), deepcopy(archive["audit"])
+    check_temporal_integrity(audit, location="title_archive.audit")
     if (
         not isinstance(rows, pd.DataFrame)
         or rows.empty

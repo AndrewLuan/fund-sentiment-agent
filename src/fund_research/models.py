@@ -12,6 +12,9 @@ Evidence、Forecast、Method、Outcome 增加由账本生成的时间和身份�
 Settings/load_settings 读取项目 TOML，限制工具只在当前 Codex 内使用非 LLM 能力。
 所有时间必须有时区；净值日期与公布时间分开，日期相邻性由结算模块依据输入行情检查。
 本文件无网络和持久化副作用；ledger/cli 使用这些类型，实验结果采用 JSON 字典存档。
+TemporalIntegrity 记录显式的来源时间质疑；check_temporal_integrity 检查嵌套清单中
+同名字段，阻断 challenged/rejected，不改写原文、不访问证据引用。缺字段只表示未验证，
+不是认可来源；Method 仍可登记问题，登记本身不能解除来源状态。
 """
 
 import tomllib
@@ -43,6 +46,48 @@ MAX_RAW_RESPONSE_BYTES = 1024 * 1024
 
 class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+
+class TemporalIntegrity(Record):
+    """显式的来源时间判断；没有可信状态，也不自动判定内容与日期是否相符。"""
+
+    status: Literal["unverified", "challenged", "rejected"] = "unverified"
+    reason: StrictStr = ""
+    evidence_refs: list[StrictStr] = Field(default_factory=list)
+
+    @field_validator("evidence_refs")
+    @classmethod
+    def nonblank_references(cls, values: list[str]) -> list[str]:
+        if any(not value.strip() for value in values):
+            raise ValueError("temporal_integrity.evidence_refs 不能包含空白引用")
+        return values
+
+    @model_validator(mode="after")
+    def blocked_status_has_evidence(self) -> Self:
+        if self.status != "unverified" and (not self.reason.strip() or not self.evidence_refs):
+            raise ValueError("challenged/rejected 必须提供非空 reason 和 evidence_refs")
+        return self
+
+
+def check_temporal_integrity(value: object, *, location: str = "source") -> None:
+    """检查 dict/list 中显式 temporal_integrity 字段；原始声明保留，不读取引用。"""
+    if isinstance(value, dict):
+        if "temporal_integrity" in value:
+            try:
+                state = TemporalIntegrity.model_validate(value["temporal_integrity"], strict=True)
+            except ValueError as exc:
+                raise ValueError(f"{location}.temporal_integrity 无效: {exc}") from exc
+            if state.status != "unverified":
+                raise ValueError(
+                    f"{location}.temporal_integrity={state.status}，来源时间判断阻止研究: "
+                    f"{state.reason}; evidence_refs={state.evidence_refs}"
+                )
+        for key, child in value.items():
+            if key != "temporal_integrity":
+                check_temporal_integrity(child, location=f"{location}.{key}")
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            check_temporal_integrity(child, location=f"{location}[{index}]")
 
 
 class SearchResult(Record):

@@ -4,6 +4,7 @@
 通过同一 provenance 进入现有 sklearn 开发入口，确认不产生测试或正式预测。
 坏清单、缺失文件和字节错配应在输出目录创建前失败。全部文件只写 pytest 临时目录，
 不联网、不使用真实行情、不得把本测试的合成训练分数当作研究效果。
+来源时间判断覆盖集合及后续文件；已登记问题方法不能使受质疑的已导出来源进入实验。
 """
 
 import json
@@ -148,3 +149,103 @@ def test_titles_bad_collection_never_exports(title_cli, failure):
     result = runner.invoke(app, base + prepare)
     assert result.exit_code != 0
     assert not destination.exists()
+
+
+@pytest.mark.parametrize("scope", ["collection", "second_file"])
+@pytest.mark.parametrize("status", ["challenged", "rejected"])
+def test_titles_temporal_issue_never_exports(title_cli, scope, status):
+    runner, base, prepare, manifest_path, manifest, _, destination = title_cli
+    state = {
+        "status": status,
+        "reason": "synthetic timestamp conflict",
+        "evidence_refs": ["local/issue.json"],
+    }
+    if scope == "collection":
+        manifest["temporal_integrity"] = state
+    else:
+        manifest["sources"].append(
+            {
+                **manifest["sources"][0],
+                "repository_path": "CMIN-CN/news/raw/second.xlsx",
+                "temporal_integrity": state,
+            }
+        )
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False))
+    result = runner.invoke(app, base + prepare)
+    assert result.exit_code != 0
+    assert "temporal_integrity" in result.output
+    assert not destination.exists()
+
+
+def test_unverified_source_metadata_passes_through_and_registered_method_cannot_clear_later_issue(
+    title_cli, monkeypatch
+):
+    runner, base, prepare, manifest_path, manifest, _, destination = title_cli
+    state = {
+        "status": "unverified",
+        "reason": " still unknown ",
+        "evidence_refs": ["local/unread.json"],
+    }
+    manifest["temporal_integrity"] = state.copy()
+    manifest["sources"][0]["temporal_integrity"] = state.copy()
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False))
+    prepared = runner.invoke(app, base + prepare)
+    assert prepared.exit_code == 0, prepared.output
+    path = destination / "provenance.json"
+    provenance = json.loads(path.read_text())
+    assert provenance["manifest"]["collection_manifest"] == manifest
+    assert (
+        provenance["manifest"]["title_archive_audit"]["files"][0]["source"]["temporal_integrity"]
+        == state
+    )
+    provenance["manifest"]["collection_manifest"]["sources"][0]["temporal_integrity"]["status"] = (
+        "challenged"
+    )
+    path.write_text(json.dumps(provenance, ensure_ascii=False))
+    registered = runner.invoke(
+        app,
+        base
+        + [
+            "method",
+            "record-source-issue",
+            "--file",
+            str(path),
+            "--hypothesis",
+            "investigate synthetic mismatch",
+        ],
+    )
+    assert registered.exit_code == 0, registered.output
+    provenance["method_id"] = json.loads(registered.stdout)["method_id"]
+    path.write_text(json.dumps(provenance, ensure_ascii=False))
+    monkeypatch.setattr(
+        "fund_research.experiment._pipeline",
+        lambda *a, **k: pytest.fail("blocked source must not fit"),
+    )
+    result = runner.invoke(
+        app,
+        base
+        + [
+            "experiment",
+            str(destination / "nav.csv"),
+            "--hypothesis",
+            "blocked source handoff",
+            "--sentiment",
+            str(destination / "features.csv"),
+            "--archive-provenance",
+            str(path),
+            "--sentiment-time-mode",
+            "archive_assumption",
+            "--evaluation-mode",
+            "development_only",
+            "--min-train-dates",
+            "5",
+            "--n-splits",
+            "2",
+        ],
+    )
+    assert result.exit_code != 0
+    record = json.loads(result.stdout)["result"]
+    assert record["status"] == "failed" and record["candidates"] == []
+    assert record["sentiment_provenance"] == provenance
+    assert "temporal_integrity" in record["error"]["message"]
+    assert record["usage_restriction"] == "archival_research_only"
