@@ -6,6 +6,7 @@ settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成�
 compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
 case-report 读取已保存的开发折预测并复盘成功与失败案例，不重新拟合或读取测试案例。
 audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和全部解析拒绝项。
+fetch-events 仅取得基金事件页；audit-nav 将本地事件来源与指定区间净值关联，保留原始目标。
 只负责参数和文件交接，不自行搜索、不调用 LLM、不创建定时任务。配置路径决定项目根，
 --data-dir 可让演练写到独立输出目录。输入错误以非零退出码返回，输出采用 JSON。
 """
@@ -169,6 +170,110 @@ def evidence(ctx: typer.Context, path: Path):
         .add_evidence(EvidenceInput.model_validate(read_json(path)))
         .model_dump(mode="json")
     )
+
+
+@app.command("fetch-events")
+@friendly_errors
+def fetch_events(
+    fund_code: Annotated[str, typer.Option(help="六位基金代码；只获取事件页")],
+    destination: Annotated[Path, typer.Option(help="来源快照目录，必须尚不存在")],
+):
+    """保存一次事件页请求及清单；失败留存已取得字节并返回非零，不读取净值接口。"""
+    from .market import fetch_event_page
+
+    if destination.exists():
+        raise ValueError("事件来源目录已存在，不能覆盖旧快照")
+    payload, manifest = fetch_event_page(fund_code)
+    destination.mkdir(parents=True, exist_ok=False)
+    name = (
+        f"{fund_code}.html"
+        if manifest["status"] == "downloaded_unparsed"
+        else f"{fund_code}.partial"
+    )
+    (destination / name).write_bytes(payload)
+    source = {
+        "historical_publication_times_verified": False,
+        "records": [{**manifest, "path": name}],
+    }
+    (destination / "source-manifest.json").write_text(
+        json.dumps(source, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8"
+    )
+    output({"directory": str(destination), **source})
+    if manifest["status"] != "downloaded_unparsed":
+        raise typer.Exit(1)
+
+
+@app.command("audit-nav")
+@friendly_errors
+def audit_nav(
+    nav: Path,
+    event_directory: Annotated[
+        list[Path], typer.Option(help="含 source-manifest.json 的事件来源目录，可重复提供")
+    ],
+    start_date: Annotated[str, typer.Option(help="审计起始日期 YYYY-MM-DD")],
+    end_date: Annotated[str, typer.Option(help="审计末尾日期 YYYY-MM-DD")],
+    destination: Annotated[Path, typer.Option(help="审计输出目录，必须尚不存在")],
+):
+    """只审计本地净值和事件来源，不复权、填补日期、删除案例或重新训练。"""
+    from .nav_audit import audit_nav_events, parse_event_page
+
+    if destination.exists():
+        raise ValueError("净值审计目录已存在，不能覆盖旧结果")
+    start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
+    if end < start:
+        raise ValueError("审计末尾日期不能早于起始日期")
+    nav_bytes = nav.read_bytes()
+    history = pd.read_csv(BytesIO(nav_bytes), dtype={"fund_code": str})
+    from .experiment import _date_column
+
+    if "nav_date" not in history:
+        raise ValueError("净值输入缺少 nav_date")
+    history["nav_date"] = _date_column(history["nav_date"], "nav_date")
+    selected = history.loc[
+        history["nav_date"].between(pd.Timestamp(start), pd.Timestamp(end))
+    ].copy()
+    sources = []
+    source_manifests = []
+    for directory in event_directory:
+        manifest_bytes = (directory / "source-manifest.json").read_bytes()
+        manifest = json.loads(manifest_bytes)
+        records = manifest.get("records") if isinstance(manifest, dict) else None
+        if not isinstance(records, list) or not records:
+            raise ValueError("事件来源清单必须包含非空 records")
+        for entry in records:
+            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                raise ValueError("事件来源记录缺少相对文件路径")
+            relative = Path(entry["path"])
+            source_path = (directory / relative).resolve()
+            if relative.is_absolute() or not source_path.is_relative_to(directory.resolve()):
+                raise ValueError("事件来源路径必须位于其快照目录内")
+            sources.append(
+                parse_event_page(
+                    source_path.read_bytes(),
+                    fund_code=entry.get("fund_code"),
+                    source_manifest=entry,
+                    start_date=start_date,
+                    end_date=end_date,
+                )
+            )
+        source_manifests.append(
+            {"directory": str(directory), "sha256": sha256(manifest_bytes).hexdigest()}
+        )
+    report = audit_nav_events(selected, sources)
+    report["input"] = {
+        "nav_sha256": sha256(nav_bytes).hexdigest(),
+        "source_rows": len(history),
+        "selected_rows": len(selected),
+        "start_date": start_date,
+        "end_date": end_date,
+        "event_source_manifests": source_manifests,
+    }
+    destination.mkdir(parents=True, exist_ok=False)
+    for name, value in (("events.json", sources), ("audit.json", report)):
+        (destination / name).write_text(
+            json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8"
+        )
+    output({"export_directory": str(destination), "report": report})
 
 
 @app.command("audit-gdelt")

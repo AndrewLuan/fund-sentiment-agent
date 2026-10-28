@@ -8,6 +8,8 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 |---|---|
 | `status` | 读取 TOML，显示基金、运行限制和账本目录 |
 | `fetch-nav --fund-code CODE --destination data/nav-DATE.csv` | 通过 AKShare 获取官方单位净值的东财转载数据；不修改监控名单，不覆盖已有文件 |
+| `fetch-events --fund-code CODE --destination data/events-DATE` | 只请求一次分红送配事件页，保存字节与来源清单；失败保留部分内容 |
+| `audit-nav data/nav.csv --event-directory DIR --start-date DATE --end-date DATE --destination DIR` | 将指定日期内的净值与本地事件来源关联，不改动净值或预测目标 |
 | `schema evidence` / `schema forecast` | 输出 JSON Schema；Codex 据此准备输入 JSON |
 | `evidence data/source.json` | 保存 URL、查询、摘录、获取时间和相关基金；重复采集保留 |
 | `method NAME --file PATH --hypothesis TEXT` | 保存方法文本并返回 `method_id`；多个文件重复传 `--file`；修改候选可用 `--parent ID` |
@@ -81,6 +83,25 @@ uv run fund-research experiment data/nav.csv \
 `default` 保留行情 LogisticRegression，以及有舆情输入时的行情加舆情候选。`extended` 比较行情 LogisticRegression、行情 HistGradientBoostingClassifier、加入 `ta` RSI/PPO/Bollinger 指标的同类树模型；此组不使用舆情输入，并在结果中标注。技术指标只使用净值序列，预热缺值由各训练折内拟合的 imputer 处理，不改变三个候选的比较日期。树参数固定且关闭内部随机早停。若开发 Brier 没有优于频率基线，结果建议保留基线；模型文件仍作为候选实验产物保存，不代表采用。
 
 已有冻结结果可以运行 `compare RESULT.json`。输入可为原始实验结果，或 CLI 保存的 `{"result": ...}` 包装；该命令复用 `arch.bootstrap.StationaryBootstrap`，按目标日期整体配对采样，返回相对基线的方向准确率差和 Brier 改善区间。正值表示模型更好。默认平均块长 20 个观察日期、2,000 次重采样、种子 0、95% percentile 区间；可用 `--block-size`、`--reps`、`--seed` 修改。至少需要 `max(20, 2 × block_size)` 个目标日期，该接收条件不保证统计充分性。区间不修正数据可见性、测试集复用或候选选择带来的偏差，也不用于自动晋升。
+
+## 核验净值跳变与基金事件
+
+`fetch-events` 直接复用 requests 取得天天基金的事件页，不经过 AKShare 会同时下载最新净值的事件选项。每次只请求指定基金一次，不自动重试或跟随重定向；响应上限 1 MiB，连接/读取超时为 10/20 秒，并在收取数据时检查 45 秒预算。该预算不能硬中断正在阻塞的读取。输出目录保存 HTML 和 `source-manifest.json`；HTTP、内容类型、超限或网络失败时，保留已收取字节、错误与哈希，命令返回非零。下载成功仍需解析核验。
+
+```bash
+uv run fund-research fetch-events --fund-code 161725 \
+  --destination data/events-161725
+uv run fund-research audit-nav data/nav.csv \
+  --event-directory data/events-161725 \
+  --start-date 2015-01-01 --end-date 2025-12-31 \
+  --destination data/nav-event-audit
+```
+
+净值文件中的每只基金都应有覆盖该区间的来源；多目录可重复传 `--event-directory`。审计核对下载状态、同一批字节的哈希、基金代码和事件表头。分红按表头与原文确认“每份”或“每 10 份”，折算保留 `1:x` 原始比例；不会按表格顺序猜类型。只有正确表内明确的“暂无”才表示该来源无事件，日期窗口内无记录不等于源页无事件。
+
+新目录保存 `events.json` 和 `audit.json`。报告列事件日、相邻观察净值、原始变化、未匹配事件的大幅变化、日历待核实项，以及当前五日行情特征的影响窗口。只有事件日精确匹配净值记录时，窗口才取该行及之后四个观察行；这不是交易日日历，也不覆盖 RSI/EMA 等其他技术特征的全部影响。未匹配事件不据此补日或定位精确影响起点。
+
+事件页是当前取得的历史归档，可能包含当前摘要；程序只解析指定日期的事件，不提取页面中的行情。源表并非基金管理人的原始公告，折算比例可能仅展示四位小数。审计只提供核验线索，不复权、不删除样本、不重算旧成绩。若需要改变目标或处理事件后的价格特征，应另存研究协议和方法版本。
 
 ## 查看开发验证的成功与失败案例
 
