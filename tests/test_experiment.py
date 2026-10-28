@@ -4,10 +4,13 @@
 # 不规则基金日历测试还检查目标日期等权评分，以及长间隔标签不会跨入下一验证区间。
 # 模型推理测试验证训练产物加载、最新无标签数据推理、舆情关联键与历史日期拒绝行为。
 # 截止时间测试拒绝未来观察；测试阶段故障注入验证已访问案例在失败记录中仍可识别。
+# 扩展候选测试验证 ta 的预热不改变原有样本、开发模式不预测或评分保留日期，以及
+# 技术模型最新特征完整性和旧价格模型兼容性；所有模型与数据仍只在测试目录内生成。
 # 代码库关系：直接调用 fund_research.experiment 的公开入口；joblib 仅读取本测试临时
 # 目录内产生的模型，验证模型只由开发集拟合且可接受新特征，不加载外部不可信文件。
 # 输入输出与副作用：测试只使用固定随机种子和 pytest tmp_path；无网络、LLM 或长期任务。
 
+import hashlib
 import json
 
 import joblib
@@ -17,6 +20,7 @@ import pytest
 
 from fund_research.experiment import (
     PRICE_FEATURES,
+    TECHNICAL_FEATURES,
     ExperimentError,
     build_features,
     predict_model,
@@ -323,3 +327,170 @@ def test_model_prediction_checks_information_cutoff_and_nav_observation_times(hi
     )
     assert result["point_in_time_status"] == "observation_cutoff_checked"
     assert result["information_cutoff"] == "2024-01-01T00:00:00+00:00"
+
+
+def test_ta_warmup_keeps_original_samples_and_uses_no_future_nav(history):
+    basic = build_features(history)
+    technical = build_features(history, include_technical=True)
+    pd.testing.assert_frame_equal(basic, technical[basic.columns])
+    assert technical.groupby("fund_code").head(10)[TECHNICAL_FEATURES].isna().any().all()
+    future_history = history.copy()
+    boundary = pd.Timestamp("2023-05-01")
+    future_history.loc[future_history.nav_date >= boundary, "unit_nav"] *= 2
+    changed = build_features(future_history, include_technical=True)
+    before = technical.base_nav_date < boundary
+    pd.testing.assert_frame_equal(
+        technical.loc[before, PRICE_FEATURES + TECHNICAL_FEATURES],
+        changed.loc[before, PRICE_FEATURES + TECHNICAL_FEATURES],
+    )
+
+
+def test_extended_development_only_preserves_holdout_without_prediction_or_scoring(
+    history, tmp_path, monkeypatch
+):
+    import fund_research.experiment as experiment
+
+    original = run_experiment(history)
+    sample_dates = build_features(history).base_nav_date
+    test_start = pd.Timestamp(original["split"]["test"]["first_base_date"])
+    original_predict = experiment.Pipeline.predict_proba
+    original_metrics = experiment._metrics
+
+    def development_predict(pipeline, features, *args, **kwargs):
+        assert (sample_dates.loc[features.index] < test_start).all()
+        return original_predict(pipeline, features, *args, **kwargs)
+
+    def development_metrics(labels, probabilities, target_dates):
+        assert (target_dates < test_start).all()
+        return original_metrics(labels, probabilities, target_dates)
+
+    monkeypatch.setattr(experiment.Pipeline, "predict_proba", development_predict)
+    monkeypatch.setattr(experiment, "_metrics", development_metrics)
+    output = tmp_path / "development.joblib"
+    result = run_experiment(
+        history, candidate_set="extended", evaluation_mode="development_only", model_output=output
+    )
+    assert result["split"] == original["split"]
+    assert [candidate["name"] for candidate in result["candidates"]] == [
+        "price_only",
+        "price_tree",
+        "technical_tree",
+    ]
+    assert result["heldout_status"] == "reserved_not_evaluated"
+    for name in ("test_metrics", "test_predictions", "evaluated_test_cases"):
+        assert name not in result
+    for candidate in result["candidates"]:
+        assert candidate["status"] == "completed"
+        assert [fold["n"] for fold in candidate["folds"]] == [
+            fold["validation"]["n_rows"] for fold in original["validation_folds"]
+        ]
+        if candidate["name"] != "price_only":
+            assert candidate["estimator_parameters"] == {
+                "max_iter": 100,
+                "max_leaf_nodes": 7,
+                "min_samples_leaf": 50,
+                "l2_regularization": 1,
+                "learning_rate": 0.05,
+                "early_stopping": False,
+                "random_state": 0,
+            }
+    saved = joblib.load(output)
+    assert saved["evaluation_mode"] == "development_only"
+    assert saved["candidate_set"] == "extended"
+    assert saved["training_range"] == result["split"]["development"]
+    changed = history.copy()
+    changed.loc[changed.nav_date >= test_start, "unit_nav"] *= 1.5
+    changed_result = run_experiment(
+        changed, candidate_set="extended", evaluation_mode="development_only"
+    )
+    assert changed_result["selection"] == result["selection"]
+    assert changed_result["method_id"] == result["method_id"]
+    limited = run_experiment(
+        history, candidate_set="extended", evaluation_mode="development_only", max_candidates=1
+    )
+    assert len(limited["candidates"]) == 1
+    assert limited["candidates_skipped_by_budget"] == ["price_tree", "technical_tree"]
+
+
+def test_development_recommendation_retains_better_frequency_baseline(history, monkeypatch):
+    from sklearn.dummy import DummyClassifier
+    from sklearn.pipeline import Pipeline
+
+    import fund_research.experiment as experiment
+
+    monkeypatch.setattr(
+        experiment,
+        "_pipeline",
+        lambda estimator="logistic": Pipeline(
+            [("classifier", DummyClassifier(strategy="constant", constant=1))]
+        ),
+    )
+    result = run_experiment(history, evaluation_mode="development_only")
+    assert result["validation_baseline_brier_score"] < result["selection"]["value"]
+    assert result["recommendation"] == "retain_frequency_baseline"
+    assert "evaluated_test_cases" not in result
+
+
+@pytest.mark.parametrize("artifact_kind", ["legacy_price", "technical"])
+def test_legacy_and_technical_artifacts_predict_with_required_latest_features(
+    history, tmp_path, artifact_kind
+):
+    import fund_research.experiment as experiment
+
+    output = tmp_path / "model.joblib"
+    result = run_experiment(history, model_output=output, evaluation_mode="development_only")
+    bundle = joblib.load(output)
+    manifest_path = output.with_name(output.name + ".json")
+    manifest = json.loads(manifest_path.read_text())
+    metadata_fields = [
+        "candidate_name",
+        "candidate_set",
+        "evaluation_mode",
+        "estimator",
+        "estimator_parameters",
+        "feature_spec",
+        "recommendation",
+        "recommendation_basis",
+    ]
+    if artifact_kind == "legacy_price":
+        for field in metadata_fields:
+            bundle.pop(field)
+            manifest.pop(field)
+    else:
+        # 直接生成已知的 sklearn 技术模型测试产物，避免让随机胜负决定是否覆盖此分支。
+        samples = build_features(history, include_technical=True)
+        development = samples[
+            samples.target_nav_date
+            <= pd.Timestamp(result["split"]["development"]["last_target_date"])
+        ]
+        columns = PRICE_FEATURES + TECHNICAL_FEATURES
+        pipeline = experiment._pipeline("hist_gradient_boosting")
+        with experiment.threadpool_limits(limits=1):
+            pipeline.fit(development[columns], development.y_up)
+        bundle["pipeline"] = pipeline
+        for field, value in {
+            "feature_columns": columns,
+            "candidate_name": "technical_tree",
+            "candidate_set": "extended",
+            "estimator": "hist_gradient_boosting",
+            "estimator_parameters": experiment.TREE_PARAMETERS,
+            "feature_spec": {
+                "price": PRICE_FEATURES,
+                "technical": TECHNICAL_FEATURES,
+                "sentiment": [],
+            },
+        }.items():
+            bundle[field] = value
+            manifest[field] = value
+    joblib.dump(bundle, output, compress=3)
+    manifest["model_sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    prediction = predict_model(output, history)
+    assert len(prediction["predictions"]) == history.fund_code.nunique()
+    if artifact_kind == "technical":
+        assert prediction["feature_columns"] == PRICE_FEATURES + TECHNICAL_FEATURES
+        with pytest.raises(ValueError, match="技术指标特征不足"):
+            predict_model(output, history.groupby("fund_code").tail(20))
+    else:
+        assert prediction["feature_columns"] == PRICE_FEATURES
+        assert prediction["candidate_name"] == "not_recorded"

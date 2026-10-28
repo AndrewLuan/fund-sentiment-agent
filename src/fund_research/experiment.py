@@ -8,6 +8,10 @@
 # 清单与 SHA256 后只推理；拒绝缺特征、错位舆情和训练内日期，不决定目标日期或登记预测。
 # 推理 information_cutoff 默认为当前 UTC；所有提供的观察时间不得晚于此截止，缺少
 # 行情 observed_at 时明确标为未核验。实验在首次测试评分前记录已使用案例，异常仍保留。
+# candidate_set="extended" 显式启用两个固定参数的 sklearn HGB 候选；其中技术候选
+# 复用 ta 的收盘值 RSI、PPO 和 Bollinger 指标，保留预热缺值由各训练折的 imputer 处理。
+# evaluation_mode="development_only" 保留相同测试边界但不预测或评分测试日期；只用
+# 开发指标选择并保存模型。原始全帧仍参与特征构造和内容指纹，不能声称从未读取原始数据。
 # ExperimentError 的 record 保存失败上下文，调用方可与成功返回值一样追加到实验账本。
 # 代码库关系：输入是数据适配层的 fund_code/nav_date/unit_nav DataFrame；可选舆情
 # 特征由当前 Codex 研究任务提供，必须携带 observed_at/cutoff_at。使用 joblib 保存
@@ -27,6 +31,7 @@ import math
 import time
 import warnings
 from datetime import datetime, timezone
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -35,6 +40,7 @@ import joblib
 import numpy as np
 import pandas as pd
 import sklearn
+from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -45,6 +51,16 @@ from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
 PRICE_FEATURES = ["return_1", "return_3", "return_5", "volatility_5"]
+TECHNICAL_FEATURES = ["rsi_14", "ppo_12_26", "bollinger_position_20", "bollinger_width_20"]
+TREE_PARAMETERS = {
+    "max_iter": 100,
+    "max_leaf_nodes": 7,
+    "min_samples_leaf": 50,
+    "l2_regularization": 1,
+    "learning_rate": 0.05,
+    "early_stopping": False,
+    "random_state": 0,
+}
 HISTORY_COLUMNS = ["fund_code", "nav_date", "unit_nav"]
 SENTIMENT_KEYS = ["fund_code", "base_nav_date"]
 SENTIMENT_TIMES = ["observed_at", "cutoff_at"]
@@ -91,7 +107,7 @@ def _validate_history(history: pd.DataFrame) -> pd.DataFrame:
     return frame.sort_values(["fund_code", "nav_date"]).reset_index(drop=True)
 
 
-def _price_features(history: pd.DataFrame) -> pd.DataFrame:
+def _price_features(history: pd.DataFrame, *, include_technical: bool = False) -> pd.DataFrame:
     """计算截至各基础日期的价格特征，保留最新行及不足预热的行。"""
     frame = _validate_history(history)
     grouped = frame.groupby("fund_code", sort=False)
@@ -102,12 +118,25 @@ def _price_features(history: pd.DataFrame) -> pd.DataFrame:
     frame["volatility_5"] = frame.groupby("fund_code", sort=False)["return_1"].transform(
         lambda values: values.rolling(5, min_periods=5).std()
     )
+    if include_technical:
+        from ta.momentum import PercentagePriceOscillator, RSIIndicator
+        from ta.volatility import BollingerBands
+
+        for indices in grouped.groups.values():
+            close = frame.loc[indices, "unit_nav"]
+            frame.loc[indices, "rsi_14"] = RSIIndicator(close, window=14, fillna=False).rsi()
+            frame.loc[indices, "ppo_12_26"] = PercentagePriceOscillator(
+                close, window_slow=26, window_fast=12, window_sign=9, fillna=False
+            ).ppo()
+            bands = BollingerBands(close, window=20, window_dev=2, fillna=False)
+            frame.loc[indices, "bollinger_position_20"] = bands.bollinger_pband()
+            frame.loc[indices, "bollinger_width_20"] = bands.bollinger_wband()
     return frame.rename(columns={"nav_date": "base_nav_date"})
 
 
-def build_features(history: pd.DataFrame) -> pd.DataFrame:
+def build_features(history: pd.DataFrame, *, include_technical: bool = False) -> pd.DataFrame:
     """生成历史样本；下一条净值是标签，前五条用于预热且不作为样本。"""
-    frame = _price_features(history)
+    frame = _price_features(history, include_technical=include_technical)
     grouped = frame.groupby("fund_code", sort=False)
     frame["target_nav_date"] = grouped["base_nav_date"].shift(-1)
     frame["target_return"] = grouped["unit_nav"].shift(-1) / frame["unit_nav"] - 1
@@ -212,17 +241,25 @@ def _range(frame: pd.DataFrame) -> dict[str, str | int]:
     }
 
 
-def _pipeline() -> Pipeline:
-    return Pipeline(
-        [
-            (
-                "imputer",
-                SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True),
-            ),
-            ("scaler", StandardScaler()),
-            ("classifier", LogisticRegression(C=1.0, max_iter=2000, random_state=0)),
-        ]
-    )
+def _pipeline(estimator: str = "logistic") -> Pipeline:
+    steps = [
+        (
+            "imputer",
+            SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True),
+        )
+    ]
+    if estimator == "logistic":
+        steps.extend(
+            [
+                ("scaler", StandardScaler()),
+                ("classifier", LogisticRegression(C=1.0, max_iter=2000, random_state=0)),
+            ]
+        )
+    elif estimator == "hist_gradient_boosting":
+        steps.append(("classifier", HistGradientBoostingClassifier(**TREE_PARAMETERS)))
+    else:
+        raise ValueError(f"不支持的估计器: {estimator}")
+    return Pipeline(steps)
 
 
 def run_experiment(
@@ -236,6 +273,8 @@ def run_experiment(
     max_seconds: float = 1200,
     max_candidates: int = 3,
     model_output: str | Path | None = None,
+    candidate_set: str = "default",
+    evaluation_mode: str = "full",
 ) -> dict[str, Any]:
     """按时间比较候选；失败抛出带完整失败记录的 ExperimentError。"""
     started = time.monotonic()
@@ -244,6 +283,8 @@ def run_experiment(
         "created_at": datetime.now(timezone.utc).isoformat(),
         "status": "running",
         "mode": "historical_replay",
+        "candidate_set": candidate_set,
+        "evaluation_mode": evaluation_mode,
         "hypothesis": hypothesis,
         "target": "official_unit_nav_return",
         "label": "next_recorded_nav_return > 0; zero is not up",
@@ -264,6 +305,8 @@ def run_experiment(
             "max_seconds": max_seconds,
             "max_candidates": max_candidates,
             "random_state": 0,
+            "candidate_set": candidate_set,
+            "evaluation_mode": evaluation_mode,
         },
         "candidates": [],
         "promotion": "candidate_only",
@@ -274,6 +317,10 @@ def run_experiment(
             raise TimeoutError(f"实验超过 {max_seconds:g} 秒检查预算")
 
     try:
+        if candidate_set not in {"default", "extended"}:
+            raise ValueError("candidate_set 必须为 default 或 extended")
+        if evaluation_mode not in {"full", "development_only"}:
+            raise ValueError("evaluation_mode 必须为 full 或 development_only")
         if not isinstance(n_splits, int) or isinstance(n_splits, bool) or n_splits < 2:
             raise ValueError("n_splits 必须为不小于 2 的整数")
         if not 0 < test_fraction < 0.5:
@@ -292,7 +339,16 @@ def run_experiment(
             "history": _frame_hash(history),
             "sentiment": _frame_hash(sentiment),
         }
-        samples, sentiment_features = _add_sentiment(build_features(history), sentiment)
+        if candidate_set == "extended":
+            samples = build_features(history, include_technical=True)
+            sentiment_features = []
+            record["sentiment_status"] = (
+                "ignored_by_extended_candidate_set" if sentiment is not None else "not_provided"
+            )
+            record["versions"]["ta"] = version("ta")
+        else:
+            samples, sentiment_features = _add_sentiment(build_features(history), sentiment)
+            record["sentiment_status"] = "used" if sentiment is not None else "not_provided"
         record["data_hashes"]["samples"] = _frame_hash(samples)
         dates = np.sort(samples["base_nav_date"].unique())
         test_count = max(1, math.ceil(len(dates) * test_fraction))
@@ -306,6 +362,7 @@ def run_experiment(
         ].copy()
         test = samples.loc[samples["base_nav_date"].isin(test_dates)].copy()
         development_dates = np.sort(development["base_nav_date"].unique())
+        record["data_hashes"]["development_samples"] = _frame_hash(development)
         if len(development_dates) <= n_splits + 1:
             raise ValueError("清除跨界标签后可用开发日期不足")
         record["split"] = {
@@ -356,18 +413,38 @@ def run_experiment(
         record["validation_baseline_brier_score"] = record["validation_baseline_metrics"][
             "brier_score"
         ]
-        candidates = [("price_only", PRICE_FEATURES)]
-        if sentiment_features:
-            candidates.append(("price_plus_sentiment", PRICE_FEATURES + sentiment_features))
-        record["candidates_skipped_by_budget"] = [name for name, _ in candidates[max_candidates:]]
+        candidates = [("price_only", PRICE_FEATURES, "logistic")]
+        if candidate_set == "extended":
+            candidates.extend(
+                [
+                    ("price_tree", PRICE_FEATURES, "hist_gradient_boosting"),
+                    (
+                        "technical_tree",
+                        PRICE_FEATURES + TECHNICAL_FEATURES,
+                        "hist_gradient_boosting",
+                    ),
+                ]
+            )
+        elif sentiment_features:
+            candidates.append(
+                ("price_plus_sentiment", PRICE_FEATURES + sentiment_features, "logistic")
+            )
+        record["candidates_skipped_by_budget"] = [
+            name for name, _, _ in candidates[max_candidates:]
+        ]
         candidates = candidates[:max_candidates]
         with threadpool_limits(limits=1):
-            for name, feature_columns in candidates:
+            for name, feature_columns, estimator in candidates:
                 candidate: dict[str, Any] = {
                     "name": name,
                     "status": "running",
                     "feature_columns": feature_columns,
-                    "estimator": "SimpleImputer + StandardScaler + LogisticRegression(C=1.0)",
+                    "estimator": estimator,
+                    "estimator_parameters": (
+                        TREE_PARAMETERS.copy()
+                        if estimator == "hist_gradient_boosting"
+                        else {"C": 1.0, "max_iter": 2000, "random_state": 0}
+                    ),
                     "folds": [],
                 }
                 record["candidates"].append(candidate)
@@ -375,7 +452,9 @@ def run_experiment(
                     validation_predictions = []
                     for train, validation in folds:
                         check_budget()
-                        pipeline = _pipeline()
+                        if train["y_up"].nunique() < 2:
+                            raise ValueError("训练集需要涨与不涨两类标签")
+                        pipeline = _pipeline(estimator)
                         with warnings.catch_warnings():
                             warnings.simplefilter("error", ConvergenceWarning)
                             pipeline.fit(train[feature_columns], train["y_up"])
@@ -416,65 +495,81 @@ def run_experiment(
                 "metric": "validation_brier_score",
                 "value": selected["validation_brier_score"],
                 "test_used_for_selection": False,
+                "estimator": selected["estimator"],
             }
+            record["recommendation"] = (
+                "retain_frequency_baseline"
+                if record["validation_baseline_brier_score"] <= selected["validation_brier_score"]
+                else "candidate_requires_forward_validation"
+            )
+            record["recommendation_basis"] = "development_out_of_fold_brier_score"
             check_budget()
-            pipeline = _pipeline()
+            pipeline = _pipeline(selected["estimator"])
             with warnings.catch_warnings():
                 warnings.simplefilter("error", ConvergenceWarning)
                 pipeline.fit(development[selected["feature_columns"]], development["y_up"])
             check_budget()
-            test_probability = pipeline.predict_proba(test[selected["feature_columns"]])[:, 1]
-            baseline_probability = float(
-                development.groupby("target_nav_date")["y_up"].mean().mean()
-            )
-            record["evaluated_test_cases"] = [
+            record["heldout_status"] = "reserved_not_evaluated"
+            if evaluation_mode == "full":
+                test_probability = pipeline.predict_proba(test[selected["feature_columns"]])[:, 1]
+                baseline_probability = float(
+                    development.groupby("target_nav_date")["y_up"].mean().mean()
+                )
+                record["evaluated_test_cases"] = [
+                    {
+                        "fund_code": row.fund_code,
+                        "target_nav_date": row.target_nav_date.date().isoformat(),
+                    }
+                    for row in test.itertuples(index=False)
+                ]
+                record["heldout_status"] = "evaluation_started"
+                record["test_metrics"] = {
+                    "selected": _metrics(test["y_up"], test_probability, test["target_nav_date"]),
+                    "historical_up_frequency": _metrics(
+                        test["y_up"],
+                        np.full(len(test), baseline_probability),
+                        test["target_nav_date"],
+                    ),
+                    "baseline_p_up": baseline_probability,
+                }
+                if selected["name"] == "price_only":
+                    record["test_metrics"]["price_only"] = record["test_metrics"]["selected"].copy()
+                elif any(candidate["name"] == "price_only" for candidate in successful):
+                    check_budget()
+                    price_pipeline = _pipeline()
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("error", ConvergenceWarning)
+                        price_pipeline.fit(development[PRICE_FEATURES], development["y_up"])
+                    record["test_metrics"]["price_only"] = _metrics(
+                        test["y_up"],
+                        price_pipeline.predict_proba(test[PRICE_FEATURES])[:, 1],
+                        test["target_nav_date"],
+                    )
+                record["heldout_status"] = "evaluated"
+            check_budget()
+        if evaluation_mode == "full":
+            record["test_predictions"] = [
                 {
                     "fund_code": row.fund_code,
+                    "base_nav_date": row.base_nav_date.date().isoformat(),
                     "target_nav_date": row.target_nav_date.date().isoformat(),
+                    "y_up": int(row.y_up),
+                    "target_return": float(row.target_return),
+                    "p_up": float(probability),
                 }
-                for row in test.itertuples(index=False)
-            ]
-            record["test_metrics"] = {
-                "selected": _metrics(test["y_up"], test_probability, test["target_nav_date"]),
-                "historical_up_frequency": _metrics(
-                    test["y_up"],
-                    np.full(len(test), baseline_probability),
-                    test["target_nav_date"],
-                ),
-                "baseline_p_up": baseline_probability,
-            }
-            if selected["name"] == "price_only":
-                record["test_metrics"]["price_only"] = record["test_metrics"]["selected"].copy()
-            elif any(candidate["name"] == "price_only" for candidate in successful):
-                check_budget()
-                price_pipeline = _pipeline()
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error", ConvergenceWarning)
-                    price_pipeline.fit(development[PRICE_FEATURES], development["y_up"])
-                record["test_metrics"]["price_only"] = _metrics(
-                    test["y_up"],
-                    price_pipeline.predict_proba(test[PRICE_FEATURES])[:, 1],
-                    test["target_nav_date"],
+                for row, probability in zip(
+                    test.itertuples(index=False), test_probability, strict=True
                 )
-            check_budget()
-        record["test_predictions"] = [
-            {
-                "fund_code": row.fund_code,
-                "base_nav_date": row.base_nav_date.date().isoformat(),
-                "target_nav_date": row.target_nav_date.date().isoformat(),
-                "y_up": int(row.y_up),
-                "target_return": float(row.target_return),
-                "p_up": float(probability),
-            }
-            for row, probability in zip(test.itertuples(index=False), test_probability, strict=True)
-        ]
+            ]
         record["method_id"] = hashlib.sha256(
             json.dumps(
                 {
                     "code_hash": record["code_hash"],
-                    "data_hash": record["data_hashes"]["samples"],
+                    "data_hash": record["data_hashes"]["development_samples"],
                     "method": selected["name"],
                     "feature_columns": selected["feature_columns"],
+                    "estimator": selected["estimator"],
+                    "estimator_parameters": selected["estimator_parameters"],
                 },
                 sort_keys=True,
             ).encode()
@@ -482,8 +577,25 @@ def run_experiment(
         if model_output is not None:
             output = Path(model_output)
             output.parent.mkdir(parents=True, exist_ok=True)
+            artifact_metadata = {
+                "candidate_name": selected["name"],
+                "candidate_set": candidate_set,
+                "evaluation_mode": evaluation_mode,
+                "estimator": selected["estimator"],
+                "estimator_parameters": selected["estimator_parameters"],
+                "feature_spec": {
+                    "price": PRICE_FEATURES,
+                    "technical": TECHNICAL_FEATURES if selected["name"] == "technical_tree" else [],
+                    "sentiment": sentiment_features
+                    if selected["name"] == "price_plus_sentiment"
+                    else [],
+                },
+                "recommendation": record["recommendation"],
+                "recommendation_basis": record["recommendation_basis"],
+            }
             joblib.dump(
                 {
+                    **artifact_metadata,
                     "pipeline": pipeline,
                     "feature_columns": selected["feature_columns"],
                     "method_id": record["method_id"],
@@ -497,6 +609,7 @@ def run_experiment(
             record["model_output"] = str(output.resolve())
             record["model_sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
             manifest = {
+                **artifact_metadata,
                 "format": "fund-research-joblib",
                 "version": 1,
                 "model_sha256": record["model_sha256"],
@@ -555,6 +668,18 @@ def predict_model(
     for field in ("method_id", "experiment_id", "feature_columns", "training_range"):
         if field not in bundle or bundle[field] != manifest.get(field):
             raise ValueError(f"模型与清单中的 {field} 不一致")
+    for field in (
+        "candidate_name",
+        "candidate_set",
+        "evaluation_mode",
+        "estimator",
+        "estimator_parameters",
+        "feature_spec",
+        "recommendation",
+        "recommendation_basis",
+    ):
+        if field in manifest and bundle.get(field) != manifest[field]:
+            raise ValueError(f"模型与清单中的 {field} 不一致")
     if bundle.get("trained_on_test") is not False:
         raise ValueError("模型缺少仅开发集训练的标记")
     feature_columns = bundle["feature_columns"]
@@ -564,7 +689,19 @@ def predict_model(
         or not set(PRICE_FEATURES).issubset(feature_columns)
     ):
         raise ValueError("模型特征契约不完整")
-    latest = _price_features(history).groupby("fund_code", sort=False).tail(1).copy()
+    technical_columns = bundle.get("feature_spec", {}).get("technical", [])
+    if (
+        not isinstance(technical_columns, list)
+        or not set(technical_columns).issubset(TECHNICAL_FEATURES)
+        or not set(technical_columns).issubset(feature_columns)
+    ):
+        raise ValueError("模型技术特征契约不完整")
+    latest = (
+        _price_features(history, include_technical=bool(technical_columns))
+        .groupby("fund_code", sort=False)
+        .tail(1)
+        .copy()
+    )
     cutoff_date = cutoff.tz_convert("Asia/Shanghai").tz_localize(None).normalize()
     if (latest["base_nav_date"] > cutoff_date).any():
         raise ValueError("最新基础净值日期晚于本次信息截止的上海日期")
@@ -590,10 +727,14 @@ def predict_model(
         raise ValueError(
             "最新日期行情特征不足或非有限；每只基金至少需要 6 条有效净值，不能回退旧日期"
         )
+    if technical_columns and not np.isfinite(latest[technical_columns].to_numpy()).all():
+        raise ValueError("最新技术指标特征不足或非有限；需满足全部指标预热窗口，不能回退旧日期")
     training_last_date = pd.Timestamp(bundle["training_range"]["last_target_date"])
     if (latest["base_nav_date"] <= training_last_date).any():
         raise ValueError("推理基础日期必须晚于模型训练范围的最后目标日期")
-    sentiment_columns = [column for column in feature_columns if column not in PRICE_FEATURES]
+    sentiment_columns = [
+        column for column in feature_columns if column not in PRICE_FEATURES + technical_columns
+    ]
     sentiment_status = "not_required_ignored" if sentiment is not None else "not_required"
     if sentiment_columns:
         if sentiment is None:
@@ -631,6 +772,12 @@ def predict_model(
         "experiment_id": bundle["experiment_id"],
         "model_sha256": model_sha256,
         "feature_columns": feature_columns,
+        "candidate_name": bundle.get("candidate_name", "not_recorded"),
+        "estimator": bundle.get("estimator", "not_recorded"),
+        "recommendation": bundle.get("recommendation", "not_recorded"),
+        "recommendation_basis": bundle.get("recommendation_basis", "not_recorded"),
+        "candidate_set": bundle.get("candidate_set", "not_recorded"),
+        "evaluation_mode": bundle.get("evaluation_mode", "not_recorded"),
         "training_range": bundle["training_range"],
         "sentiment_status": sentiment_status,
         "predictions": predictions,

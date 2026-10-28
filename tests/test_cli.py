@@ -216,3 +216,29 @@ def test_save_failure_still_returns_complete_result(tmp_path, invoke, monkeypatc
     assert reported["persistence_status"] == "failed"
     assert reported["result"]["status"] == "failed"
     assert "error" in reported["result"]
+
+
+def test_compare_accepts_saved_wrapper_and_rejects_non_object(tmp_path, invoke):
+    """复用账本输出包装；CLI 不需要手工提取内部 result。"""
+    rows = [
+        {"fund_code": "000001", "target_nav_date": str(day.date()), "y_up": i % 2, "p_up": 0.5}
+        for i, day in enumerate(pd.date_range("2020-01-01", periods=40))
+    ]
+    result_file = _write_json(
+        tmp_path / "result.json",
+        {
+            "result": {
+                "status": "completed",
+                "test_predictions": rows,
+                "test_metrics": {"baseline_p_up": 0.5},
+            }
+        },
+    )
+    report = _successful_json(invoke("compare", result_file, "--reps", "100"))
+    assert report["n_dates"] == 40
+    assert report["point_estimates"]["brier_improvement"] == 0
+    assert report["purpose"] == "descriptive_comparison_no_model_selection"
+    bad_file = _write_json(tmp_path / "invalid-result.json", [])
+    failure = invoke("compare", bad_file)
+    assert failure.exit_code != 0
+    assert "JSON 对象" in failure.output

@@ -60,3 +60,18 @@ uv run fund-research experiment data/nav.csv \
 本地离线测试使用合成行情，覆盖完整 CLI 交接、未来信息拒绝、结果更正、重复请求、时间切分、训练和推理。另用示例基金 `000001` 验证 AKShare 接口，可获取 6032 条记录，末尾净值日期为 2026-10-28；该示例未写入基金配置，未用于实际前向预测。
 
 当前工具具备研究闭环，尚未积累真实前向舆情预测成绩，自动晋升规则未配置。当前不启用日程；确定运行时间后使用 Codex 原生自动化，继续复用这些工具和账本，不另建调度服务。模拟交易尚未接入。
+
+## 开发比较与不确定性
+
+测试结果查看后，继续开发时使用 `--evaluation-mode development_only`。该模式保持原有开发/测试边界，使用开发折选择并训练模型，不计算测试预测或指标。完整输入仍参与日期边界、特征构造与哈希，不能把该模式说成从未读取原始测试数据。
+
+```bash
+uv run fund-research experiment data/nav.csv \
+  --hypothesis '检验非线性模型和技术指标的开发区间表现' \
+  --candidate-set extended --evaluation-mode development_only \
+  --min-train-dates 252 --model-output data/models/extended-development.joblib
+```
+
+`default` 保留行情 LogisticRegression，以及有舆情输入时的行情加舆情候选。`extended` 比较行情 LogisticRegression、行情 HistGradientBoostingClassifier、加入 `ta` RSI/PPO/Bollinger 指标的同类树模型；此组不使用舆情输入，并在结果中标注。技术指标只使用净值序列，预热缺值由各训练折内拟合的 imputer 处理，不改变三个候选的比较日期。树参数固定且关闭内部随机早停。若开发 Brier 没有优于频率基线，结果建议保留基线；模型文件仍作为候选实验产物保存，不代表采用。
+
+已有冻结结果可以运行 `compare RESULT.json`。输入可为原始实验结果，或 CLI 保存的 `{"result": ...}` 包装；该命令复用 `arch.bootstrap.StationaryBootstrap`，按目标日期整体配对采样，返回相对基线的方向准确率差和 Brier 改善区间。正值表示模型更好。默认平均块长 20 个观察日期、2,000 次重采样、种子 0、95% percentile 区间；可用 `--block-size`、`--reps`、`--seed` 修改。至少需要 `max(20, 2 × block_size)` 个目标日期，该接收条件不保证统计充分性。区间不修正数据可见性、测试集复用或候选选择带来的偏差，也不用于自动晋升。

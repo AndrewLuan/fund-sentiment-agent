@@ -2,7 +2,8 @@
 
 callback 读取 config/project.toml；status/schema 展示状态与 Pydantic 输入格式；
 fetch-nav 通过 AKShare 取数，evidence/method/forecast 接收 Codex 提供的材料并固化；
-settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成功或失败记录。
+settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成功或失败记录；
+compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
 只负责参数和文件交接，不自行搜索、不调用 LLM、不创建定时任务。配置路径决定项目根，
 --data-dir 可让演练写到独立输出目录。输入错误以非零退出码返回，输出采用 JSON。
 """
@@ -244,6 +245,8 @@ def experiment(
     min_train_dates: Annotated[int, typer.Option(min=2)] = 20,
     n_splits: Annotated[int, typer.Option(min=2)] = 3,
     test_fraction: Annotated[float, typer.Option(min=0.01, max=0.49)] = 0.2,
+    candidate_set: Annotated[str, typer.Option(help="default 或 extended")] = "default",
+    evaluation_mode: Annotated[str, typer.Option(help="full 或 development_only")] = "full",
 ):
     """运行 sklearn 时间顺序研究；所有结果保留为候选，不自动晋升。"""
     from .experiment import ExperimentError, run_experiment
@@ -268,11 +271,31 @@ def experiment(
             min_train_dates=min_train_dates,
             n_splits=n_splits,
             test_fraction=test_fraction,
+            candidate_set=candidate_set,
+            evaluation_mode=evaluation_mode,
         )
     except ExperimentError as exc:
         save_experiment_result(store, exc.record)
         raise typer.Exit(1) from exc
     save_experiment_result(store, result)
+
+
+@app.command()
+@friendly_errors
+def compare(
+    result_file: Path,
+    block_size: Annotated[int, typer.Option(min=1)] = 20,
+    reps: Annotated[int, typer.Option(min=100)] = 2000,
+    seed: int = 0,
+):
+    """对既有测试结果做日期块配对区间估计；不训练或选择模型。"""
+    from .comparison import compare_result
+
+    record = read_json(result_file)
+    if not isinstance(record, dict):
+        raise ValueError("实验结果文件必须是 JSON 对象")
+    result = record.get("result", record)
+    output(compare_result(result, block_size=block_size, reps=reps, seed=seed))
 
 
 def save_experiment_result(store: Ledger, result: dict) -> None:

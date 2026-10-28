@@ -12,6 +12,8 @@
 | 基金与市场数据 | 复用 [AKShare](https://github.com/akfamily/akshare)；[fund-rotation-analyst](https://github.com/thincat75/fund-rotation-analyst) 的取数入口本身调用该包 | `market.py` 只选择单位净值接口并规范代码、日期、来源和本次获取时间；不自写 HTTP/JS 解析 | MIT；安装 1.20.2，离线测试及一次真实取数通过 |
 | 类型、CLI 与记录 | Pydantic、Typer、jsonlines、filelock | 仅补基金预测字段、时间约束、方法快照与追加结算规则 | 已接入；第三方版本固定在 `uv.lock` |
 | 训练、切分、指标和模型文件 | pandas、scikit-learn Pipeline/TimeSeriesSplit/metrics、threadpoolctl、joblib | 基金日期分组、跨界标签清除、候选选择与结果交接 | 已接入；合成数据训练/推理验证，不主张真实预测收益 |
+| 技术指标与非线性候选 | [ta](https://technical-analysis-library-in-python.readthedocs.io/en/latest/ta.html) 的 RSI/PPO/Bollinger；[sklearn HGB](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingClassifier.html) | 将单位净值作为 close 序列；固定候选参数并共享原有日期切分，不自行实现指标或树训练 | ta 为 MIT；候选入口 `extended`，效果单独记录 |
+| 时间相关的不确定性 | [arch StationaryBootstrap](https://bashtage.github.io/arch/bootstrap/timeseries-bootstraps.html) | 每日先汇总基金配对差异，再交给包计算区间；不自己写采样器 | arch 为 NCSA；入口 `compare`，只描述已有结果 |
 | 基金估值、回测和模拟账户 | 后续评估 [WealthAgent](https://github.com/hkwuks/WealthAgent) 的非 LLM 数据与计算 API | 为所需端点编写薄适配器；接入前检查完整调用链，确认不会启动其 LLM 功能 | GPL-3.0；已读部分源码，未部署、未验证成交或确认规则 |
 | Prompt 与 Skill 的候选优化 | 参考 [GEPA](https://github.com/gepa-ai/gepa) 的“候选—评分—反馈”接口；候选内容当前由 Codex 修改 | 评分函数输出数值和失败案例；项目保存候选内容、父版本与评估结果 | MIT；当前禁用其优化运行入口 |
 | 指标与小模型研究 | 参考 [RD-Agent](https://github.com/microsoft/RD-Agent) 的因子、模型、实验与反馈分工 | Codex 编写或修改候选；本地非 LLM 程序训练、预测和评分 | MIT；当前不启动 `fin_factor`、`fin_model` 或 `fin_quant` |
@@ -30,5 +32,6 @@ GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-A
 2. `market.py` 使用 AKShare 取数，pandas 做列映射和验证。项目没有复制上游源码；使用包管理器安装依赖并保留其分发许可。
 3. Codex 原生搜索发现舆情，`ledger.py` 使用 jsonlines/filelock 保存原始证据与方法。重复内容不删除；基金日期、截止时间、重复请求和更正语义是项目新增的领域逻辑。
 4. `experiment.py` 使用 sklearn 训练/验证/评分、joblib 保存模型；项目只补基金样本日期关系、候选选择和研究记录。GEPA/RD-Agent 的额外模型入口继续关闭。
+5. 新增技术指标和区间估计直接复用 `ta` 与 `arch`。本项目新增的是净值列映射、日期等权配对与结果字段；数据包不提供本项目的基金目标、留出规则或证据账本，因此只在这些领域边界增加适配。
 
 第三方包 API 依据：[Pydantic](https://docs.pydantic.dev/latest/concepts/models/)、[Typer](https://typer.tiangolo.com/)、[jsonlines](https://jsonlines.readthedocs.io/en/latest/)、[filelock](https://py-filelock.readthedocs.io/en/latest/)、[sklearn Brier 指标](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.brier_score_loss.html)。依赖完整解析由 `uv.lock` 保存；没有将现成模型、通用文件解析或 Agent 框架重写进项目。WealthAgent、GEPA 和 RD-Agent 尚未安装或集成；若后续整合 WealthAgent 源码，需按实际用法处理 GPL-3.0 要求。

@@ -23,3 +23,25 @@ mode = "historical_replay"
 historical_publication_times_available = false
 historical_sentiment_snapshots_available = false
 promote_automatically = false
+
+# 首轮测试已查看；后续迭代仅比较开发指标，仍保留 2026。
+[development_iteration]
+candidate_set = "extended"
+evaluation_mode = "development_only"
+candidates = ["price_only", "price_tree", "technical_tree"]
+technical_indicators = ["RSI14", "PPO12_26", "BollingerPosition20", "BollingerWidth20"]
+tree_early_stopping = false
+tree_max_iter = 100
+tree_max_leaf_nodes = 7
+tree_min_samples_leaf = 50
+tree_l2_regularization = 1.0
+tree_learning_rate = 0.05
+
+[uncertainty]
+package = "arch.bootstrap.StationaryBootstrap"
+block_size = 20
+reps = 2000
+seed = 0
+confidence_level = 0.95
+method = "percentile"
+weighting = "equal_target_dates"
