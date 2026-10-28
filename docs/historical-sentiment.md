@@ -127,3 +127,9 @@ GDELT 要求在使用或再分发数据时注明来源并链接其网站；这�
 后续若使用这份资料，应引用另存的[原报告十行提取](../data/research/fund-report-000001-2018q1/top10-extraction.json)，保留原名称、原数值及披露范围；不改写原 228 行接口表。提取清单声明 2018-04-22 00:00 上海时间为假定可用时点，真实下载时刻另记。日期精度规则不证明历史首次发布或版本从未改变，资料继续作为档案研究候选。原 PDF、派生表及逐项比较的 41 项[独立复核](../autoresearch/classic-261028-2237/fund-relevance-probe/report-binding-verification.json)通过，没有构造预测样本或训练模型。
 
 按“报告原名称 + `.xlsx`”与既有 30 个 CMIN 文件名完全相等的规则，十只证券均无对应文件，匹配公开权重为 0%。这只是文件路径候选覆盖，未检查正文，不能断言这些标题从未提及相关证券，也不能填成零相关文本。[覆盖盘点](../autoresearch/classic-261028-2237/fund-relevance-probe/title-path-coverage.json)保留全部匹配与未匹配项目；原 30 文件选择未改变。扩大目录或建立别名关系属于后续独立来源工作。
+
+随后检查同一 commit 的完整 300 文件目录，找到五个原名相同的文件：泸州老窖、五粮液、金风科技、华友钴业、长春高新。对应报告权重合计为基金净资产的 **22.17%**，占前十大披露权重的 61.26%；这两个分母不能混用。五个文件均不在原 30 文件中。公司披露支持原报告的证券代码、名称与交易所，但已检查的仓库元信息没有逐文件代码表，因此文件归属仍采用明确的档案假设。金风科技关联原报告的 A 股 `002202.SZ`，公司新闻可能同时涉及其 A/H 股。[完整目录盘点](../autoresearch/classic-261028-2237/fund-relevance-probe/full-directory-title-coverage.json)、[实体核验与官方来源](../autoresearch/classic-261028-2237/fund-relevance-probe/entity-mapping-review.json)
+
+五文件扩展在独立协议下完成：复用原有 GitHub blob 下载器和 `read_cmin_titles`，五次 GET 取得 1,999,384 字节，全部通过固定 Git blob 与严格三列解析，共保留 **43,922 行**，各文件均覆盖声明期内的 48 个月。全部文件合计有 5,677 条重复标题超额行、5,234 条三列完全重复超额行和 122 行占位来源 `--`，均保留；这些数量不等于独立作者或投资者人数。旧文件选择与结果未变。[采集结果](../data/research/cmin-holdings-five/manifest.json)、[结构审计](../data/research/cmin-holdings-five/audit.json)
+
+固定抽取的 15 行标题包含公司、行业和市场内容；金风科技文件中的一条标题明确讨论明阳智能，长春高新文件有直接写明 `000661` 的标题。这说明按公司命名的文件可以作为相关信息集合，不能把其中每一条都当作该公司的专属情绪。抽样未认证整份档案的实体或历史发布时间；当前没有用这五个文件训练或声称预测改善。[抽样规则与原行](../autoresearch/classic-261028-2237/fund-relevance-probe/title-content-review-sample.json)

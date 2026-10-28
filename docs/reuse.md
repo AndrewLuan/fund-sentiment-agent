@@ -22,6 +22,7 @@
 | 历史新闻归档结构审计 | [DuckDB CSV rejects](https://duckdb.org/docs/2.0/data/csv/reading_faulty_csv_files)、标准库 zipfile | 固定 GKG 27 列契约，完整保存坏行及定位；不写 CSV 修复器或额外下载器 | DuckDB 2.0.0，MIT；来源与实测限制见[历史舆情资料](historical-sentiment.md) |
 | 历史报纸不确定性因子 | [作者公开 EPU 指数](https://economicpolicyuncertaintyinchina.weebly.com/index.html)、pandas/openpyxl、numpy.log1p | 校验下载文件和页脚，按显式滞后精确匹配基金日期；复用已有 sklearn 实验入口 | 包版本锁定；指数未提供逐日历史版本，仅进入档案开发模式 |
 | 历史股票新闻标题 | [CMIN 作者档案](https://github.com/BigRoddy/CMIN-Dataset/tree/3f571a53b81d8f3ea7b3afb9877bdbdbeae54c97)、pandas/openpyxl 的表格读取和字符串聚合 | 校验原文件、保留重复，计算固定字面词频并声明日期假设 | 不启动原项目神经网络；标题来源与限制见[历史资料](historical-sentiment.md) |
+| 基金与标题子集关联 | 既有持仓快照选择、标题档案校验、Pydantic 与 pandas 成员筛选 | `title_links.py` 只补快照到明确文件子集的关系及独立时间检查；保留原行引用 | 不增加实体识别、别名库、训练器或自动权重；调用者须说明部分覆盖和档案假设 |
 | 日频原文与价格联合建模 | sklearn [TfidfVectorizer](https://scikit-learn.org/stable/modules/generated/sklearn.feature_extraction.text.TfidfVectorizer.html)、[ColumnTransformer](https://scikit-learn.org/stable/modules/generated/sklearn.compose.ColumnTransformer.html) 及现有价格 Pipeline | 每训练折单独学习字符词表和 IDF，复用原价格预处理、逻辑回归与评分 | 独立研究脚本及合成测试；不引入中文分词、embedding 或外部模型服务，真实效果另行记录 |
 | 基金估值、回测和模拟账户 | 后续评估 [WealthAgent](https://github.com/hkwuks/WealthAgent) 的非 LLM 数据与计算 API | 为所需端点编写薄适配器；接入前检查完整调用链，确认不会启动其 LLM 功能 | GPL-3.0；已读部分源码，未部署、未验证成交或确认规则 |
 | Prompt 与 Skill 的候选优化 | 参考 [GEPA](https://github.com/gepa-ai/gepa) 的“候选—评分—反馈”接口；候选内容当前由 Codex 修改 | 评分函数输出数值和失败案例；项目保存候选内容、父版本与评估结果 | MIT；当前禁用其优化运行入口 |
