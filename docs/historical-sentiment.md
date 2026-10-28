@@ -28,6 +28,8 @@
 
 GDELT 要求在使用或再分发数据时注明来源并链接其网站；这不授予原新闻正文的再分发许可。项目 GitHub 仅托管适配代码、依赖锁和研究说明，不上传本次下载的新闻元数据。[使用条款](https://www.gdeltproject.org/about.html#termsofuse)
 
+随后在独立冻结的元数据统计规则下，仅检查这份有效子集：4,809 条记录涉及 897 个域名，其中 `TranslationInfo.srclc` 明确为中文的有 84 条、27 个域名，全部原码为 `zho`。中文记录中有 22 条命中预先固定的经济主题规则；`ECON_STOCKMARKET` token 出现 10 次。所有记录的 tone 首值均为有限数，但这不说明情绪判断有效；主题命中不是经过核验的财经分类，域名也不是独立媒体数。结果位于同一研究目录的 `census/`，没有关联净值或训练模型。该单批次、部分有效子集只支持继续做小规模来源试验。
+
 ## 日频报纸不确定性指数
 
 另一个可直接取得的数值来源是 Huang–Luk Daily China EPU。作者说明它依据 114 家中国报纸计算经济政策不确定性；它不是正负情绪比例，也不能直接检验“喊快跑之后会涨”。[作者网站](https://economicpolicyuncertaintyinchina.weebly.com/index.html)

@@ -14,6 +14,7 @@
 | 训练、切分、指标和模型文件 | pandas、scikit-learn Pipeline/TimeSeriesSplit/metrics、threadpoolctl、joblib | 基金日期分组、跨界标签清除、候选选择与结果交接 | 已接入；合成数据训练/推理验证，不主张真实预测收益 |
 | 技术指标与非线性候选 | [ta](https://technical-analysis-library-in-python.readthedocs.io/en/latest/ta.html) 的 RSI/PPO/Bollinger；[sklearn HGB](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingClassifier.html) | 将单位净值作为 close 序列；固定候选参数并共享原有日期切分，不自行实现指标或树训练 | ta 为 MIT；候选入口 `extended`，效果单独记录 |
 | 时间相关的不确定性 | [arch StationaryBootstrap](https://bashtage.github.io/arch/bootstrap/timeseries-bootstraps.html) | 每日先汇总基金配对差异，再交给包计算区间；不自己写采样器 | arch 为 NCSA；入口 `compare`，只描述已有结果 |
+| 开发逐例反馈 | 已有 sklearn 验证概率、评分函数和 pandas 分组 | 保留每折训练边界、基线和可选原始特征；按基金、折、预测方向复盘 | 入口 `case-report`；不增加训练器、额外模型或自动优化框架 |
 | 历史新闻归档结构审计 | [DuckDB CSV rejects](https://duckdb.org/docs/2.0/data/csv/reading_faulty_csv_files)、标准库 zipfile | 固定 GKG 27 列契约，完整保存坏行及定位；不写 CSV 修复器或额外下载器 | DuckDB 2.0.0，MIT；来源与实测限制见[历史舆情资料](historical-sentiment.md) |
 | 历史报纸不确定性因子 | [作者公开 EPU 指数](https://economicpolicyuncertaintyinchina.weebly.com/index.html)、pandas/openpyxl、numpy.log1p | 校验下载文件和页脚，按显式滞后精确匹配基金日期；复用已有 sklearn 实验入口 | 包版本锁定；指数未提供逐日历史版本，仅进入档案开发模式 |
 | 基金估值、回测和模拟账户 | 后续评估 [WealthAgent](https://github.com/hkwuks/WealthAgent) 的非 LLM 数据与计算 API | 为所需端点编写薄适配器；接入前检查完整调用链，确认不会启动其 LLM 功能 | GPL-3.0；已读部分源码，未部署、未验证成交或确认规则 |

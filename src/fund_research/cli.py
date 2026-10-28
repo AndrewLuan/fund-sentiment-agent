@@ -4,6 +4,7 @@ callback 读取 config/project.toml；status/schema 展示状态与 Pydantic 输
 fetch-nav 通过 AKShare 取数，evidence/method/forecast 接收 Codex 提供的材料并固化；
 settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成功或失败记录；
 compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
+case-report 读取已保存的开发折预测并复盘成功与失败案例，不重新拟合或读取测试案例。
 audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和全部解析拒绝项。
 只负责参数和文件交接，不自行搜索、不调用 LLM、不创建定时任务。配置路径决定项目根，
 --data-dir 可让演练写到独立输出目录。输入错误以非零退出码返回，输出采用 JSON。
@@ -439,6 +440,9 @@ def experiment(
     archive_provenance: Annotated[
         Path | None, typer.Option(help="历史档案来源及可用时间假设 JSON，不能用于正式推理")
     ] = None,
+    include_oof_features: Annotated[
+        bool, typer.Option(help="在开发折逐例反馈中保存预测前的原始数值特征，缺值为 null")
+    ] = False,
 ):
     """运行 sklearn 时间顺序研究；所有结果保留为候选，不自动晋升。"""
     from .experiment import ExperimentError, run_experiment
@@ -487,6 +491,7 @@ def experiment(
             candidate_set=candidate_set,
             evaluation_mode=evaluation_mode,
             sentiment_time_mode=sentiment_time_mode,
+            include_oof_features=include_oof_features,
         )
     except ExperimentError as exc:
         save_experiment_result(store, exc.record)
@@ -510,6 +515,29 @@ def compare(
         raise ValueError("实验结果文件必须是 JSON 对象")
     result = record.get("result", record)
     output(compare_result(result, block_size=block_size, reps=reps, seed=seed))
+
+
+@app.command("case-report")
+@friendly_errors
+def case_report(
+    result_file: Path,
+    summary_only: Annotated[bool, typer.Option(help="仅输出分组汇总，省略逐例明细")] = False,
+):
+    """复盘已保存的开发验证预测；支持成功与部分失败实验，不生成新预测。"""
+    from .feedback import summarize_development_cases
+
+    payload = result_file.read_bytes()
+    record = json.loads(payload)
+    if not isinstance(record, dict):
+        raise ValueError("实验结果文件必须是 JSON 对象")
+    report = summarize_development_cases(record.get("result", record))
+    report["source_sha256"] = sha256(payload).hexdigest()
+    report["source_ledger_record_id"] = record.get("experiment_id") if "result" in record else None
+    report["cases_included"] = not summary_only
+    if summary_only:
+        for candidate in report["candidates"]:
+            candidate.pop("cases", None)
+    output(report)
 
 
 def save_experiment_result(store: Ledger, result: dict) -> None:

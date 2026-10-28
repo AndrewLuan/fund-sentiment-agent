@@ -12,6 +12,11 @@
 # 复用 ta 的收盘值 RSI、PPO 和 Bollinger 指标，保留预热缺值由各训练折的 imputer 处理。
 # evaluation_mode="development_only" 保留相同测试边界但不预测或评分测试日期；只用
 # 开发指标选择并保存模型。原始全帧仍参与特征构造和内容指纹，不能声称从未读取原始数据。
+# _prediction_rows 共用已计算概率序列化测试与开发折案例；各候选默认保留 oof_predictions，
+# 含该折训练日期边界和频率基线。include_oof_features 可附加插补前原始数值，缺值为 null。
+# development_feedback 区分尚未生成、部分与全部完成；开发折案例参与选模，不是独立测试。
+# 案例在评分和预算检查前追加，后续失败不抹掉已生成反馈，不增加 fit 或 predict_proba。
+# 未预期异常由最外层失败处理终止尚在运行的候选；已完成候选及其完整反馈不降级。
 # sentiment_provenance 仅记录调用方或本地账本的来源声明，不改变任何时间校验；模型
 # 单独记录实际使用的训练舆情来源，旧模型缺此字段时返回 unknown_legacy。
 # _training_sentiment_source 按实际开发样本筛选快照；_source_method_ids 仅检查声明的
@@ -423,6 +428,37 @@ def _range(frame: pd.DataFrame) -> dict[str, str | int]:
     }
 
 
+def _prediction_rows(
+    samples: pd.DataFrame,
+    probabilities: np.ndarray,
+    *,
+    fold_id: int | None = None,
+    training_range: dict | None = None,
+    baseline_p_up: float | None = None,
+    feature_columns: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """序列化已生成预测；可附开发折上下文和插补前特征，不执行模型计算。"""
+    frame = samples[
+        ["fund_code", "base_nav_date", "target_nav_date", "y_up", "target_return"]
+    ].copy()
+    for column in ("base_nav_date", "target_nav_date"):
+        frame[column] = frame[column].dt.strftime("%Y-%m-%d")
+    frame["y_up"] = frame["y_up"].astype(int)
+    frame["target_return"] = frame["target_return"].astype(float)
+    frame["p_up"] = np.asarray(probabilities, dtype=float)
+    if fold_id is not None:
+        if training_range is None or baseline_p_up is None:
+            raise ValueError("开发折预测需要训练范围和该折频率基线")
+        frame["fold_id"] = fold_id
+        frame["train_last_base_date"] = training_range["last_base_date"]
+        frame["train_last_target_date"] = training_range["last_target_date"]
+        frame["baseline_p_up"] = float(baseline_p_up)
+    if feature_columns is not None:
+        features = samples[feature_columns].astype(object)
+        frame["features"] = features.where(features.notna(), None).to_dict(orient="records")
+    return frame.to_dict(orient="records")
+
+
 def _pipeline(estimator: str = "logistic") -> Pipeline:
     steps = [
         (
@@ -459,6 +495,7 @@ def run_experiment(
     evaluation_mode: str = "full",
     sentiment_provenance: dict | None = None,
     sentiment_time_mode: str = "observed",
+    include_oof_features: bool = False,
 ) -> dict[str, Any]:
     """按时间比较候选；失败抛出带完整失败记录的 ExperimentError。"""
     started = time.monotonic()
@@ -470,6 +507,14 @@ def run_experiment(
         "candidate_set": candidate_set,
         "evaluation_mode": evaluation_mode,
         "sentiment_time_mode": sentiment_time_mode,
+        "development_feedback": {
+            "evaluation_role": "out_of_fold_development",
+            "independent_test": False,
+            "direction_threshold": 0.5,
+            "status": "not_started",
+            "features_included": include_oof_features,
+            "feature_stage": "pre_imputation" if include_oof_features else None,
+        },
         "usage_restriction": "archival_research_only"
         if sentiment_time_mode == "archive_assumption"
         else "candidate_only",
@@ -500,6 +545,7 @@ def run_experiment(
             "candidate_set": candidate_set,
             "evaluation_mode": evaluation_mode,
             "sentiment_time_mode": sentiment_time_mode,
+            "include_oof_features": include_oof_features,
         },
         "candidates": [],
         "promotion": "candidate_only",
@@ -517,6 +563,8 @@ def run_experiment(
             raise TimeoutError(f"实验超过 {max_seconds:g} 秒检查预算")
 
     try:
+        if not isinstance(include_oof_features, bool):
+            raise ValueError("include_oof_features 必须为布尔值")
         if candidate_set not in {"default", "extended"}:
             raise ValueError("candidate_set 必须为 default 或 extended")
         if evaluation_mode not in {"full", "development_only"}:
@@ -672,11 +720,13 @@ def run_experiment(
                         else {"C": 1.0, "max_iter": 2000, "random_state": 0}
                     ),
                     "folds": [],
+                    "oof_predictions": [],
+                    "feedback_status": "not_started",
                 }
                 record["candidates"].append(candidate)
                 try:
                     validation_predictions = []
-                    for train, validation in folds:
+                    for fold_id, (train, validation) in enumerate(folds, start=1):
                         check_budget()
                         if train["y_up"].nunique() < 2:
                             raise ValueError("训练集需要涨与不涨两类标签")
@@ -686,6 +736,19 @@ def run_experiment(
                             pipeline.fit(train[feature_columns], train["y_up"])
                         probabilities = pipeline.predict_proba(validation[feature_columns])[:, 1]
                         validation_predictions.append(probabilities)
+                        fold_record = fold_records[fold_id - 1]
+                        candidate["oof_predictions"].extend(
+                            _prediction_rows(
+                                validation,
+                                probabilities,
+                                fold_id=fold_id,
+                                training_range=fold_record["train"],
+                                baseline_p_up=fold_record["baseline_p_up"],
+                                feature_columns=feature_columns if include_oof_features else None,
+                            )
+                        )
+                        candidate["feedback_status"] = "partial"
+                        record["development_feedback"]["status"] = "partial"
                         candidate["folds"].append(
                             _metrics(
                                 validation["y_up"], probabilities, validation["target_nav_date"]
@@ -701,6 +764,7 @@ def run_experiment(
                         "brier_score"
                     ]
                     candidate["status"] = "completed"
+                    candidate["feedback_status"] = "completed"
                 except TimeoutError:
                     candidate["status"] = "failed"
                     candidate["error"] = "计算预算耗尽"
@@ -708,6 +772,8 @@ def run_experiment(
                 except (ValueError, ConvergenceWarning) as error:
                     candidate["status"] = "failed"
                     candidate["error"] = str(error)
+            if all(candidate["status"] == "completed" for candidate in record["candidates"]):
+                record["development_feedback"]["status"] = "completed"
             successful = [
                 candidate
                 for candidate in record["candidates"]
@@ -779,19 +845,7 @@ def run_experiment(
                 record["heldout_status"] = "evaluated"
             check_budget()
         if evaluation_mode == "full":
-            record["test_predictions"] = [
-                {
-                    "fund_code": row.fund_code,
-                    "base_nav_date": row.base_nav_date.date().isoformat(),
-                    "target_nav_date": row.target_nav_date.date().isoformat(),
-                    "y_up": int(row.y_up),
-                    "target_return": float(row.target_return),
-                    "p_up": float(probability),
-                }
-                for row, probability in zip(
-                    test.itertuples(index=False), test_probability, strict=True
-                )
-            ]
+            record["test_predictions"] = _prediction_rows(test, test_probability)
         record["method_id"] = hashlib.sha256(
             json.dumps(
                 {
@@ -866,6 +920,14 @@ def run_experiment(
         record["elapsed_seconds"] = time.monotonic() - started
         return record
     except Exception as error:
+        for candidate in record["candidates"]:
+            if candidate["status"] == "running":
+                candidate["status"] = "failed"
+                candidate["error"] = str(error)
+                candidate["error_type"] = type(error).__name__
+                candidate["feedback_status"] = (
+                    "partial" if candidate["oof_predictions"] else "not_started"
+                )
         record["status"] = "failed"
         record["error"] = {"type": type(error).__name__, "message": str(error)}
         record["elapsed_seconds"] = time.monotonic() - started

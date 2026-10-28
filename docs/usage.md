@@ -15,6 +15,7 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 | `settle ID --nav data/nav-LATER.csv` | 新净值未到时保留 pending；净值更正追加结果 |
 | `score --expected-count N` | 按方法和目标日期等权评分；N 是每个方法计划覆盖的基金/日期槽位数，可省略 |
 | `experiment data/nav.csv --hypothesis TEXT` | 训练、选择并评估本地小模型，保存成功和失败候选 |
+| `case-report data/result.json --summary-only` | 复盘已保存的开发折预测；省略该选项可查看逐例成功与失败 |
 | `model-predict data/model.joblib data/nav-NEW.csv` | 使用本项目训练产物计算最新概率；不确定目标日期、不登记预测 |
 | `audit-gdelt data/archive.zip --destination data/archive-audit` | 使用 DuckDB 检查本地 GKG 归档，导出有效记录与完整坏行诊断 |
 | `records KIND` | 读取 evidence、methods、predictions、outcomes 或 experiments |
@@ -80,6 +81,21 @@ uv run fund-research experiment data/nav.csv \
 `default` 保留行情 LogisticRegression，以及有舆情输入时的行情加舆情候选。`extended` 比较行情 LogisticRegression、行情 HistGradientBoostingClassifier、加入 `ta` RSI/PPO/Bollinger 指标的同类树模型；此组不使用舆情输入，并在结果中标注。技术指标只使用净值序列，预热缺值由各训练折内拟合的 imputer 处理，不改变三个候选的比较日期。树参数固定且关闭内部随机早停。若开发 Brier 没有优于频率基线，结果建议保留基线；模型文件仍作为候选实验产物保存，不代表采用。
 
 已有冻结结果可以运行 `compare RESULT.json`。输入可为原始实验结果，或 CLI 保存的 `{"result": ...}` 包装；该命令复用 `arch.bootstrap.StationaryBootstrap`，按目标日期整体配对采样，返回相对基线的方向准确率差和 Brier 改善区间。正值表示模型更好。默认平均块长 20 个观察日期、2,000 次重采样、种子 0、95% percentile 区间；可用 `--block-size`、`--reps`、`--seed` 修改。至少需要 `max(20, 2 × block_size)` 个目标日期，该接收条件不保证统计充分性。区间不修正数据可见性、测试集复用或候选选择带来的偏差，也不用于自动晋升。
+
+## 查看开发验证的成功与失败案例
+
+新实验默认保存各候选的 `oof_predictions`，直接记录原训练流程已经算出的验证概率。每行包含基金、基准与目标日期、实际涨跌、概率、该折频率基线和训练截止；不是训练内预测，也不是新的独立测试。失败实验仍保留已生成的案例，`feedback_status` 与覆盖信息区分完整和部分结果。
+
+```bash
+uv run fund-research --data-dir data/research/ledger experiment data/nav.csv \
+  --hypothesis '固定方案的开发验证' --evaluation-mode development_only \
+  --include-oof-features > data/development-result.json
+uv run fund-research case-report data/development-result.json --summary-only
+```
+
+`--include-oof-features` 额外保存该候选输入的原始数值特征，缺值写为 `null`；它们位于 imputer/scaler 之前，不是模型系数或特征贡献。`case-report` 只读取结果 JSON，按基金、折、预测方向汇总日期等权指标，同时提供逐例正确性和 Brier 损失；它不重新训练、不选择方法、不写回旧实验。输出记录源文件哈希；省略 `--summary-only` 可查看案例。旧实验若未保存开发逐例预测，命令明确报错，不能从汇总准确率反推案例。
+
+这些分组只用于提出改进假设。开发案例已参与方法选择，不能把某个表现较好的分组当作新验证；部分失败候选的汇总也不能直接与完整候选排名。改进方法后用新的方法记录保存变更，继续遵守原测试使用边界。
 
 ## 从证据生成舆情特征
 
