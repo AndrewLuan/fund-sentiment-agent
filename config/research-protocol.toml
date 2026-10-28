@@ -1,0 +1,25 @@
+# 2026-10-28 首轮历史实验协议；在查看效果前固定，监控名单仍在 project.toml 留空。
+[cohort]
+fund_codes = ["000001", "000051", "110022", "161725"]
+data_path = "data/research/initial-cohort/nav.csv"
+start_date = "2015-01-01"
+end_date = "2025-12-31"
+reserved_from = "2026-01-01"
+
+[evaluation]
+n_splits = 3
+test_fraction = 0.2
+min_train_dates = 252
+target = "official_unit_nav_return"
+primary_metric = "brier_score"
+weighting = "equal_target_dates"
+baseline = "historical_up_frequency"
+selection = "development_only"
+max_candidates = 3
+max_seconds = 1200
+
+[interpretation]
+mode = "historical_replay"
+historical_publication_times_available = false
+historical_sentiment_snapshots_available = false
+promote_automatically = false

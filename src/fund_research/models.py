@@ -1,0 +1,157 @@
+"""定义基金研究的数据契约，由 Pydantic 负责解析、字段约束和 JSON 序列化。
+
+EvidenceInput 保存来源与原文；ForecastInput 固定目标、截止时间与方法引用；
+Evidence、Forecast、Method、Outcome 增加由账本生成的时间和身份，调用者不能回写历史。
+Settings/load_settings 读取项目 TOML，限制工具只在当前 Codex 内使用非 LLM 能力。
+所有时间必须有时区；净值日期与公布时间分开，日期相邻性由结算模块依据输入行情检查。
+本文件无网络和持久化副作用；ledger/cli 使用这些类型，实验结果采用 JSON 字典存档。
+"""
+
+import tomllib
+from datetime import date
+from pathlib import Path
+from typing import Annotated, Literal, Self
+
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    PositiveFloat,
+    model_validator,
+)
+
+FundCode = Annotated[str, Field(pattern=r"^\d{6}$")]
+Nonempty = Annotated[str, Field(min_length=1)]
+Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+
+class EvidenceInput(Record):
+    url: HttpUrl
+    content: Nonempty
+    observed_at: AwareDatetime
+    published_at: AwareDatetime | None = None
+    title: str = ""
+    query: Nonempty
+    related_funds: list[FundCode] = Field(default_factory=list)
+    source_kind: str = "web"
+
+    @model_validator(mode="after")
+    def publication_order(self) -> Self:
+        if self.published_at and self.published_at > self.observed_at:
+            raise ValueError("发布时间不能晚于获取时间；无法确认时保留 null")
+        return self
+
+
+class Evidence(EvidenceInput):
+    evidence_id: str
+    recorded_at: AwareDatetime
+
+
+class Method(Record):
+    method_id: str
+    name: Nonempty
+    hypothesis: Nonempty
+    parent_method_id: str | None = None
+    files: dict[str, str]
+    recorded_at: AwareDatetime
+
+
+class ForecastInput(Record):
+    fund_code: FundCode
+    base_nav_date: date
+    target_nav_date: date
+    information_cutoff: AwareDatetime
+    deadline: AwareDatetime
+    p_up: Probability
+    predicted_return: float | None = None
+    method_id: Nonempty
+    evidence_ids: list[str] = Field(default_factory=list)
+    data_snapshot_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    rationale: Nonempty
+    mode: Literal["forward", "replay"] = "forward"
+
+    @model_validator(mode="after")
+    def dates(self) -> Self:
+        if self.target_nav_date <= self.base_nav_date:
+            raise ValueError("目标净值日期必须晚于基准日期")
+        if self.information_cutoff > self.deadline:
+            raise ValueError("信息截止时间不能晚于预测截止时间")
+        return self
+
+
+class Forecast(ForecastInput):
+    prediction_id: str
+    issued_at: AwareDatetime
+    late: bool
+
+
+class Outcome(Record):
+    outcome_id: str
+    prediction_id: str
+    recorded_at: AwareDatetime
+    status: Literal["pending", "settled"]
+    previous_outcome_id: str | None = None
+    base_nav: PositiveFloat | None = None
+    target_nav: PositiveFloat | None = None
+    actual_return: float | None = None
+    observed_at: AwareDatetime
+    source: Nonempty
+    event_flags: list[str] = Field(default_factory=list)
+    event_status: Literal["not_checked", "checked"] = "not_checked"
+
+
+class Runtime(Record):
+    host: Literal["codex"] = "codex"
+    llm_execution: Literal["current_codex_session"] = "current_codex_session"
+    additional_llm_calls: Literal[False] = False
+    nested_agent_cli: Literal[False] = False
+    local_non_llm_training: bool = True
+
+
+class Targets(Record):
+    fund_codes: list[FundCode] = Field(default_factory=list)
+    horizon: Literal["next_fund_valuation_date"] = "next_fund_valuation_date"
+    target: Literal["official_unit_nav_return"] = "official_unit_nav_return"
+
+
+class Schedule(Record):
+    enabled: Literal[False] = False
+    forecast_time: str = ""
+    evidence_cutoff_time: str = ""
+
+
+class Research(Record):
+    collection: Literal["broad_web"] = "broad_web"
+    deduplication_required: Literal[False] = False
+    retain_repeated_mentions: Literal[True] = True
+    max_candidates_per_run: Annotated[int, Field(ge=1)] = 3
+    max_local_experiment_seconds: Annotated[int, Field(ge=1)] = 1200
+    primary_metric: Literal["brier_score"] = "brier_score"
+    secondary_metrics: list[str] = ["direction_accuracy", "return_mae", "forecast_coverage"]
+
+
+class Storage(Record):
+    root: str = "data"
+
+
+class Settings(Record):
+    project: dict
+    runtime: Runtime = Field(default_factory=Runtime)
+    targets: Targets = Field(default_factory=Targets)
+    schedule: Schedule = Field(default_factory=Schedule)
+    research: Research = Field(default_factory=Research)
+    evaluation: dict = Field(default_factory=dict)
+    adapters: dict = Field(default_factory=dict)
+    storage: Storage = Field(default_factory=Storage)
+
+
+def load_settings(path: Path) -> Settings:
+    """解析 TOML；配置错误直接报错，不静默替换基金或运行模式。"""
+    with path.open("rb") as handle:
+        return Settings.model_validate(tomllib.load(handle))

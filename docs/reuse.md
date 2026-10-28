@@ -9,22 +9,26 @@
 | 能力 | 选择与复用范围 | 本项目的适配 | 许可与核验状态 |
 |---|---|---|---|
 | Agent 宿主、广域搜索、文件和程序操作 | 直接使用当前 Codex 会话及其可用工具；研究方法写成项目 Skills | 约定输入、输出和运行记录；不另写 Agent 主循环或模型 Provider | 使用当前环境；工具可用性以每次会话为准 |
-| 基金与市场数据 | 优先适配 [fund-rotation-analyst](https://github.com/thincat75/fund-rotation-analyst) 的数据采集脚本和 JSON 交接方式 | 只取目标基金、净值、行情与暴露所需的数据入口；补齐信息可用时间、缺失值和来源字段 | MIT；已读文档，未安装、未运行 |
+| 基金与市场数据 | 复用 [AKShare](https://github.com/akfamily/akshare)；[fund-rotation-analyst](https://github.com/thincat75/fund-rotation-analyst) 的取数入口本身调用该包 | `market.py` 只选择单位净值接口并规范代码、日期、来源和本次获取时间；不自写 HTTP/JS 解析 | MIT；安装 1.20.2，离线测试及一次真实取数通过 |
+| 类型、CLI 与记录 | Pydantic、Typer、jsonlines、filelock | 仅补基金预测字段、时间约束、方法快照与追加结算规则 | 已接入；第三方版本固定在 `uv.lock` |
+| 训练、切分、指标和模型文件 | pandas、scikit-learn Pipeline/TimeSeriesSplit/metrics、threadpoolctl、joblib | 基金日期分组、跨界标签清除、候选选择与结果交接 | 已接入；合成数据训练/推理验证，不主张真实预测收益 |
 | 基金估值、回测和模拟账户 | 后续评估 [WealthAgent](https://github.com/hkwuks/WealthAgent) 的非 LLM 数据与计算 API | 为所需端点编写薄适配器；接入前检查完整调用链，确认不会启动其 LLM 功能 | GPL-3.0；已读部分源码，未部署、未验证成交或确认规则 |
 | Prompt 与 Skill 的候选优化 | 参考 [GEPA](https://github.com/gepa-ai/gepa) 的“候选—评分—反馈”接口；候选内容当前由 Codex 修改 | 评分函数输出数值和失败案例；项目保存候选内容、父版本与评估结果 | MIT；当前禁用其优化运行入口 |
 | 指标与小模型研究 | 参考 [RD-Agent](https://github.com/microsoft/RD-Agent) 的因子、模型、实验与反馈分工 | Codex 编写或修改候选；本地非 LLM 程序训练、预测和评分 | MIT；当前不启动 `fin_factor`、`fin_model` 或 `fin_quant` |
 
-`fund-rotation-analyst` 已提供 `collect_fund_data.py`、分析和报告脚本，但其完整 Skill 面向持仓复盘、轮动与配置建议。本项目预测单只基金下一交易日涨跌，因此保留采集和结构化数据接口，按需要提取计算模块，不继承其整套报告规则、默认组合权重或周报流程。[上游 Skill](https://github.com/thincat75/fund-rotation-analyst/blob/main/SKILL.md)
+`fund-rotation-analyst` 已提供 `collect_fund_data.py`、分析和报告脚本，其数据入口调用 `akshare.fund_open_fund_info_em(symbol=..., indicator="单位净值走势")`。完整采集器还包含持仓、板块、排名和累计净值 fallback。本项目直接调用同一个底层包，避免携带无关流程，也不把累计净值替换成单位净值。[核验版本](https://github.com/thincat75/fund-rotation-analyst/tree/ae560876ffce4db926b508a3fe5330b1a3531929)
+
+AKShare 源码核验版本为 `68f2977203a07d5b3e82d747904f2afb0dc525fc`，实际安装版为 1.20.2；源码和已安装接口的取数路径均已检查。接口提供净值所属日，未提供历史首次公布时间。一次示例 `000001` 取数返回 6032 条记录，末尾净值日期 2026-10-28，获取时刻 2026-10-28T14:11:52Z。该结果验证数据接口可达，不代表历史数据在各个预测截止时已可见。[AKShare 核验版本](https://github.com/akfamily/akshare/tree/68f2977203a07d5b3e82d747904f2afb0dc525fc)
 
 WealthAgent 源码中的 `FundPaperEngine` 继承通用模拟引擎，包含 JSON 状态保存、基金成本和风控配置。它是模拟账户的候选实现，不能把“源码存在”记作“已验证可用”。当前优先完成预测闭环；后续如需要模拟交易，再核验申赎时间、确认净值、费用和状态恢复。[基金 API](https://github.com/hkwuks/WealthAgent/blob/main/backend/api/fund_quant.py)、[模拟账户源码](https://github.com/hkwuks/WealthAgent/blob/main/backend/fund_quant/paper/paper_engine.py)
 
 GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-Agent 的金融工作流包含自主提案与实现。当前只借鉴接口和实验组织方式，不把它们描述成已有“无需模型 API”模式。只有单独核验过调用链、确认不触发任何 LLM 的纯计算组件，才可进入后续复用清单；本次尚未选定此类组件。[GEPA Skill](https://github.com/gepa-ai/gepa/blob/main/.claude/skills/gepa-optimize-anything/SKILL.md)、[RD-Agent 工作流](https://github.com/microsoft/RD-Agent#-run-the-application)
 
-第一实现切片按下面的顺序落地：
+现有能力对应的具体模块：
 
-1. 定义项目 Skill、可配置基金列表，以及证据、预测、实际结果和方法版本的数据契约。用本地样例走通交接，不要求现在指定基金或运行时间。
-2. 从 `fund-rotation-analyst` 选择一个数据入口，先验证输出、日期语义与依赖，再封装适配器。导入上游代码时记录固定 commit、来源路径和许可证，不以持续变化的 `main` 作为可复现版本。
-3. Codex 通过现有搜索工具发现相关舆情，保存来源与采集时间；结合历史数据生成一次预测。原始采集结果保留重复表达；任何传播量指标都同时记录搜索范围，避免把搜索量变化误当作市场情绪变化。
-4. 用确定性程序登记预测、读取后续实际净值并评分。Codex 根据反馈修改候选 Skill 或数值方法；本地非 LLM 程序完成训练与时间顺序验证。
+1. `models.py` 使用 Pydantic 定义记录和配置；`cli.py` 使用 Typer 暴露工具，原有 Codex Skill 调用这些入口。
+2. `market.py` 使用 AKShare 取数，pandas 做列映射和验证。项目没有复制上游源码；使用包管理器安装依赖并保留其分发许可。
+3. Codex 原生搜索发现舆情，`ledger.py` 使用 jsonlines/filelock 保存原始证据与方法。重复内容不删除；基金日期、截止时间、重复请求和更正语义是项目新增的领域逻辑。
+4. `experiment.py` 使用 sklearn 训练/验证/评分、joblib 保存模型；项目只补基金样本日期关系、候选选择和研究记录。GEPA/RD-Agent 的额外模型入口继续关闭。
 
-第一切片的交付是可检查的数据与评分闭环，以及明确的上游适配入口。当前第三方候选均未安装或集成；设计完成不代表预测效果已得到验证。MIT 组件导入时保留版权与许可文本；WealthAgent 若进入代码整合或再分发范围，再按实际用法处理 GPL-3.0 要求。上述许可来自各上游仓库当前标识，具体导入文件及其依赖仍需逐项记录。
+第三方包 API 依据：[Pydantic](https://docs.pydantic.dev/latest/concepts/models/)、[Typer](https://typer.tiangolo.com/)、[jsonlines](https://jsonlines.readthedocs.io/en/latest/)、[filelock](https://py-filelock.readthedocs.io/en/latest/)、[sklearn Brier 指标](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.brier_score_loss.html)。依赖完整解析由 `uv.lock` 保存；没有将现成模型、通用文件解析或 Agent 框架重写进项目。WealthAgent、GEPA 和 RD-Agent 尚未安装或集成；若后续整合 WealthAgent 源码，需按实际用法处理 GPL-3.0 要求。

@@ -1,0 +1,289 @@
+"""Typer 命令入口，将 Codex 的研究判断连接到现成数据和数值工具。
+
+callback 读取 config/project.toml；status/schema 展示状态与 Pydantic 输入格式；
+fetch-nav 通过 AKShare 取数，evidence/method/forecast 接收 Codex 提供的材料并固化；
+settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成功或失败记录。
+只负责参数和文件交接，不自行搜索、不调用 LLM、不创建定时任务。配置路径决定项目根，
+--data-dir 可让演练写到独立输出目录。输入错误以非零退出码返回，输出采用 JSON。
+"""
+
+import json
+from datetime import datetime
+from functools import wraps
+from hashlib import sha256
+from pathlib import Path
+from typing import Annotated
+
+import pandas as pd
+import typer
+
+from .ledger import Ledger
+from .models import EvidenceInput, ForecastInput, load_settings
+
+app = typer.Typer(no_args_is_help=True, help="Codex 基金研究工具；不调用额外 LLM。")
+
+
+def friendly_errors(function):
+    """让数据与参数错误显示为命令错误，保留退出码供 Codex 判断失败。"""
+
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        try:
+            return function(*args, **kwargs)
+        except (ValueError, OSError) as exc:
+            raise typer.BadParameter(str(exc)) from exc
+
+    return wrapped
+
+
+def output(value) -> None:
+    typer.echo(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False))
+
+
+def read_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def read_history(path: Path) -> pd.DataFrame:
+    return pd.read_csv(path, dtype={"fund_code": str})
+
+
+@app.callback()
+@friendly_errors
+def configure(
+    ctx: typer.Context,
+    config: Annotated[Path, typer.Option(help="项目配置路径")] = Path("config/project.toml"),
+    data_dir: Annotated[Path | None, typer.Option(help="覆盖本次账本目录")] = None,
+):
+    settings = load_settings(config)
+    root = config.resolve().parent.parent
+    ctx.obj = {
+        "settings": settings,
+        "root": root,
+        "data_dir": data_dir or root / settings.storage.root,
+    }
+
+
+def ledger(ctx: typer.Context) -> Ledger:
+    return Ledger(ctx.obj["data_dir"])
+
+
+@app.command()
+def status(ctx: typer.Context):
+    """显示配置与已实现入口，不创建日程。"""
+    settings = ctx.obj["settings"]
+    output(
+        {
+            "runtime": settings.runtime.model_dump(),
+            "fund_codes": settings.targets.fund_codes,
+            "schedule_enabled": False,
+            "data_dir": str(ctx.obj["data_dir"]),
+            "promotion_policy": settings.evaluation.get("promotion_policy", "not_configured"),
+        }
+    )
+
+
+@app.command()
+@friendly_errors
+def schema(kind: str):
+    """输出 evidence 或 forecast 的 JSON Schema，供生成输入 JSON。"""
+    models = {"evidence": EvidenceInput, "forecast": ForecastInput}
+    if kind not in models:
+        raise ValueError("kind 必须是 evidence 或 forecast")
+    output(models[kind].model_json_schema())
+
+
+@app.command("fetch-nav")
+@friendly_errors
+def fetch_nav(
+    ctx: typer.Context,
+    fund_code: Annotated[str | None, typer.Option(help="只取该基金；不修改配置")] = None,
+    destination: Annotated[Path, typer.Option(help="规范 CSV 输出路径")] = Path("data/nav.csv"),
+):
+    """调用 AKShare 获取已公布单位净值，保留本次获取时间。"""
+    from .market import fetch_nav_history
+
+    codes = [fund_code] if fund_code else ctx.obj["settings"].targets.fund_codes
+    if not codes:
+        raise ValueError("基金配置为空；取数时显式提供 --fund-code 或先配置基金")
+    frames = [fetch_nav_history(code) for code in dict.fromkeys(codes)]
+    data = pd.concat(frames, ignore_index=True)
+    if data.empty:
+        raise ValueError("数据源未返回单位净值，未写出快照")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # 不覆盖旧采集结果，已用于预测的原始数据仍可查阅。
+    with destination.open("x", encoding="utf-8", newline="") as handle:
+        data.to_csv(handle, index=False)
+    output(
+        {
+            "path": str(destination),
+            "rows": len(data),
+            "fund_codes": codes,
+            "sha256": sha256(destination.read_bytes()).hexdigest(),
+            "availability": "observed_at 是本次获取时间，不是历史首次公布时间",
+        }
+    )
+
+
+@app.command()
+@friendly_errors
+def evidence(ctx: typer.Context, path: Path):
+    """登记一个网页证据 JSON；相同内容的不同采集记录保留。"""
+    output(
+        ledger(ctx)
+        .add_evidence(EvidenceInput.model_validate(read_json(path)))
+        .model_dump(mode="json")
+    )
+
+
+@app.command()
+@friendly_errors
+def method(
+    ctx: typer.Context,
+    name: str,
+    file: Annotated[list[Path], typer.Option(help="方法/提示词源文件，可重复")],
+    hypothesis: Annotated[str, typer.Option(help="该候选检验的假设")],
+    parent: Annotated[str | None, typer.Option(help="父方法 ID")] = None,
+):
+    """保存方法完整文本，修改后产生新方法标识。"""
+    root = ctx.obj["root"]
+    files = {}
+    for path in file:
+        resolved = path.resolve()
+        label = str(resolved.relative_to(root)) if resolved.is_relative_to(root) else path.name
+        if label in files:
+            raise ValueError("方法文件名称冲突")
+        files[label] = path.read_text(encoding="utf-8")
+    output(
+        ledger(ctx)
+        .add_method(name=name, hypothesis=hypothesis, files=files, parent_method_id=parent)
+        .model_dump(mode="json")
+    )
+
+
+@app.command()
+@friendly_errors
+def forecast(
+    ctx: typer.Context,
+    path: Path,
+    snapshot: Annotated[Path, typer.Option(help="与声明哈希一致的行情 CSV")],
+):
+    """保存 Codex 或小模型生成的预测；不会自动替用户决定目标日期。"""
+    request = ForecastInput.model_validate(read_json(path))
+    output(ledger(ctx).add_forecast(request, snapshot=snapshot).model_dump(mode="json"))
+
+
+@app.command()
+@friendly_errors
+def settle(
+    ctx: typer.Context,
+    prediction_id: str,
+    nav: Annotated[Path, typer.Option(help="后续取得的规范净值 CSV")],
+    event: Annotated[list[str] | None, typer.Option(help="已确认分红/拆分等事件，可重复")] = None,
+    events_checked: bool = False,
+):
+    """依据后续单位净值结算；缺失时待结算，更正结果追加写入。"""
+    output(
+        ledger(ctx)
+        .settle(prediction_id, read_history(nav), event_flags=event, events_checked=events_checked)
+        .model_dump(mode="json")
+    )
+
+
+@app.command()
+@friendly_errors
+def score(ctx: typer.Context, expected_count: int | None = None):
+    """按方法报告评分；expected-count 是每个方法计划预测的基金/日期数量。"""
+    output(ledger(ctx).score(expected_count=expected_count))
+
+
+@app.command()
+@friendly_errors
+def records(ctx: typer.Context, kind: str):
+    """读取 evidence/methods/predictions/outcomes/experiments 追加账本。"""
+    output(ledger(ctx).records(kind))
+
+
+@app.command("model-predict")
+@friendly_errors
+def model_predict(
+    model: Path,
+    nav: Path,
+    sentiment: Annotated[Path | None, typer.Option(help="最新日期的舆情特征 CSV")] = None,
+    information_cutoff: Annotated[
+        str | None, typer.Option(help="带时区的推理截止时间，默认现在")
+    ] = None,
+):
+    """使用本项目训练并保存的可信模型计算概率，不登记正式预测。"""
+    from .experiment import predict_model
+
+    output(
+        predict_model(
+            model,
+            read_history(nav),
+            sentiment=read_history(sentiment) if sentiment else None,
+            information_cutoff=datetime.fromisoformat(information_cutoff)
+            if information_cutoff
+            else None,
+        )
+    )
+
+
+@app.command()
+@friendly_errors
+def experiment(
+    ctx: typer.Context,
+    nav: Path,
+    hypothesis: Annotated[str, typer.Option(help="本次检验的研究假设")],
+    sentiment: Annotated[
+        Path | None, typer.Option(help="带获取/截止时间的数值舆情特征 CSV")
+    ] = None,
+    model_output: Annotated[
+        Path | None, typer.Option(help="保存开发集拟合模型的 joblib 路径")
+    ] = None,
+    min_train_dates: Annotated[int, typer.Option(min=2)] = 20,
+    n_splits: Annotated[int, typer.Option(min=2)] = 3,
+    test_fraction: Annotated[float, typer.Option(min=0.01, max=0.49)] = 0.2,
+):
+    """运行 sklearn 时间顺序研究；所有结果保留为候选，不自动晋升。"""
+    from .experiment import ExperimentError, run_experiment
+
+    settings = ctx.obj["settings"]
+    if not settings.runtime.local_non_llm_training:
+        raise ValueError("配置关闭了本地非 LLM 训练")
+    if model_output and model_output.exists():
+        raise ValueError("模型文件已存在；请使用新实验路径")
+    store = ledger(ctx)
+    store.prepare_experiments()
+    history = read_history(nav)
+    features = read_history(sentiment) if sentiment else None
+    try:
+        result = run_experiment(
+            history,
+            sentiment=features,
+            hypothesis=hypothesis,
+            model_output=model_output,
+            max_seconds=settings.research.max_local_experiment_seconds,
+            max_candidates=settings.research.max_candidates_per_run,
+            min_train_dates=min_train_dates,
+            n_splits=n_splits,
+            test_fraction=test_fraction,
+        )
+    except ExperimentError as exc:
+        save_experiment_result(store, exc.record)
+        raise typer.Exit(1) from exc
+    save_experiment_result(store, result)
+
+
+def save_experiment_result(store: Ledger, result: dict) -> None:
+    """保存失败仍返回完整实验结果，便于恢复；不能把失败写入称为已留档。"""
+    try:
+        record = store.add_experiment(result)
+    except (ValueError, OSError) as exc:
+        output({"persistence_status": "failed", "error": str(exc), "result": result})
+        raise typer.Exit(1) from exc
+    output(record)
+
+
+if __name__ == "__main__":
+    app()

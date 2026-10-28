@@ -1,8 +1,8 @@
-# 设计配置模板；当前没有执行器读取并执行这些设置。
+# fund-research CLI 读取此配置；研究日程仍由 Codex 原生任务另行设置。
 [project]
 name = "基金舆情研究"
 timezone = "Asia/Shanghai"
-phase = "design"
+phase = "implementation"
 
 [runtime]
 host = "codex"
@@ -40,15 +40,11 @@ compare_price_only_model = true
 promotion_policy = "not_configured"
 
 [adapters]
-fund_data_candidate = "fund-rotation-analyst"
-fund_data_status = "not_integrated"
+fund_data_candidate = "akshare"
+fund_data_status = "integrated"
 wealthagent_status = "not_integrated"
 gepa_llm_optimizer_enabled = false
 rdagent_llm_workflows_enabled = false
 
 [storage]
 root = "data"
-predictions = "data/predictions.jsonl"
-outcomes = "data/outcomes.jsonl"
-evidence = "data/evidence.jsonl"
-experiments = "data/experiments.jsonl"

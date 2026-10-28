@@ -1,0 +1,418 @@
+"""保存可追溯的研究记录，并使用 pandas/scikit-learn 结算与评分。
+
+Ledger 通过 filelock 序列化本地写入，通过 jsonlines 读取和追加证据、方法、预测、
+结果及实验；不实现数据库、调度器或模型。add_method 固化方法文本，add_forecast
+固化输入快照并核验信息时间；settle 只追加净值结算/更正，缺失数据保持 pending。
+score 按方法和目标日期加权，分别报告准时、迟到、回放及事件状态，未给计划数量时
+不声称预测覆盖率。账本损坏时读取报错，不跳过坏行、不自动修复或覆盖历史。
+CLI 调用本模块；models 定义领域约束，market 生成规范历史行情，experiment 返回
+可存档研究结果。本地文件锁要求使用同一数据根目录；它不提供远端多主写入支持。
+"""
+
+import json
+import os
+from collections.abc import Callable
+from datetime import datetime, timezone
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryFile
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import jsonlines
+import numpy as np
+import pandas as pd
+from filelock import FileLock
+from sklearn.metrics import accuracy_score, brier_score_loss, mean_absolute_error
+
+from .models import Evidence, EvidenceInput, Forecast, ForecastInput, Method, Outcome
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def validate_history(history: pd.DataFrame, now: datetime) -> pd.DataFrame:
+    """校验已标准化的行情快照；不补缺失净值、不推测公告时间。"""
+    columns = {"fund_code", "nav_date", "unit_nav", "observed_at", "source"}
+    if not columns.issubset(history.columns):
+        raise ValueError(f"行情缺少列：{sorted(columns - set(history.columns))}")
+    data = history.copy()
+    if data.empty:
+        return data
+    if (
+        not data["fund_code"]
+        .map(lambda x: isinstance(x, str) and len(x) == 6 and x.isdecimal())
+        .all()
+    ):
+        raise ValueError("基金代码必须是六位字符串，读 CSV 时保留前导零")
+    if data[list(columns)].isna().any().any():
+        raise ValueError("行情必要字段不能缺失")
+    data["nav_date"] = pd.to_datetime(data["nav_date"], errors="raise").dt.date
+    # pandas 的 utc=True 会把无时区输入当 UTC，先逐项拒绝该歧义。
+    stamps = data["observed_at"].map(pd.Timestamp)
+    if any(x.tzinfo is None for x in stamps):
+        raise ValueError("行情获取时间必须带时区")
+    data["observed_at"] = pd.to_datetime(data["observed_at"], utc=True)
+    data["unit_nav"] = pd.to_numeric(data["unit_nav"], errors="raise")
+    if not np.isfinite(data["unit_nav"]).all() or (data["unit_nav"] <= 0).any():
+        raise ValueError("单位净值必须是正的有限数")
+    if (data["observed_at"] > now).any():
+        raise ValueError("行情获取时间不能在未来")
+    if (data["nav_date"] > data["observed_at"].dt.tz_convert("Asia/Shanghai").dt.date).any():
+        raise ValueError("净值日期不能晚于获取日期")
+    if data.duplicated(["fund_code", "nav_date"]).any():
+        raise ValueError("同一快照内的基金净值日期不能重复；更正应提供新的快照")
+    if not data["source"].map(lambda x: isinstance(x, str) and bool(x.strip())).all():
+        raise ValueError("行情必须有来源")
+    return data.sort_values(["fund_code", "nav_date"]).reset_index(drop=True)
+
+
+class Ledger:
+    """一个项目的追加账本；clock 仅供测试注入，CLI 总使用真实系统时间。"""
+
+    def __init__(self, root: Path, *, clock: Callable[[], datetime] = utc_now):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.lock = FileLock(self.root / ".ledger.lock", timeout=10)
+        self.clock = clock
+
+    def _read(self, name: str) -> list[dict]:
+        path = self.root / f"{name}.jsonl"
+        if not path.exists():
+            return []
+        with jsonlines.open(path) as reader:
+            return list(reader)
+
+    def _append(self, name: str, item: dict) -> dict:
+        # 调用方持有根目录锁；flush/fsync 后才向调用方报告成功。
+        with (self.root / f"{name}.jsonl").open("a", encoding="utf-8") as handle:
+            with jsonlines.Writer(handle, flush=True) as writer:
+                writer.write(item)
+                os.fsync(handle.fileno())
+        return item
+
+    def records(self, name: str) -> list[dict]:
+        if name not in {"evidence", "methods", "predictions", "outcomes", "experiments"}:
+            raise ValueError("未知账本类型")
+        with self.lock:
+            return self._read(name)
+
+    def add_evidence(self, request: EvidenceInput) -> Evidence:
+        now = self.clock()
+        if request.observed_at > now:
+            raise ValueError("证据获取时间不能在未来")
+        item = Evidence(**request.model_dump(), evidence_id=str(uuid4()), recorded_at=now)
+        with self.lock:
+            self._append("evidence", item.model_dump(mode="json"))
+        return item
+
+    def add_method(
+        self,
+        *,
+        name: str,
+        hypothesis: str,
+        files: dict[str, str],
+        parent_method_id: str | None = None,
+    ) -> Method:
+        if not files or not all(files.values()):
+            raise ValueError("方法至少包含一个非空源文件或提示词快照")
+        identity = dict(
+            name=name, hypothesis=hypothesis, files=files, parent_method_id=parent_method_id
+        )
+        method_id = sha256(
+            json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()
+        with self.lock:
+            existing = {x["method_id"]: x for x in self._read("methods")}
+            if method_id in existing:
+                return Method.model_validate(existing[method_id])
+            if parent_method_id and parent_method_id not in existing:
+                raise ValueError("父方法不存在")
+            method = Method(**identity, method_id=method_id, recorded_at=self.clock())
+            self._append("methods", method.model_dump(mode="json"))
+            return method
+
+    def add_forecast(self, request: ForecastInput, *, snapshot: Path) -> Forecast:
+        with self.lock:
+            prior = self._existing_forecast(request)
+            if prior is not None:
+                return prior
+        now = self.clock()
+        payload = snapshot.read_bytes()
+        if sha256(payload).hexdigest() != request.data_snapshot_sha256:
+            raise ValueError("输入快照哈希与预测声明不一致")
+        history = validate_history(pd.read_csv(BytesIO(payload), dtype={"fund_code": str}), now)
+        if history.empty or request.fund_code not in set(history.fund_code):
+            raise ValueError("输入快照缺少目标基金行情")
+        if request.information_cutoff > now:
+            raise ValueError("信息截止时间不能晚于实际登记时间")
+        known = history[history.fund_code == request.fund_code]
+        if (
+            (known.nav_date > request.base_nav_date) & (known.nav_date < request.target_nav_date)
+        ).any():
+            raise ValueError("输入已包含中间净值日期，不是下一估值日预测")
+        if request.mode == "forward":
+            if request.target_nav_date <= now.astimezone(ZoneInfo("Asia/Shanghai")).date():
+                raise ValueError("前向预测目标须晚于登记日期；历史演练请显式使用 replay")
+            if (history.nav_date >= request.target_nav_date).any():
+                raise ValueError("前向预测输入含目标日或未来净值")
+            if (history.observed_at > request.information_cutoff).any():
+                raise ValueError("前向预测输入包含截止时间之后取得的数据")
+        with self.lock:
+            prior = self._existing_forecast(request)
+            if prior is not None:
+                return prior
+            methods = {x["method_id"] for x in self._read("methods")}
+            if request.method_id not in methods:
+                raise ValueError("请先登记方法快照")
+            evidence = {
+                x["evidence_id"]: Evidence.model_validate(x) for x in self._read("evidence")
+            }
+            for key in request.evidence_ids:
+                if key not in evidence:
+                    raise ValueError(f"证据不存在：{key}")
+                if (
+                    request.mode == "forward"
+                    and max(evidence[key].observed_at, evidence[key].recorded_at)
+                    > request.information_cutoff
+                ):
+                    raise ValueError("前向预测使用了截止时间之后登记或取得的证据")
+            item = Forecast(
+                **request.model_dump(),
+                prediction_id=str(uuid4()),
+                issued_at=now,
+                late=now > request.deadline,
+            )
+            archive = self.root / "snapshots" / f"{request.data_snapshot_sha256}.csv"
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            if archive.exists():
+                if archive.read_bytes() != payload:
+                    raise ValueError("已有快照内容与哈希不符")
+            else:
+                with archive.open("xb") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            self._append("predictions", item.model_dump(mode="json"))
+            return item
+
+    def _existing_forecast(self, request: ForecastInput) -> Forecast | None:
+        """持锁查询逻辑预测身份；跨日重复请求仍返回第一次登记的结果。"""
+        for existing in self._read("predictions"):
+            prior = Forecast.model_validate(existing)
+            if (prior.fund_code, prior.target_nav_date, prior.method_id, prior.mode) == (
+                request.fund_code,
+                request.target_nav_date,
+                request.method_id,
+                request.mode,
+            ):
+                prior_input = ForecastInput.model_validate(
+                    {key: existing[key] for key in ForecastInput.model_fields}
+                )
+                if prior_input == request:
+                    return prior
+                raise ValueError(
+                    "该方法/基金/目标日期已有预测；修改方法后登记新候选，不能覆盖或重复计分"
+                )
+        return None
+
+    def settle(
+        self,
+        prediction_id: str,
+        history: pd.DataFrame,
+        *,
+        event_flags: list[str] | None = None,
+        events_checked: bool = False,
+    ) -> Outcome:
+        now = self.clock()
+        data = validate_history(history, now)
+        with self.lock:
+            matching = [x for x in self._read("predictions") if x["prediction_id"] == prediction_id]
+            if not matching:
+                raise ValueError("预测不存在")
+            prediction = Forecast.model_validate(matching[0])
+            archive = self.root / "snapshots" / f"{prediction.data_snapshot_sha256}.csv"
+            payload = archive.read_bytes()
+            if sha256(payload).hexdigest() != prediction.data_snapshot_sha256:
+                raise ValueError("归档快照哈希不符")
+            known = validate_history(pd.read_csv(BytesIO(payload), dtype={"fund_code": str}), now)
+            rows = data[data.fund_code == prediction.fund_code]
+            if rows.empty:
+                raise ValueError("行情缺少目标基金，无法确认数据来源")
+            previous = [
+                Outcome.model_validate(x)
+                for x in self._read("outcomes")
+                if x["prediction_id"] == prediction_id
+            ]
+            prior = previous[-1] if previous else None
+            known_dates = pd.concat([rows, known[known.fund_code == prediction.fund_code]])
+            between = known_dates[
+                (known_dates.nav_date > prediction.base_nav_date)
+                & (known_dates.nav_date < prediction.target_nav_date)
+            ]
+            if not between.empty:
+                raise ValueError("基准与目标之间存在其他净值日期，不是下一估值日")
+            by_date = rows.set_index("nav_date")
+            settled = (
+                prediction.base_nav_date in by_date.index
+                and prediction.target_nav_date in by_date.index
+            )
+            if not settled and prior and prior.status == "settled":
+                return prior  # 暂时缺数据不撤销已取得的官方结果。
+            used = (
+                rows
+                if not settled
+                else by_date.loc[[prediction.base_nav_date, prediction.target_nav_date]]
+            )
+            base = float(by_date.loc[prediction.base_nav_date, "unit_nav"]) if settled else None
+            target = float(by_date.loc[prediction.target_nav_date, "unit_nav"]) if settled else None
+            flags = (
+                prior.event_flags
+                if prior and event_flags is None and not events_checked
+                else event_flags or []
+            )
+            event_status = (
+                prior.event_status
+                if prior and event_flags is None and not events_checked
+                else "checked"
+                if events_checked
+                else "not_checked"
+            )
+            values = dict(
+                prediction_id=prediction_id,
+                status="settled" if settled else "pending",
+                base_nav=base,
+                target_nav=target,
+                actual_return=target / base - 1 if settled else None,
+                observed_at=used.observed_at.max().to_pydatetime(),
+                source="; ".join(sorted(set(used.source))),
+                event_flags=flags,
+                event_status=event_status,
+            )
+            if prior:
+                comparable = {k: v for k, v in values.items() if k != "observed_at"}
+                if all(getattr(prior, k) == v for k, v in comparable.items()):
+                    return prior
+            outcome = Outcome(
+                **values,
+                outcome_id=str(uuid4()),
+                recorded_at=now,
+                previous_outcome_id=prior.outcome_id if prior else None,
+            )
+            self._append("outcomes", outcome.model_dump(mode="json"))
+            return outcome
+
+    def add_experiment(self, result: dict) -> dict:
+        with self.lock:
+            result = dict(result)
+            previous_test_cases = {
+                (p["fund_code"], p["target_nav_date"])
+                for item in self._read("experiments")
+                for p in item["result"].get(
+                    "evaluated_test_cases", item["result"].get("test_predictions", [])
+                )
+            }
+            current_cases = {
+                (p["fund_code"], p["target_nav_date"])
+                for p in result.get("evaluated_test_cases", result.get("test_predictions", []))
+            }
+            if current_cases:
+                overlap = current_cases & previous_test_cases
+                result["previously_evaluated_cases"] = len(overlap)
+                result["evaluation_status"] = (
+                    "development_reuse" if overlap else "first_recorded_historical_holdout"
+                )
+            return self._append(
+                "experiments",
+                {
+                    "experiment_id": str(uuid4()),
+                    "recorded_at": self.clock().isoformat(),
+                    "result": result,
+                },
+            )
+
+    def prepare_experiments(self) -> None:
+        """训练前确认账本可读、根目录可写；不改动已有实验记录。"""
+        with self.lock:
+            self._read("experiments")
+            with TemporaryFile(dir=self.root) as handle:
+                handle.write(b"ledger-write-check")
+                handle.flush()
+                os.fsync(handle.fileno())
+
+    def score(self, *, expected_count: int | None = None) -> dict:
+        with self.lock:
+            predictions = [Forecast.model_validate(x) for x in self._read("predictions")]
+            latest = {x["prediction_id"]: Outcome.model_validate(x) for x in self._read("outcomes")}
+        timely = [p for p in predictions if p.mode == "forward" and not p.late]
+        counts = {
+            method: sum(p.method_id == method for p in timely)
+            for method in {p.method_id for p in predictions if p.mode == "forward"}
+        }
+        if expected_count is not None and (
+            expected_count <= 0 or any(count > expected_count for count in counts.values())
+        ):
+            raise ValueError("每个方法的计划预测数量应为正数且不少于该方法准时预测数")
+        groups = {}
+        for mode, subset in {
+            "forward_on_time": timely,
+            "forward_late": [p for p in predictions if p.mode == "forward" and p.late],
+            "replay": [p for p in predictions if p.mode == "replay"],
+        }.items():
+            for method_id in sorted({p.method_id for p in subset}):
+                members = [p for p in subset if p.method_id == method_id]
+                paired = [
+                    (p, latest[p.prediction_id])
+                    for p in members
+                    if p.prediction_id in latest and latest[p.prediction_id].status == "settled"
+                ]
+                result = {
+                    "issued": len(members),
+                    "settled": len(paired),
+                    "pending": len(members) - len(paired),
+                    "settlement_coverage": len(paired) / len(members),
+                    "brier_score": None,
+                    "direction_accuracy": None,
+                    "return_mae": None,
+                }
+                if paired:
+                    days = pd.Series([p.target_nav_date for p, _ in paired])
+                    weights = 1 / days.map(days.value_counts()).to_numpy()
+                    y = [int(o.actual_return > 0) for _, o in paired]
+                    prob = [p.p_up for p, _ in paired]
+                    result.update(
+                        brier_score=float(brier_score_loss(y, prob, sample_weight=weights)),
+                        direction_accuracy=float(
+                            accuracy_score(y, np.asarray(prob) >= 0.5, sample_weight=weights)
+                        ),
+                        target_dates=int(days.nunique()),
+                        event_flagged=sum(bool(o.event_flags) for _, o in paired),
+                        events_not_checked=sum(o.event_status == "not_checked" for _, o in paired),
+                    )
+                    magnitudes = [(p, o) for p, o in paired if p.predicted_return is not None]
+                    if magnitudes:
+                        magnitude_days = pd.Series([p.target_nav_date for p, _ in magnitudes])
+                        result["return_mae"] = float(
+                            mean_absolute_error(
+                                [o.actual_return for _, o in magnitudes],
+                                [p.predicted_return for p, _ in magnitudes],
+                                sample_weight=1
+                                / magnitude_days.map(magnitude_days.value_counts()).to_numpy(),
+                            )
+                        )
+                    result["return_prediction_count"] = len(magnitudes)
+                groups[f"{mode}/{method_id}"] = result
+        coverage = {
+            method: count / expected_count if expected_count else None
+            for method, count in counts.items()
+        }
+        return {
+            "groups": groups,
+            "expected_count_per_method": expected_count,
+            "forecast_coverage": next(iter(coverage.values())) if len(coverage) == 1 else None,
+            "forecast_coverage_by_method": coverage,
+            "weighting": "equal_target_date",
+            "target": "official_unit_nav_return",
+        }

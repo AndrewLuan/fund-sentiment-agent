@@ -9,3 +9,8 @@ __pycache__/
 /artifacts/
 /cache/
 /vendor/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+/dist/
+/autoresearch/

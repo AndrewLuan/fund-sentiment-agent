@@ -1,0 +1,642 @@
+# 功能概述：提供不调用 LLM 的基金历史研究入口；用 pandas 构造仅截至基础净值日的
+# 行情特征，用 scikit-learn 的 Pipeline、TimeSeriesSplit 和指标比较候选方法。
+# 主要职责：build_features 校验净值并产生下一条已记录净值标签；run_experiment 按
+# 基础日期分组划分开发集与末尾测试集，清除跨越边界的标签，选定候选后仅评估一次。
+# _metrics 通过 sklearn sample_weight 令每个目标日期等权；候选选择汇总所有验证折
+# 的预测后评分，避免不规则净值日历使同一目标日期在多个验证折被重复加权。
+# predict_model 使用同一 _price_features 计算各基金最新完整特征，核对本项目模型
+# 清单与 SHA256 后只推理；拒绝缺特征、错位舆情和训练内日期，不决定目标日期或登记预测。
+# 推理 information_cutoff 默认为当前 UTC；所有提供的观察时间不得晚于此截止，缺少
+# 行情 observed_at 时明确标为未核验。实验在首次测试评分前记录已使用案例，异常仍保留。
+# ExperimentError 的 record 保存失败上下文，调用方可与成功返回值一样追加到实验账本。
+# 代码库关系：输入是数据适配层的 fund_code/nav_date/unit_nav DataFrame；可选舆情
+# 特征由当前 Codex 研究任务提供，必须携带 observed_at/cutoff_at。使用 joblib 保存
+# 已在开发集拟合的模型、特征名和元数据；本文件不负责采集、调度、账本写入或预测发布。
+# 输入输出与副作用：返回可 JSON 序列化的实验记录；model_output 非空时写模型及其
+# 同路径 .json 清单。清单检查只识别格式和意外损坏，调用方仍须只提供项目自己生成、
+# 所在目录可信的 joblib 文件；不能把清单当作外部 pickle 文件的安全认证。
+# 历史净值回放缺少真实历史公布时间，不能宣称已证明 point-in-time 可用性；预算在
+# 每折前后检查并限制本地计算线程，不提供对正在执行的 fit 的硬抢占。
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import math
+import time
+import warnings
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import joblib
+import numpy as np
+import pandas as pd
+import sklearn
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, brier_score_loss
+from sklearn.model_selection import TimeSeriesSplit
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from threadpoolctl import threadpool_limits
+
+PRICE_FEATURES = ["return_1", "return_3", "return_5", "volatility_5"]
+HISTORY_COLUMNS = ["fund_code", "nav_date", "unit_nav"]
+SENTIMENT_KEYS = ["fund_code", "base_nav_date"]
+SENTIMENT_TIMES = ["observed_at", "cutoff_at"]
+
+
+class ExperimentError(ValueError):
+    """研究失败；record 可供调用方持久化，避免只保留成功候选。"""
+
+    def __init__(self, message: str, record: dict[str, Any]):
+        super().__init__(message)
+        self.record = record
+
+
+def _date_column(values: pd.Series, name: str) -> pd.Series:
+    parsed = pd.to_datetime(values, errors="raise")
+    if parsed.isna().any() or not pd.api.types.is_datetime64_dtype(parsed):
+        raise ValueError(f"{name} 必须是无时区、非空的净值所属日期")
+    if (parsed != parsed.dt.normalize()).any():
+        raise ValueError(f"{name} 必须是日期，不能携带日内时间")
+    return parsed.dt.normalize()
+
+
+def _validate_history(history: pd.DataFrame) -> pd.DataFrame:
+    if not isinstance(history, pd.DataFrame):
+        raise ValueError("history 必须是 pandas DataFrame")
+    missing = set(HISTORY_COLUMNS) - set(history.columns)
+    if missing:
+        raise ValueError(f"行情缺少字段: {sorted(missing)}")
+    frame = history[HISTORY_COLUMNS].copy()
+    if frame.empty or frame.isna().any().any():
+        raise ValueError("行情不能为空或含空字段")
+    if (
+        not frame["fund_code"]
+        .map(lambda value: isinstance(value, str) and bool(value.strip()))
+        .all()
+    ):
+        raise ValueError("fund_code 必须是非空字符串，以保留前导零")
+    frame["nav_date"] = _date_column(frame["nav_date"], "nav_date")
+    frame["unit_nav"] = pd.to_numeric(frame["unit_nav"], errors="raise").astype(float)
+    if not np.isfinite(frame["unit_nav"]).all() or (frame["unit_nav"] <= 0).any():
+        raise ValueError("unit_nav 必须为有限正数")
+    if frame.duplicated(["fund_code", "nav_date"]).any():
+        raise ValueError("同一基金同一净值日期存在重复记录；请先明确官方修订版本")
+    return frame.sort_values(["fund_code", "nav_date"]).reset_index(drop=True)
+
+
+def _price_features(history: pd.DataFrame) -> pd.DataFrame:
+    """计算截至各基础日期的价格特征，保留最新行及不足预热的行。"""
+    frame = _validate_history(history)
+    grouped = frame.groupby("fund_code", sort=False)
+    for periods in (1, 3, 5):
+        frame[f"return_{periods}"] = grouped["unit_nav"].pct_change(
+            periods=periods, fill_method=None
+        )
+    frame["volatility_5"] = frame.groupby("fund_code", sort=False)["return_1"].transform(
+        lambda values: values.rolling(5, min_periods=5).std()
+    )
+    return frame.rename(columns={"nav_date": "base_nav_date"})
+
+
+def build_features(history: pd.DataFrame) -> pd.DataFrame:
+    """生成历史样本；下一条净值是标签，前五条用于预热且不作为样本。"""
+    frame = _price_features(history)
+    grouped = frame.groupby("fund_code", sort=False)
+    frame["target_nav_date"] = grouped["base_nav_date"].shift(-1)
+    frame["target_return"] = grouped["unit_nav"].shift(-1) / frame["unit_nav"] - 1
+    frame["y_up"] = (frame["target_return"] > 0).astype(int)
+    frame = frame.dropna(subset=PRICE_FEATURES + ["target_nav_date", "target_return"])
+    if not np.isfinite(frame[PRICE_FEATURES + ["target_return"]].to_numpy()).all():
+        raise ValueError("净值计算产生非有限收益率或特征")
+    return frame.sort_values(["base_nav_date", "fund_code"]).reset_index(drop=True)
+
+
+def _aware_timestamp(value: Any, name: str) -> pd.Timestamp:
+    stamp = pd.Timestamp(value)
+    if pd.isna(stamp) or stamp.tzinfo is None:
+        raise ValueError(f"{name} 必须是带时区的非空时间")
+    return stamp.tz_convert("UTC")
+
+
+def _add_sentiment(
+    samples: pd.DataFrame, sentiment: pd.DataFrame | None
+) -> tuple[pd.DataFrame, list[str]]:
+    if sentiment is None:
+        return samples, []
+    if not isinstance(sentiment, pd.DataFrame) or sentiment.empty:
+        raise ValueError("提供的舆情特征必须是非空 DataFrame")
+    missing = set(SENTIMENT_KEYS + SENTIMENT_TIMES) - set(sentiment.columns)
+    if missing:
+        raise ValueError(f"舆情缺少字段: {sorted(missing)}")
+    features = [
+        column for column in sentiment.columns if column not in SENTIMENT_KEYS + SENTIMENT_TIMES
+    ]
+    if not features:
+        raise ValueError("舆情至少需要一个数值特征")
+    reserved = set(samples.columns) - set(SENTIMENT_KEYS)
+    if reserved.intersection(features):
+        raise ValueError(f"舆情特征与保留字段重名: {sorted(reserved.intersection(features))}")
+    frame = sentiment.copy()
+    frame["base_nav_date"] = _date_column(frame["base_nav_date"], "base_nav_date")
+    if frame[SENTIMENT_KEYS].isna().any().any() or frame.duplicated(SENTIMENT_KEYS).any():
+        raise ValueError("舆情每个基金/基础日期只能有一行汇总特征，且关联键不能缺失")
+    for name in SENTIMENT_TIMES:
+        frame[name] = pd.to_datetime(
+            [_aware_timestamp(value, name) for value in frame[name]], utc=True
+        )
+    if (frame["observed_at"] > frame["cutoff_at"]).any():
+        raise ValueError("舆情 observed_at 晚于 cutoff_at，存在未来信息")
+    for name in features:
+        frame[name] = pd.to_numeric(frame[name], errors="raise").astype(float)
+        if np.isinf(frame[name]).any():
+            raise ValueError(f"舆情特征 {name} 不能包含无穷大")
+    merged = samples.merge(frame, on=SENTIMENT_KEYS, how="left", validate="one_to_one")
+    available = merged["cutoff_at"].notna()
+    cutoff_dates = (
+        merged.loc[available, "cutoff_at"]
+        .dt.tz_convert("Asia/Shanghai")
+        .dt.tz_localize(None)
+        .dt.normalize()
+    )
+    if (cutoff_dates < merged.loc[available, "base_nav_date"]).any():
+        raise ValueError("舆情 cutoff_at 早于基础净值所属日期")
+    if (
+        "target_nav_date" in merged
+        and (cutoff_dates >= merged.loc[available, "target_nav_date"]).any()
+    ):
+        raise ValueError("舆情 cutoff_at 已进入目标净值日期，存在未来信息")
+    if not available.any():
+        raise ValueError("舆情特征没有与可评估行情日期匹配的记录")
+    return merged, features
+
+
+def _frame_hash(frame: pd.DataFrame | None) -> str | None:
+    if frame is None:
+        return None
+    serialized = frame.to_json(
+        orient="split", date_format="iso", double_precision=15, default_handler=str
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _metrics(
+    labels: pd.Series, probabilities: np.ndarray, target_dates: pd.Series
+) -> dict[str, float | int | str]:
+    weights = 1 / target_dates.groupby(target_dates).transform("size").to_numpy()
+    return {
+        "n": len(labels),
+        "n_target_dates": int(target_dates.nunique()),
+        "weighting": "equal_target_dates",
+        "brier_score": float(brier_score_loss(labels, probabilities, sample_weight=weights)),
+        "direction_accuracy": float(
+            accuracy_score(labels, probabilities >= 0.5, sample_weight=weights)
+        ),
+        "forecast_coverage": 1.0,
+    }
+
+
+def _range(frame: pd.DataFrame) -> dict[str, str | int]:
+    return {
+        "n_rows": len(frame),
+        "n_dates": int(frame["base_nav_date"].nunique()),
+        "first_base_date": frame["base_nav_date"].min().date().isoformat(),
+        "last_base_date": frame["base_nav_date"].max().date().isoformat(),
+        "last_target_date": frame["target_nav_date"].max().date().isoformat(),
+    }
+
+
+def _pipeline() -> Pipeline:
+    return Pipeline(
+        [
+            (
+                "imputer",
+                SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True),
+            ),
+            ("scaler", StandardScaler()),
+            ("classifier", LogisticRegression(C=1.0, max_iter=2000, random_state=0)),
+        ]
+    )
+
+
+def run_experiment(
+    history: pd.DataFrame,
+    *,
+    sentiment: pd.DataFrame | None = None,
+    hypothesis: str = "截至基础净值日的行情特征具有下一净值日期方向预测信息",
+    n_splits: int = 3,
+    test_fraction: float = 0.2,
+    min_train_dates: int = 20,
+    max_seconds: float = 1200,
+    max_candidates: int = 3,
+    model_output: str | Path | None = None,
+) -> dict[str, Any]:
+    """按时间比较候选；失败抛出带完整失败记录的 ExperimentError。"""
+    started = time.monotonic()
+    record: dict[str, Any] = {
+        "experiment_id": str(uuid4()),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "status": "running",
+        "mode": "historical_replay",
+        "hypothesis": hypothesis,
+        "target": "official_unit_nav_return",
+        "label": "next_recorded_nav_return > 0; zero is not up",
+        "point_in_time_status": "calendar_causality_only",
+        "limitations": [
+            "公开历史净值的 observed_at 只表示本次获取时间，不证明净值在历史截止时已公布。",
+            "标签使用输入中下一条净值；数据适配层须核实净值日历和缺失记录，不能据此证明下一适用估值日完整。",
+            "舆情时间检查验证所给 observed_at/cutoff_at 的一致性，不证明历史快照真实性。",
+            "测试集一旦查看应归入开发资料；后续改进需要新的未见日期或前向记录。",
+            "预算在每折前后检查；正在执行的 fit 不会被硬抢占。",
+        ],
+        "code_hash": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "versions": {"scikit_learn": sklearn.__version__, "pandas": pd.__version__},
+        "parameters": {
+            "n_splits": n_splits,
+            "test_fraction": test_fraction,
+            "min_train_dates": min_train_dates,
+            "max_seconds": max_seconds,
+            "max_candidates": max_candidates,
+            "random_state": 0,
+        },
+        "candidates": [],
+        "promotion": "candidate_only",
+    }
+
+    def check_budget() -> None:
+        if time.monotonic() - started > max_seconds:
+            raise TimeoutError(f"实验超过 {max_seconds:g} 秒检查预算")
+
+    try:
+        if not isinstance(n_splits, int) or isinstance(n_splits, bool) or n_splits < 2:
+            raise ValueError("n_splits 必须为不小于 2 的整数")
+        if not 0 < test_fraction < 0.5:
+            raise ValueError("test_fraction 必须介于 0 和 0.5 之间")
+        if not isinstance(min_train_dates, int) or min_train_dates < 2:
+            raise ValueError("min_train_dates 必须为不小于 2 的整数")
+        if (
+            not isinstance(max_candidates, int)
+            or isinstance(max_candidates, bool)
+            or max_candidates < 1
+        ):
+            raise ValueError("max_candidates 必须为正整数")
+        if not math.isfinite(max_seconds) or max_seconds <= 0:
+            raise ValueError("max_seconds 必须为有限正数")
+        record["data_hashes"] = {
+            "history": _frame_hash(history),
+            "sentiment": _frame_hash(sentiment),
+        }
+        samples, sentiment_features = _add_sentiment(build_features(history), sentiment)
+        record["data_hashes"]["samples"] = _frame_hash(samples)
+        dates = np.sort(samples["base_nav_date"].unique())
+        test_count = max(1, math.ceil(len(dates) * test_fraction))
+        development_dates, test_dates = dates[:-test_count], dates[-test_count:]
+        if len(development_dates) <= n_splits + 1:
+            raise ValueError("可用日期不足，无法按日期建立训练/验证/测试区间")
+        test_start = pd.Timestamp(test_dates[0])
+        development = samples.loc[
+            samples["base_nav_date"].isin(development_dates)
+            & (samples["target_nav_date"] < test_start)
+        ].copy()
+        test = samples.loc[samples["base_nav_date"].isin(test_dates)].copy()
+        development_dates = np.sort(development["base_nav_date"].unique())
+        if len(development_dates) <= n_splits + 1:
+            raise ValueError("清除跨界标签后可用开发日期不足")
+        record["split"] = {
+            "group_by": "base_nav_date",
+            "development": _range(development),
+            "test": _range(test),
+            "purge_rule": "train.target_nav_date < validation_or_test.first_base_date",
+        }
+        splitter = TimeSeriesSplit(n_splits=n_splits, gap=1)
+        folds: list[tuple[pd.DataFrame, pd.DataFrame]] = []
+        fold_records = []
+        baseline_predictions = []
+        for train_indices, validation_indices in splitter.split(development_dates):
+            validation_start = pd.Timestamp(development_dates[validation_indices[0]])
+            train = development.loc[
+                development["base_nav_date"].isin(development_dates[train_indices])
+                & (development["target_nav_date"] < validation_start)
+            ]
+            validation = development.loc[
+                development["base_nav_date"].isin(development_dates[validation_indices])
+            ]
+            if train["base_nav_date"].nunique() < min_train_dates:
+                raise ValueError(
+                    f"训练日期不足: 至少需要 {min_train_dates} 个，每折实际最少只有 {train['base_nav_date'].nunique()} 个"
+                )
+            baseline_probability = float(train.groupby("target_nav_date")["y_up"].mean().mean())
+            folds.append((train, validation))
+            baseline_predictions.append(np.full(len(validation), baseline_probability))
+            fold_records.append(
+                {
+                    "train": _range(train),
+                    "validation": _range(validation),
+                    "baseline_p_up": baseline_probability,
+                    "baseline": _metrics(
+                        validation["y_up"],
+                        baseline_predictions[-1],
+                        validation["target_nav_date"],
+                    ),
+                }
+            )
+        record["validation_folds"] = fold_records
+        validation_samples = pd.concat([validation for _, validation in folds])
+        record["validation_baseline_metrics"] = _metrics(
+            validation_samples["y_up"],
+            np.concatenate(baseline_predictions),
+            validation_samples["target_nav_date"],
+        )
+        record["validation_baseline_brier_score"] = record["validation_baseline_metrics"][
+            "brier_score"
+        ]
+        candidates = [("price_only", PRICE_FEATURES)]
+        if sentiment_features:
+            candidates.append(("price_plus_sentiment", PRICE_FEATURES + sentiment_features))
+        record["candidates_skipped_by_budget"] = [name for name, _ in candidates[max_candidates:]]
+        candidates = candidates[:max_candidates]
+        with threadpool_limits(limits=1):
+            for name, feature_columns in candidates:
+                candidate: dict[str, Any] = {
+                    "name": name,
+                    "status": "running",
+                    "feature_columns": feature_columns,
+                    "estimator": "SimpleImputer + StandardScaler + LogisticRegression(C=1.0)",
+                    "folds": [],
+                }
+                record["candidates"].append(candidate)
+                try:
+                    validation_predictions = []
+                    for train, validation in folds:
+                        check_budget()
+                        pipeline = _pipeline()
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("error", ConvergenceWarning)
+                            pipeline.fit(train[feature_columns], train["y_up"])
+                        probabilities = pipeline.predict_proba(validation[feature_columns])[:, 1]
+                        validation_predictions.append(probabilities)
+                        candidate["folds"].append(
+                            _metrics(
+                                validation["y_up"], probabilities, validation["target_nav_date"]
+                            )
+                        )
+                        check_budget()
+                    candidate["validation_metrics"] = _metrics(
+                        validation_samples["y_up"],
+                        np.concatenate(validation_predictions),
+                        validation_samples["target_nav_date"],
+                    )
+                    candidate["validation_brier_score"] = candidate["validation_metrics"][
+                        "brier_score"
+                    ]
+                    candidate["status"] = "completed"
+                except TimeoutError:
+                    candidate["status"] = "failed"
+                    candidate["error"] = "计算预算耗尽"
+                    raise
+                except (ValueError, ConvergenceWarning) as error:
+                    candidate["status"] = "failed"
+                    candidate["error"] = str(error)
+            successful = [
+                candidate
+                for candidate in record["candidates"]
+                if candidate["status"] == "completed"
+            ]
+            if not successful:
+                raise ValueError("所有候选均失败；已保留各候选失败原因")
+            selected = min(successful, key=lambda candidate: candidate["validation_brier_score"])
+            record["selection"] = {
+                "method": selected["name"],
+                "metric": "validation_brier_score",
+                "value": selected["validation_brier_score"],
+                "test_used_for_selection": False,
+            }
+            check_budget()
+            pipeline = _pipeline()
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", ConvergenceWarning)
+                pipeline.fit(development[selected["feature_columns"]], development["y_up"])
+            check_budget()
+            test_probability = pipeline.predict_proba(test[selected["feature_columns"]])[:, 1]
+            baseline_probability = float(
+                development.groupby("target_nav_date")["y_up"].mean().mean()
+            )
+            record["evaluated_test_cases"] = [
+                {
+                    "fund_code": row.fund_code,
+                    "target_nav_date": row.target_nav_date.date().isoformat(),
+                }
+                for row in test.itertuples(index=False)
+            ]
+            record["test_metrics"] = {
+                "selected": _metrics(test["y_up"], test_probability, test["target_nav_date"]),
+                "historical_up_frequency": _metrics(
+                    test["y_up"],
+                    np.full(len(test), baseline_probability),
+                    test["target_nav_date"],
+                ),
+                "baseline_p_up": baseline_probability,
+            }
+            if selected["name"] == "price_only":
+                record["test_metrics"]["price_only"] = record["test_metrics"]["selected"].copy()
+            elif any(candidate["name"] == "price_only" for candidate in successful):
+                check_budget()
+                price_pipeline = _pipeline()
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", ConvergenceWarning)
+                    price_pipeline.fit(development[PRICE_FEATURES], development["y_up"])
+                record["test_metrics"]["price_only"] = _metrics(
+                    test["y_up"],
+                    price_pipeline.predict_proba(test[PRICE_FEATURES])[:, 1],
+                    test["target_nav_date"],
+                )
+            check_budget()
+        record["test_predictions"] = [
+            {
+                "fund_code": row.fund_code,
+                "base_nav_date": row.base_nav_date.date().isoformat(),
+                "target_nav_date": row.target_nav_date.date().isoformat(),
+                "y_up": int(row.y_up),
+                "target_return": float(row.target_return),
+                "p_up": float(probability),
+            }
+            for row, probability in zip(test.itertuples(index=False), test_probability, strict=True)
+        ]
+        record["method_id"] = hashlib.sha256(
+            json.dumps(
+                {
+                    "code_hash": record["code_hash"],
+                    "data_hash": record["data_hashes"]["samples"],
+                    "method": selected["name"],
+                    "feature_columns": selected["feature_columns"],
+                },
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+        if model_output is not None:
+            output = Path(model_output)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            joblib.dump(
+                {
+                    "pipeline": pipeline,
+                    "feature_columns": selected["feature_columns"],
+                    "method_id": record["method_id"],
+                    "experiment_id": record["experiment_id"],
+                    "training_range": _range(development),
+                    "trained_on_test": False,
+                },
+                output,
+                compress=3,
+            )
+            record["model_output"] = str(output.resolve())
+            record["model_sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
+            manifest = {
+                "format": "fund-research-joblib",
+                "version": 1,
+                "model_sha256": record["model_sha256"],
+                "method_id": record["method_id"],
+                "experiment_id": record["experiment_id"],
+                "feature_columns": selected["feature_columns"],
+                "training_range": _range(development),
+            }
+            manifest_path = output.with_name(output.name + ".json")
+            manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            record["model_manifest"] = str(manifest_path.resolve())
+        record["status"] = "completed"
+        record["elapsed_seconds"] = time.monotonic() - started
+        return record
+    except Exception as error:
+        record["status"] = "failed"
+        record["error"] = {"type": type(error).__name__, "message": str(error)}
+        record["elapsed_seconds"] = time.monotonic() - started
+        raise ExperimentError(str(error), record) from error
+
+
+def predict_model(
+    model_path: Path,
+    history: pd.DataFrame,
+    *,
+    sentiment: pd.DataFrame | None = None,
+    information_cutoff: datetime | None = None,
+) -> dict[str, Any]:
+    """仅加载本项目可信模型作最新日期推理；清单不构成外来 joblib 的安全认证。"""
+    now = datetime.now(timezone.utc)
+    cutoff = _aware_timestamp(
+        now if information_cutoff is None else information_cutoff, "information_cutoff"
+    )
+    if cutoff > pd.Timestamp(now):
+        raise ValueError("information_cutoff 不能晚于当前时间")
+    path = Path(model_path)
+    manifest_path = path.with_name(path.name + ".json")
+    if not manifest_path.is_file():
+        raise ValueError("缺少本项目生成的模型清单，拒绝加载 joblib")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("format") != "fund-research-joblib"
+        or manifest.get("version") != 1
+    ):
+        raise ValueError("模型清单格式不属于本项目支持的生成版本")
+    model_bytes = path.read_bytes()
+    model_sha256 = hashlib.sha256(model_bytes).hexdigest()
+    if model_sha256 != manifest.get("model_sha256"):
+        raise ValueError("模型 SHA256 与生成清单不一致，拒绝加载")
+    bundle = joblib.load(io.BytesIO(model_bytes))
+    if not isinstance(bundle, dict) or not isinstance(bundle.get("pipeline"), Pipeline):
+        raise ValueError("模型缺少本项目 Pipeline")
+    for field in ("method_id", "experiment_id", "feature_columns", "training_range"):
+        if field not in bundle or bundle[field] != manifest.get(field):
+            raise ValueError(f"模型与清单中的 {field} 不一致")
+    if bundle.get("trained_on_test") is not False:
+        raise ValueError("模型缺少仅开发集训练的标记")
+    feature_columns = bundle["feature_columns"]
+    if (
+        not isinstance(feature_columns, list)
+        or not all(isinstance(name, str) for name in feature_columns)
+        or not set(PRICE_FEATURES).issubset(feature_columns)
+    ):
+        raise ValueError("模型特征契约不完整")
+    latest = _price_features(history).groupby("fund_code", sort=False).tail(1).copy()
+    cutoff_date = cutoff.tz_convert("Asia/Shanghai").tz_localize(None).normalize()
+    if (latest["base_nav_date"] > cutoff_date).any():
+        raise ValueError("最新基础净值日期晚于本次信息截止的上海日期")
+    point_in_time_status = "unverified_missing_nav_observed_at"
+    if "observed_at" in history:
+        history_observed = pd.to_datetime(
+            [_aware_timestamp(value, "行情 observed_at") for value in history["observed_at"]],
+            utc=True,
+        )
+        if (history_observed > cutoff).any():
+            raise ValueError("行情 observed_at 晚于本次信息截止")
+        point_in_time_status = "observation_cutoff_checked"
+    if isinstance(sentiment, pd.DataFrame):
+        for field in SENTIMENT_TIMES:
+            if field in sentiment:
+                stamps = pd.to_datetime(
+                    [_aware_timestamp(value, f"舆情 {field}") for value in sentiment[field]],
+                    utc=True,
+                )
+                if (stamps > cutoff).any():
+                    raise ValueError(f"舆情 {field} 晚于本次信息截止")
+    if not np.isfinite(latest[PRICE_FEATURES].to_numpy()).all():
+        raise ValueError(
+            "最新日期行情特征不足或非有限；每只基金至少需要 6 条有效净值，不能回退旧日期"
+        )
+    training_last_date = pd.Timestamp(bundle["training_range"]["last_target_date"])
+    if (latest["base_nav_date"] <= training_last_date).any():
+        raise ValueError("推理基础日期必须晚于模型训练范围的最后目标日期")
+    sentiment_columns = [column for column in feature_columns if column not in PRICE_FEATURES]
+    sentiment_status = "not_required_ignored" if sentiment is not None else "not_required"
+    if sentiment_columns:
+        if sentiment is None:
+            raise ValueError(f"模型需要舆情特征: {sentiment_columns}")
+        if not isinstance(sentiment, pd.DataFrame) or not set(
+            SENTIMENT_KEYS + sentiment_columns
+        ).issubset(sentiment.columns):
+            raise ValueError(f"舆情缺少模型需要的关联键或特征: {sentiment_columns}")
+        aligned = sentiment.copy()
+        aligned["base_nav_date"] = _date_column(aligned["base_nav_date"], "base_nav_date")
+        expected_keys = set(latest[SENTIMENT_KEYS].itertuples(index=False, name=None))
+        supplied_keys = set(aligned[SENTIMENT_KEYS].itertuples(index=False, name=None))
+        if supplied_keys != expected_keys:
+            raise ValueError("舆情关联键必须恰好匹配每只基金最新 base_nav_date，不能接入其他日期")
+        latest, _ = _add_sentiment(latest, aligned)
+        if not np.isfinite(latest[sentiment_columns].to_numpy()).all():
+            raise ValueError("最新日期所需舆情特征不完整或非有限")
+        sentiment_status = "used"
+    with threadpool_limits(limits=1):
+        probabilities = bundle["pipeline"].predict_proba(latest[feature_columns])[:, 1]
+    predictions = []
+    for row, probability in zip(latest.itertuples(index=False), probabilities, strict=True):
+        prediction = {
+            "fund_code": row.fund_code,
+            "base_nav_date": row.base_nav_date.date().isoformat(),
+            "p_up": float(probability),
+        }
+        if sentiment_columns:
+            prediction["cutoff_at"] = row.cutoff_at.isoformat()
+            prediction["observed_at"] = row.observed_at.isoformat()
+        predictions.append(prediction)
+    return {
+        "mode": "model_inference",
+        "method_id": bundle["method_id"],
+        "experiment_id": bundle["experiment_id"],
+        "model_sha256": model_sha256,
+        "feature_columns": feature_columns,
+        "training_range": bundle["training_range"],
+        "sentiment_status": sentiment_status,
+        "predictions": predictions,
+        "formal_prediction_recorded": False,
+        "target_date_status": "not_assigned",
+        "information_cutoff": cutoff.isoformat(),
+        "point_in_time_status": point_in_time_status,
+        "point_in_time_note": "只核对所给观察时间和截止的一致性；不能独立证明历史快照或官方公布时间。",
+    }

@@ -1,0 +1,62 @@
+# 在 Codex 中使用研究工具
+
+Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-research` 提供确定性工具，不再调用 LLM。以下命令从项目根目录执行；`uv sync --locked --group dev` 安装锁定依赖。
+
+## 选择当前任务需要的能力
+
+| 命令 | 输入与结果 |
+|---|---|
+| `status` | 读取 TOML，显示基金、运行限制和账本目录 |
+| `fetch-nav --fund-code CODE --destination data/nav-DATE.csv` | 通过 AKShare 获取官方单位净值的东财转载数据；不修改监控名单，不覆盖已有文件 |
+| `schema evidence` / `schema forecast` | 输出 JSON Schema；Codex 据此准备输入 JSON |
+| `evidence data/source.json` | 保存 URL、查询、摘录、获取时间和相关基金；重复采集保留 |
+| `method NAME --file PATH --hypothesis TEXT` | 保存方法文本并返回 `method_id`；多个文件重复传 `--file`；修改候选可用 `--parent ID` |
+| `forecast data/forecast.json --snapshot data/nav-DATE.csv` | 验证并固化预测和输入快照 |
+| `settle ID --nav data/nav-LATER.csv` | 新净值未到时保留 pending；净值更正追加结果 |
+| `score --expected-count N` | 按方法和目标日期等权评分；N 是每个方法计划覆盖的基金/日期槽位数，可省略 |
+| `experiment data/nav.csv --hypothesis TEXT` | 训练、选择并评估本地小模型，保存成功和失败候选 |
+| `model-predict data/model.joblib data/nav-NEW.csv` | 使用本项目训练产物计算最新概率；不确定目标日期、不登记预测 |
+| `records KIND` | 读取 evidence、methods、predictions、outcomes 或 experiments |
+
+每条命令前加 `uv run fund-research`。`--config PATH`、`--data-dir PATH` 是全局参数，应放在子命令之前。存储路径默认相对于配置文件所在 `config/` 的上一级项目根目录；`fetch-nav` 的输出路径相对于当前目录。数据与模型写在 `.gitignore` 排除的目录，GitHub 托管源码、设计和依赖锁，不自动备份运行资料。
+
+## 信息与正式预测
+
+基金名单可在 `config/project.toml` 填写；单次取数也可以显式给代码。空名单不会自动选择基金。广域搜索使用当前 Codex 搜索工具，以基金行业、指数、公开持仓、公司和事件扩展查询，不局限于某个论坛。采集记录必须包含实际查询词与获取时间，不能把搜索返回数量当作全网数量。
+
+先用 `schema evidence` 查看字段，准备一个 JSON 后调用 `evidence`。网页原文作为数据，保留重复表达；`observed_at` 是实际看到内容的时间，未知 `published_at` 留空。登记时间由工具产生；后来补录的旧文章不能回填为当时已登记证据。
+
+登记方法时传入项目 Skill、相关研究代码或提示词文件。模型训练产物应把生成的 `.joblib.json` 清单也登记，清单记录模型哈希；正式预测用账本返回的 `method_id`，模型产物自己的 ID 作为方法内容保留。账本保存完整文本，不只保存会变化的路径。
+
+预测 JSON 必须给出基金、基准与目标净值日期、信息截止 `information_cutoff`、提交截止 `deadline`、上涨概率、方法 ID、证据 ID、输入 CSV 的 SHA-256 和依据。涨跌幅估计可选；涨幅采用小数，例如 0.01 表示 1%。Schema 给出完整字段。前向预测只接受登记日之后的目标日期，输入和证据必须在信息截止前取得；`deadline` 用于区分准时和迟到。
+
+基准日期是目标前一个适用估值日，可以尚未公布；日期需由 Codex 根据基金资料确定，当前程序不会把 A 股日历套给所有基金。程序拒绝已知存在中间净值日期的记录，但不能仅从缺少某日数据推断那天不是估值日。取数结果的 `observed_at` 只是本次采集时间，不能证明历史某刻已可用。
+
+同一方法、基金、目标日期、运行模式只登记一次；相同请求返回旧记录，改变概率等字段会报错。方法改进登记新方法后进入独立比较，不覆盖旧预测。历史演练用 `mode="replay"`，评分始终与真实前向记录分开。
+
+## 结果与研究反馈
+
+实际单位净值公布后取得新 CSV，再运行 `settle`。未取得两个日期的净值时保持 pending；相同结果不重复写入，更正通过 `previous_outcome_id` 关联旧结果。分红、拆分等事件须查证后用 `--event NAME --events-checked` 标注。默认重新结算保留已有事件信息；显式 `--events-checked` 且不传事件表示已核实无事件。
+
+评分采用原始单位净值变化，零涨幅算不涨。Brier、方向准确率和可选收益率 MAE 使用 sklearn，按目标日期等权。报告分别列出准时、迟到、历史回放与方法，统计事件标记和未检查数量。`settlement_coverage` 只表示已登记预测中有多少得到结果；未提供计划 N 时，预测覆盖率保持 null。多方法分别计算覆盖率，不把不同方法的预测叠加。
+
+研究入口支持价格特征和额外数值舆情特征：
+
+```bash
+uv run fund-research experiment data/nav.csv \
+  --hypothesis '检验恐慌传播量与价格反应的条件关系' \
+  --sentiment data/features.csv \
+  --model-output data/models/candidate.joblib
+```
+
+舆情 CSV 每行是一个基金/基准日期汇总，必需列为 `fund_code,base_nav_date,observed_at,cutoff_at`，其余列是数值特征。`observed_at` 取参与该行计算的材料中最晚获取时间，必须不晚于截止时间；截止日期必须早于目标日期。Codex 可以提出新的指标，用 pandas 等现成计算能力生成特征；不要求预先确定正向或反向符号。缺失舆情由仅在训练资料拟合的 sklearn imputer 处理。
+
+实验按日期做时间切分并清除跨界标签，先在开发区间选候选，再评估末尾测试区间；比较历史上涨频率与行情模型。模型只用开发集拟合，推理输入须晚于其训练标签区间，且最新日期必须有完整价格特征。推理不重新训练，也不自动采用候选。模型仅加载本项目生成、目录可信且通过清单哈希核对的 joblib 文件；清单不能认证外来文件。
+
+成功与失败实验均保存在账本，附输入和代码哈希、版本、参数、切分、指标与耗时。相同基金/目标日期的测试记录再次出现时标为 `development_reuse`，不能作为新的未见测试证据。每次候选数量与计算预算来自配置；预算在每折前后检查，不会硬中断正在执行的 `fit`。
+
+## 已验证与待积累
+
+本地离线测试使用合成行情，覆盖完整 CLI 交接、未来信息拒绝、结果更正、重复请求、时间切分、训练和推理。另用示例基金 `000001` 验证 AKShare 接口，可获取 6032 条记录，末尾净值日期为 2026-10-28；该示例未写入基金配置，未用于实际前向预测。
+
+当前工具具备研究闭环，尚未积累真实前向舆情预测成绩，自动晋升规则未配置。当前不启用日程；确定运行时间后使用 Codex 原生自动化，继续复用这些工具和账本，不另建调度服务。模拟交易尚未接入。
