@@ -255,3 +255,11 @@ uv run fund-research --data-dir data/research/ledger experiment data/titles-prep
 只有上述材料齐备并核验后，才执行 `uv run python autoresearch/classic-261028-2237/run_text_baseline_research.py`。它独占保存开始、成功或失败记录；已有任何运行痕迹就拒绝重跑。来源缺失、时间判断受质疑、空词表、收敛失败和预算耗尽均保留诊断；已产生的开发案例继续留存。参数修改须登记新研究，不能覆盖本轮记录。源档案、运行冻结、账本和结果仍只保存在本地忽略目录。
 
 代码自检直接运行 `uv run pytest -q`，其中的研究测试只使用合成数据，不联网、不读取实际基金净值，也不启动上述真实研究。
+
+上述 Zenodo 44 文件方案目前因结构与日期疑点暂停，不能执行真实拟合；见[来源核验](historical-sentiment.md#zenodo-全-44-文件核验与暂停使用)。方法已登记不代表来源通过。
+
+CMIN 标题文本采用独立的[协议](../config/cmin-text-research-protocol.toml)与[入口](../autoresearch/classic-261028-2237/run_cmin_text_research.py)，保留 Zenodo 原协议。这个入口复用 `titles.read_cmin_titles` 读取原先固定的 30 份工作簿，再调用相同的文本流水线、档案时间连接和评分代码；不另写解析器或训练器。
+
+标题按既有来源清单、Excel 行序拼接，用换行分隔，保留重复，不加入来源名称或股票名。字符片段允许跨过换行边界。只有全部文件解析完成后，声明日历内无标题的日期才生成空字符串；这不代表全网无消息，也不能代替缺失的下载文件。
+
+运行前须完成 `cmin-text-date-preflight.json`、新方法登记和 `cmin-text-freeze.json`。冻结绑定旧来源清单、旧准备来源、代码和新协议，原工作簿继续逐一核对 SHA256、Git blob 与解析行指纹。净值先裁至 2021-03-17，恢复原来 3,100 个开发样本和 2,316 个验证案例，不重新划分测试集。条件齐备后运行 `uv run python autoresearch/classic-261028-2237/run_cmin_text_research.py`；其开始、结果及失败文件以 `cmin-text-` 为前缀独占保存，不能覆盖重跑。没有历史首次发布时间和当时版本的验证，结果仍只作档案开发研究。

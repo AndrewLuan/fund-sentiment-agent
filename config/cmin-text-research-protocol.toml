@@ -1,0 +1,119 @@
+# 固定 CMIN 标题文本对照；保留旧 Zenodo 协议及失败来源判断，不替换其来源。
+# 这是既有开发资料上的档案研究，不能称为广域舆情、独立测试或正式预测。
+[source]
+repository = "https://github.com/BigRoddy/CMIN-Dataset"
+commit_sha = "3f571a53b81d8f3ea7b3afb9877bdbdbeae54c97"
+source_manifest_path = "autoresearch/classic-261028-2237/title-sources.json"
+source_manifest_sha256 = "be1cdb4dfee4d18557281ceba9bf5e6be2b9bce572910b878bbc1ed3666745b0"
+prior_provenance_path = "data/research/title-panel/provenance.json"
+prior_provenance_sha256 = "4a5781cc44b5f7d004db3bdfb952592c71f0efdb57f565020709f650601b82ba"
+selection = "Reuse all 30 previously fixed title sources in their saved list order; within each file retain original Excel row order."
+file_count = 30
+require_all_files = true
+expected_rows = 146025
+expected_rows_sha256 = "af648ed6e25a322e6677e560a0a31e3674241fa6fc666c65876b3205335f58d6"
+allow_partial_parse = false
+allow_file_substitution = false
+deduplicate = false
+declared_start_date = "2018-01-01"
+declared_end_date = "2021-12-31"
+historical_publication_times_verified = false
+historical_vintages_available = false
+historical_index_membership_verified = false
+temporal_gate = "Check original manifests and all 30 workbooks with existing titles reader. Challenged or rejected sources prohibit features; no known contradiction is treated as proof of chronology."
+zero_record_days = "Only after every fixed source passes, a declared-calendar day with no archived titles has daily_text empty and title_count 0. This proves neither no web news nor a missing download."
+source_row_present = "The daily archive calendar record exists after complete parsing, including explicit empty days; it does not assert that an original title row exists."
+
+[cohort]
+nav = "data/research/title-panel/nav.csv"
+nav_sha256 = "60223610e7f84b2b7912f5fc0dd5bc9aa15ec6070c9bbafc62a22306b35969fb"
+fund_codes = ["000001", "000051", "110022", "161725"]
+first_base_date = "2018-01-09"
+last_target_date = "2021-03-17"
+existing_reserved_first_base_date = "2021-03-18"
+reserved_from = "2026-01-01"
+preparation = "Crop NAV to last_target_date before build_features; reconstruct exactly the prior CMIN title development cohort and folds. No new 80/20 split."
+expected_samples = 3100
+expected_base_dates = 775
+expected_validation_cases = 2316
+expected_validation_base_dates = 579
+prefit_sample_sha256 = "2990b62f1da157870e5ffc56981203973adc751d94e8345df28bcc1120986b3e"
+
+[availability_assumption]
+lag_calendar_days = 1
+available_hour = 12
+cutoff_hour = 23
+timezone = "Asia/Shanghai"
+join = "exact previous natural day within the completely parsed archive calendar; no forward fill"
+
+[text]
+column = "daily_text"
+aggregation = "Join exact title values with one newline in saved source-list and Excel row order. Retain all repetitions; exclude source names and stock names. Character n-grams may span inserted newline boundaries."
+fund_mapping = "The same daily fixed stock-news title panel is shared by all four fund cases; not a holdings-weighted input."
+document_unit = "One fund/base-date case; four fund cases repeat the same daily document in each training fold. IDF smoothing uses this explicitly repeated sample definition."
+analyzer = "char"
+ngram_min = 2
+ngram_max = 4
+min_df = 0.01
+max_df = 1.0
+max_features = 5000
+lowercase = false
+norm = "l2"
+use_idf = true
+smooth_idf = true
+sublinear_tf = false
+fit_scope = "A fresh sklearn TfidfVectorizer inside each training-fold Pipeline; validation text only transforms. No full-period vocabulary or IDF."
+truncate_text = false
+memory_limit_note = "max_features bounds the retained feature width, not temporary vocabulary memory. A resource failure remains a failed run; it does not authorize truncation or parameter search."
+
+[candidate]
+name = "price_plus_char_tfidf"
+hypothesis = "Learning character features from fixed archived news titles may improve on the earlier literal-cue representation and add information beyond matched price features; neither direction nor usefulness is assumed."
+framework = "sklearn ColumnTransformer and Pipeline"
+numeric_preprocessing = "Reuse experiment._pipeline('logistic')[:-1] for the original four price features."
+estimator = "LogisticRegression"
+C = 1.0
+solver = "lbfgs"
+max_iter = 2000
+random_state = 0
+direction_threshold = 0.5
+convergence_warning = "fail candidate and retain diagnostic; no automatic parameter change"
+empty_vocabulary = "fail candidate and retain diagnostic; no automatic fallback"
+
+[evaluation]
+mode = "development_only"
+status = "development_reuse"
+group_by = "base_nav_date"
+n_splits = 3
+gap = 1
+min_train_dates = 120
+purge_rule = "train.target_nav_date < validation.first_base_nav_date"
+new_test_split = false
+test_scores_requested = false
+candidates = ["price_only", "price_plus_char_tfidf"]
+references = ["train_fold_target_date_weighted_up_frequency", "constant_half"]
+primary_metric = "brier_score"
+weighting = "equal_target_dates"
+max_seconds = 1800
+threadpool_limit = 1
+report_each_fold = true
+report_each_fund = true
+include_raw_text_in_oof = false
+promote_automatically = false
+search_parameters = false
+create_model_artifact = false
+falsification = "Brier no lower than matched price-only does not support this candidate's incremental value. Improvement must also be compared with frequency and constant-half references; no result licenses automatic adoption."
+
+[interpretation]
+unit_nav_return_target_unchanged = true
+same_sample_candidate_comparison = true
+independent_test = false
+historical_stock_universe = "Fixed 30-file subset of CMIN stock news; historical index membership and holdings relevance remain unverified."
+daily_text_is_post_count = false
+source_names_are_model_inputs = false
+newline_cross_title_ngrams = true
+prior_cmin_lexical_results_already_seen = true
+daily_text_is_independent_investor_count = false
+replicated_fund_documents_are_independent_sentiment = false
+archive_is_broad_web_coverage = false
+usage_restriction = "archival_research_only"
