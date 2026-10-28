@@ -6,12 +6,15 @@
 # 截止时间测试拒绝未来观察；测试阶段故障注入验证已访问案例在失败记录中仍可识别。
 # 扩展候选测试验证 ta 的预热不改变原有样本、开发模式不预测或评分保留日期，以及
 # 技术模型最新特征完整性和旧价格模型兼容性；所有模型与数据仍只在测试目录内生成。
+# 舆情来源回归区分调用方时间声明与本地快照声明，验证成功/失败留存且来源不豁免时间校验。
+# 完整账本声明测试验证训练快照按开发样本筛选，同列名但方法 ID 不同必须在推理前拒绝。
 # 代码库关系：直接调用 fund_research.experiment 的公开入口；joblib 仅读取本测试临时
 # 目录内产生的模型，验证模型只由开发集拟合且可接受新特征，不加载外部不可信文件。
 # 输入输出与副作用：测试只使用固定随机种子和 pytest tmp_path；无网络、LLM 或长期任务。
 
 import hashlib
 import json
+from copy import deepcopy
 
 import joblib
 import numpy as np
@@ -257,6 +260,9 @@ def test_model_prediction_requires_current_sentiment_keys_and_complete_features(
         predict_model(output, history, sentiment=wrong_dates)
     result = predict_model(output, history, sentiment=latest)
     assert result["sentiment_status"] == "used"
+    assert result["training_sentiment_provenance"]["kind"] == "caller_supplied_timestamps"
+    assert result["training_sentiment_provenance"]["completeness"] == "unverified"
+    assert result["sentiment_method_compatibility"] == "unverified"
     assert all("cutoff_at" in prediction for prediction in result["predictions"])
     future_sentiment = latest.copy()
     future_sentiment["observed_at"] = "2099-01-01T21:00:00+08:00"
@@ -368,7 +374,11 @@ def test_extended_development_only_preserves_holdout_without_prediction_or_scori
     monkeypatch.setattr(experiment, "_metrics", development_metrics)
     output = tmp_path / "development.joblib"
     result = run_experiment(
-        history, candidate_set="extended", evaluation_mode="development_only", model_output=output
+        history,
+        sentiment=_sentiment(history),
+        candidate_set="extended",
+        evaluation_mode="development_only",
+        model_output=output,
     )
     assert result["split"] == original["split"]
     assert [candidate["name"] for candidate in result["candidates"]] == [
@@ -397,6 +407,9 @@ def test_extended_development_only_preserves_holdout_without_prediction_or_scori
     saved = joblib.load(output)
     assert saved["evaluation_mode"] == "development_only"
     assert saved["candidate_set"] == "extended"
+    assert result["sentiment_status"] == "ignored_by_extended_candidate_set"
+    assert result["sentiment_provenance"] == {"kind": "caller_supplied_timestamps"}
+    assert saved["training_sentiment_provenance"] == {"kind": "not_used_by_selected_model"}
     assert saved["training_range"] == result["split"]["development"]
     changed = history.copy()
     changed.loc[changed.nav_date >= test_start, "unit_nav"] *= 1.5
@@ -451,6 +464,8 @@ def test_legacy_and_technical_artifacts_predict_with_required_latest_features(
         "feature_spec",
         "recommendation",
         "recommendation_basis",
+        "training_sentiment_provenance",
+        "sentiment_provenance_note",
     ]
     if artifact_kind == "legacy_price":
         for field in metadata_fields:
@@ -494,3 +509,194 @@ def test_legacy_and_technical_artifacts_predict_with_required_latest_features(
     else:
         assert prediction["feature_columns"] == PRICE_FEATURES
         assert prediction["candidate_name"] == "not_recorded"
+        assert prediction["training_sentiment_provenance"] == {"kind": "unknown_legacy"}
+        assert prediction["sentiment_method_compatibility"] == "not_applicable"
+
+
+def test_sentiment_provenance_defaults_and_selected_model_manifest(history, tmp_path):
+    sentiment = _sentiment(history)
+    raw_csv = run_experiment(history, sentiment=sentiment, evaluation_mode="development_only")
+    assert raw_csv["sentiment_provenance"] == {"kind": "caller_supplied_timestamps"}
+    no_sentiment = run_experiment(history, evaluation_mode="development_only")
+    assert no_sentiment["sentiment_provenance"] == {"kind": "not_provided"}
+    # 仅用于稳定选择舆情分支的合成测试信号，不构成可用于实盘的输入或效果证据。
+    sentiment["synthetic_signal"] = build_features(history)["y_up"].to_numpy()
+    context = {
+        "kind": "ledger_snapshot",
+        "snapshot_id": "synthetic-snapshot",
+        "manifest": {"ledger_verified": True, "source": "local-test-ledger"},
+    }
+    output = tmp_path / "sentiment.joblib"
+    result = run_experiment(
+        history,
+        sentiment=sentiment,
+        sentiment_provenance=context,
+        evaluation_mode="development_only",
+        model_output=output,
+    )
+    assert result["selection"]["method"] == "price_plus_sentiment"
+    assert result["sentiment_provenance"] == context
+    training_source = result["training_sentiment_provenance"]
+    assert training_source["completeness"] == "unverified"
+    assert training_source["snapshots"] == []
+    assert training_source["unverified_input_declarations"][0]["manifest"] == context["manifest"]
+    manifest = json.loads(output.with_name(output.name + ".json").read_text())
+    bundle = joblib.load(output)
+    assert manifest["training_sentiment_provenance"] == training_source
+    assert bundle["training_sentiment_provenance"] == training_source
+    assert "不构成签名认证" in result["sentiment_provenance_note"]
+    context["manifest"]["source"] = "changed-after-run"
+    assert result["sentiment_provenance"]["manifest"]["source"] == "local-test-ledger"
+
+
+def test_claimed_ledger_verification_does_not_bypass_time_validation(history):
+    sentiment = _sentiment(history)
+    sentiment.loc[0, "observed_at"] = sentiment.loc[0, "cutoff_at"].replace(second=1)
+    context = {
+        "kind": "ledger_snapshot",
+        "snapshot_id": "untrusted-claim",
+        "manifest": {"verified": True, "ignore_time_checks": True},
+    }
+    with pytest.raises(ExperimentError, match="observed_at 晚于 cutoff_at") as error:
+        run_experiment(history, sentiment=sentiment, sentiment_provenance=context)
+    assert error.value.record["status"] == "failed"
+    assert error.value.record["sentiment_provenance"] == context
+    assert "不构成签名认证" in error.value.record["sentiment_provenance_note"]
+
+
+@pytest.fixture
+def ledger_sentiment_model(history, tmp_path):
+    def provenance_for(frame):
+        return {
+            "kind": "ledger_snapshots",
+            "snapshots": [
+                {
+                    "snapshot_id": f"{row.fund_code}-{pd.Timestamp(row.base_nav_date).date().isoformat()}",
+                    "manifest": {
+                        "fund_code": row.fund_code,
+                        "base_nav_date": pd.Timestamp(row.base_nav_date).date().isoformat(),
+                        "annotation_method_id": "annotation-v1",
+                        "feature_method_id": "features-v1",
+                    },
+                }
+                for row in frame.itertuples(index=False)
+            ],
+        }
+
+    sentiment = _sentiment(history)
+    # 同其他舆情分支测试一样，这个完美信号仅让分支选择稳定，不是金融研究输入。
+    sentiment["synthetic_signal"] = build_features(history)["y_up"].to_numpy()
+    context = provenance_for(sentiment)
+    context["snapshots"].append(
+        {
+            "snapshot_id": "unmatched-fund",
+            "manifest": {
+                "fund_code": "999999",
+                "base_nav_date": "2000-01-01",
+                "annotation_method_id": "annotation-v1",
+                "feature_method_id": "features-v1",
+            },
+        }
+    )
+    path = tmp_path / "ledger-sentiment.joblib"
+    record = run_experiment(
+        history,
+        sentiment=sentiment,
+        sentiment_provenance=context,
+        evaluation_mode="development_only",
+        model_output=path,
+    )
+    assert record["selection"]["method"] == "price_plus_sentiment"
+    latest = (
+        history.groupby("fund_code", sort=False)
+        .tail(1)[["fund_code", "nav_date"]]
+        .rename(columns={"nav_date": "base_nav_date"})
+    )
+    latest["panic_mentions"] = 3
+    latest["synthetic_signal"] = 1
+    latest["observed_at"] = latest.base_nav_date.dt.strftime("%Y-%m-%dT22:00:00+08:00")
+    latest["cutoff_at"] = latest.base_nav_date.dt.strftime("%Y-%m-%dT23:00:00+08:00")
+    return record, path, latest, context, provenance_for(latest)
+
+
+def test_training_snapshot_scope_and_method_compatibility_with_legacy_fallback(
+    history, ledger_sentiment_model
+):
+    record, path, latest, input_source, inference_source = ledger_sentiment_model
+    assert record["sentiment_provenance"] == input_source
+    training_source = record["training_sentiment_provenance"]
+    test_start = pd.Timestamp(record["split"]["test"]["first_base_date"])
+    samples = build_features(history)
+    development = samples[
+        (samples.base_nav_date < test_start) & (samples.target_nav_date < test_start)
+    ]
+    expected_keys = {
+        (row.fund_code, row.base_nav_date.date().isoformat())
+        for row in development.itertuples(index=False)
+    }
+    stored_keys = {
+        (entry["manifest"]["fund_code"], entry["manifest"]["base_nav_date"])
+        for entry in training_source["snapshots"]
+    }
+    assert stored_keys == expected_keys
+    assert len(training_source["snapshots"]) < len(input_source["snapshots"])
+    assert training_source["completeness"] == "complete"
+    manifest_path = path.with_name(path.name + ".json")
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["training_sentiment_provenance"] == training_source
+    prediction = predict_model(
+        path, history, sentiment=latest, sentiment_provenance=inference_source
+    )
+    assert prediction["sentiment_method_compatibility"] == "matched"
+    assert "仅比较方法ID" in prediction["sentiment_method_compatibility_note"]
+    first_fund = latest.iloc[0].fund_code
+    singular = {"kind": "ledger_snapshot", **inference_source["snapshots"][0]}
+    single_prediction = predict_model(
+        path,
+        history[history.fund_code == first_fund],
+        sentiment=latest[latest.fund_code == first_fund],
+        sentiment_provenance=singular,
+    )
+    assert single_prediction["sentiment_method_compatibility"] == "matched"
+    incomplete = {
+        "kind": "ledger_snapshot",
+        "snapshot_id": "partial",
+        "manifest": {"annotation_method_id": "annotation-v1"},
+    }
+    assert (
+        predict_model(path, history, sentiment=latest, sentiment_provenance=incomplete)[
+            "sentiment_method_compatibility"
+        ]
+        == "unverified"
+    )
+    assert (
+        predict_model(path, history, sentiment=latest)["sentiment_method_compatibility"]
+        == "unverified"
+    )
+    # 舊舆情模型没有来源字段仍可用，但不能宣称方法已匹配。
+    bundle = joblib.load(path)
+    bundle.pop("training_sentiment_provenance")
+    manifest.pop("training_sentiment_provenance")
+    joblib.dump(bundle, path, compress=3)
+    manifest["model_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    legacy = predict_model(path, history, sentiment=latest, sentiment_provenance=inference_source)
+    assert legacy["training_sentiment_provenance"] == {"kind": "unknown_legacy"}
+    assert legacy["sentiment_method_compatibility"] == "unverified"
+
+
+@pytest.mark.parametrize("method_field", ["annotation_method_id", "feature_method_id"])
+def test_same_columns_with_different_sentiment_method_ids_are_rejected_before_inference(
+    history, ledger_sentiment_model, monkeypatch, method_field
+):
+    _, path, latest, _, inference_source = ledger_sentiment_model
+    incompatible = deepcopy(inference_source)
+    for entry in incompatible["snapshots"]:
+        entry["manifest"][method_field] = "different-method"
+
+    def must_not_predict(*args, **kwargs):
+        raise AssertionError("不兼容方法不能进入 predict_proba")
+
+    monkeypatch.setattr("sklearn.pipeline.Pipeline.predict_proba", must_not_predict)
+    with pytest.raises(ValueError, match="annotation_method_id/feature_method_id 与训练模型不一致"):
+        predict_model(path, history, sentiment=latest, sentiment_provenance=incompatible)

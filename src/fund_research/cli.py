@@ -12,6 +12,7 @@ import json
 from datetime import datetime
 from functools import wraps
 from hashlib import sha256
+from io import StringIO
 from pathlib import Path
 from typing import Annotated
 
@@ -20,6 +21,7 @@ import typer
 
 from .ledger import Ledger
 from .models import EvidenceInput, ForecastInput, load_settings
+from .sentiment import AnnotationInput, SnapshotInput
 
 app = typer.Typer(no_args_is_help=True, help="Codex 基金研究工具；不调用额外 LLM。")
 
@@ -47,6 +49,31 @@ def read_json(path: Path) -> dict:
 
 def read_history(path: Path) -> pd.DataFrame:
     return pd.read_csv(path, dtype={"fund_code": str})
+
+
+def resolve_sentiment(ctx: typer.Context, path: Path | None, snapshot_ids: list[str] | None):
+    """按显式来源读特征，账本快照保留完整清单；裸 CSV 仍标为时间字段自报。"""
+    if path and snapshot_ids:
+        raise ValueError("--sentiment 与 --sentiment-snapshot 不能同时使用")
+    if snapshot_ids:
+        if len(snapshot_ids) != len(set(snapshot_ids)):
+            raise ValueError("舆情快照 ID 不能重复")
+        records = [ledger(ctx).sentiment_snapshot(key) for key in snapshot_ids]
+        frames = [
+            pd.read_csv(StringIO(x["result"]["csv"]), dtype={"fund_code": str}) for x in records
+        ]
+        manifests = [x["result"]["manifest"] for x in records]
+        for key in ("annotation_method_id", "feature_method_id"):
+            if len({x[key] for x in manifests}) != 1:
+                raise ValueError("同一特征输入不能混合不同标注或聚合方法版本")
+        return pd.concat(frames, ignore_index=True), {
+            "kind": "ledger_snapshots",
+            "snapshots": [
+                {"snapshot_id": x["snapshot_id"], "manifest": x["result"]["manifest"]}
+                for x in records
+            ],
+        }
+    return (read_history(path), None) if path else (None, None)
 
 
 @app.callback()
@@ -87,10 +114,15 @@ def status(ctx: typer.Context):
 @app.command()
 @friendly_errors
 def schema(kind: str):
-    """输出 evidence 或 forecast 的 JSON Schema，供生成输入 JSON。"""
-    models = {"evidence": EvidenceInput, "forecast": ForecastInput}
+    """输出证据、预测、标注或舆情快照请求的 JSON Schema。"""
+    models = {
+        "evidence": EvidenceInput,
+        "forecast": ForecastInput,
+        "annotation": AnnotationInput,
+        "sentiment": SnapshotInput,
+    }
     if kind not in models:
-        raise ValueError("kind 必须是 evidence 或 forecast")
+        raise ValueError("kind 必须是 evidence、forecast、annotation 或 sentiment")
     output(models[kind].model_json_schema())
 
 
@@ -135,6 +167,47 @@ def evidence(ctx: typer.Context, path: Path):
         .add_evidence(EvidenceInput.model_validate(read_json(path)))
         .model_dump(mode="json")
     )
+
+
+@app.command()
+@friendly_errors
+def annotate(ctx: typer.Context, path: Path):
+    """保存 Codex 对已登记证据的标注，不调用额外模型。"""
+    request = AnnotationInput.model_validate(read_json(path))
+    output(ledger(ctx).add_annotation(request).model_dump(mode="json"))
+
+
+@app.command("build-sentiment")
+@friendly_errors
+def build_sentiment(
+    ctx: typer.Context,
+    path: Path,
+    destination: Annotated[Path | None, typer.Option(help="可选导出目录，必须尚不存在")] = None,
+):
+    """按显式标注 ID 固化特征 CSV/清单；截止后形成的判断不能回填。"""
+    if destination is not None and destination.exists():
+        raise ValueError("导出目录已存在，不能覆盖旧快照")
+    record = ledger(ctx).build_sentiment(SnapshotInput.model_validate(read_json(path)))
+    if destination is not None:
+        try:
+            destination.mkdir(parents=True, exist_ok=False)
+            (destination / "features.csv").write_text(record["result"]["csv"], encoding="utf-8")
+            (destination / "manifest.json").write_text(
+                json.dumps(record["result"]["manifest"], ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            output(
+                {
+                    **record,
+                    "export_status": "failed",
+                    "export_error": str(exc),
+                    "recovery": "快照已存入 sentiment_snapshots，可按 snapshot_id 从账本使用",
+                }
+            )
+            raise typer.Exit(1) from exc
+        record = {**record, "export_status": "written", "export_directory": str(destination)}
+    output(record)
 
 
 @app.command()
@@ -201,16 +274,20 @@ def score(ctx: typer.Context, expected_count: int | None = None):
 @app.command()
 @friendly_errors
 def records(ctx: typer.Context, kind: str):
-    """读取 evidence/methods/predictions/outcomes/experiments 追加账本。"""
+    """读取证据、方法、预测、结果、实验、annotations 或 sentiment_snapshots 账本。"""
     output(ledger(ctx).records(kind))
 
 
 @app.command("model-predict")
 @friendly_errors
 def model_predict(
+    ctx: typer.Context,
     model: Path,
     nav: Path,
     sentiment: Annotated[Path | None, typer.Option(help="最新日期的舆情特征 CSV")] = None,
+    sentiment_snapshot: Annotated[
+        list[str] | None, typer.Option(help="已保存舆情快照 ID，可重复传入")
+    ] = None,
     information_cutoff: Annotated[
         str | None, typer.Option(help="带时区的推理截止时间，默认现在")
     ] = None,
@@ -218,16 +295,17 @@ def model_predict(
     """使用本项目训练并保存的可信模型计算概率，不登记正式预测。"""
     from .experiment import predict_model
 
-    output(
-        predict_model(
-            model,
-            read_history(nav),
-            sentiment=read_history(sentiment) if sentiment else None,
-            information_cutoff=datetime.fromisoformat(information_cutoff)
-            if information_cutoff
-            else None,
-        )
+    features, provenance = resolve_sentiment(ctx, sentiment, sentiment_snapshot)
+    result = predict_model(
+        model,
+        read_history(nav),
+        sentiment=features,
+        sentiment_provenance=provenance,
+        information_cutoff=datetime.fromisoformat(information_cutoff)
+        if information_cutoff
+        else None,
     )
+    output(result)
 
 
 @app.command()
@@ -238,6 +316,9 @@ def experiment(
     hypothesis: Annotated[str, typer.Option(help="本次检验的研究假设")],
     sentiment: Annotated[
         Path | None, typer.Option(help="带获取/截止时间的数值舆情特征 CSV")
+    ] = None,
+    sentiment_snapshot: Annotated[
+        list[str] | None, typer.Option(help="已保存舆情快照 ID，可重复传入")
     ] = None,
     model_output: Annotated[
         Path | None, typer.Option(help="保存开发集拟合模型的 joblib 路径")
@@ -259,11 +340,12 @@ def experiment(
     store = ledger(ctx)
     store.prepare_experiments()
     history = read_history(nav)
-    features = read_history(sentiment) if sentiment else None
+    features, provenance = resolve_sentiment(ctx, sentiment, sentiment_snapshot)
     try:
         result = run_experiment(
             history,
             sentiment=features,
+            sentiment_provenance=provenance,
             hypothesis=hypothesis,
             model_output=model_output,
             max_seconds=settings.research.max_local_experiment_seconds,

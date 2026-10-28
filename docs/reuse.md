@@ -33,5 +33,6 @@ GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-A
 3. Codex 原生搜索发现舆情，`ledger.py` 使用 jsonlines/filelock 保存原始证据与方法。重复内容不删除；基金日期、截止时间、重复请求和更正语义是项目新增的领域逻辑。
 4. `experiment.py` 使用 sklearn 训练/验证/评分、joblib 保存模型；项目只补基金样本日期关系、候选选择和研究记录。GEPA/RD-Agent 的额外模型入口继续关闭。
 5. 新增技术指标和区间估计直接复用 `ta` 与 `arch`。本项目新增的是净值列映射、日期等权配对与结果字段；数据包不提供本项目的基金目标、留出规则或证据账本，因此只在这些领域边界增加适配。
+6. `sentiment.py` 复用 Pydantic 定义标注，pandas 计算比例和均值，已有 jsonlines/filelock 账本保存修订及 CSV/清单。当前包不掌握 Codex 实际何时理解材料、采用哪个标注方法，所以本项目补这部分时间和版本约束；没有添加情绪模型、embedding 或第二套检索框架。
 
 第三方包 API 依据：[Pydantic](https://docs.pydantic.dev/latest/concepts/models/)、[Typer](https://typer.tiangolo.com/)、[jsonlines](https://jsonlines.readthedocs.io/en/latest/)、[filelock](https://py-filelock.readthedocs.io/en/latest/)、[sklearn Brier 指标](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.brier_score_loss.html)。依赖完整解析由 `uv.lock` 保存；没有将现成模型、通用文件解析或 Agent 框架重写进项目。WealthAgent、GEPA 和 RD-Agent 尚未安装或集成；若后续整合 WealthAgent 源码，需按实际用法处理 GPL-3.0 要求。

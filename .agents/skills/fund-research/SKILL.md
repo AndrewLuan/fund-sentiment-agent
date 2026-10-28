@@ -33,6 +33,8 @@ description: 在本项目内使用 Codex 搜集基金相关广域舆情，结合
 
 恢复研究时可读取 `records experiments`、`records predictions` 和 `score` 的结果，决定继续假设、补数据还是结算。方法修改用 `method` 保存新快照并关联父方法；小模型使用 `experiment` 训练、`model-predict` 计算概率。新指标可以由 Codex 编写为数值特征 CSV，交给同一 sklearn 评估入口，避免自行实现训练器与评分函数。
 
+需要把语义判断转为数值时，先按需阅读[标注起点](references/annotation.md)，将实际使用的标注说明登记为方法。`annotate` 保存判断，`build-sentiment` 按显式标注 ID 聚合；聚合方法须包含当前 `src/fund_research/sentiment.py` 全文。优先通过 `--sentiment-snapshot ID` 将账本快照交给实验或推理，保留来源清单。外部 CSV 仍可用于研究，但其时间只属调用者自报。重复表达保留；未知情绪不填零；晚形成的判断不能回填历史时点。
+
 正式预测先明确目标基金、基准/目标净值所属日、信息截止和发布时间。CLI 不会自动推断基金日历；历史演练显式使用 `mode="replay"`，不能冒充前向成绩。训练产物的模型 ID 与账本方法 ID 分开：登记方法时保存模型清单和研究代码，正式预测引用账本返回的 `method_id`。
 
 实验的成功和失败都保存。账本发现测试基金/日期已评估时标为 `development_reuse`；该结果只能继续指导开发。后续候选用 `experiment --evaluation-mode development_only` 比较开发折，保留新的未见日期。需要现成非线性与技术指标对照时选 `--candidate-set extended`；该组只使用行情，不接入舆情。`compare` 对既有测试结果计算日期块配对区间，不能借此重新选择候选。

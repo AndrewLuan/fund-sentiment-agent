@@ -242,3 +242,103 @@ def test_compare_accepts_saved_wrapper_and_rejects_non_object(tmp_path, invoke):
     failure = invoke("compare", bad_file)
     assert failure.exit_code != 0
     assert "JSON 对象" in failure.output
+
+
+def test_cli_annotations_export_and_experiment_provenance(tmp_path, invoke):
+    """证据到特征的命令交接保留实际登记时间和账本引用，失败实验也可追溯。"""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    import fund_research.sentiment as sentiment_module
+
+    annotation_method_file = tmp_path / "annotation-method.md"
+    annotation_method_file.write_text("合成测试：负面=-1，中性=0，正面=1；恐慌和相关性在0到1。")
+    annotation_method = _successful_json(
+        invoke(
+            "method",
+            "annotation-test",
+            "--file",
+            str(annotation_method_file),
+            "--hypothesis",
+            "仅验证标注接口。",
+        )
+    )
+    feature_method = _successful_json(
+        invoke(
+            "method",
+            "feature-test",
+            "--file",
+            sentiment_module.__file__,
+            "--hypothesis",
+            "仅验证聚合来源。",
+        )
+    )
+    annotations = []
+    for index in range(2):
+        evidence_file = _write_json(
+            tmp_path / f"source-{index}.json",
+            {
+                "url": "https://example.com/repeated",
+                "content": "快跑（合成样例）",
+                "query": "测试情绪",
+                "observed_at": datetime.now(timezone.utc).isoformat(),
+                "related_funds": ["000001"],
+            },
+        )
+        source = _successful_json(invoke("evidence", evidence_file))
+        annotation_file = _write_json(
+            tmp_path / f"annotation-{index}.json",
+            {
+                "evidence_id": source["evidence_id"],
+                "fund_code": "000001",
+                "method_id": annotation_method["method_id"],
+                "polarity": -1,
+                "panic_level": 0.8,
+                "relevance": 0.5,
+                "rationale": "合成接口样例。",
+            },
+        )
+        annotations.append(_successful_json(invoke("annotate", annotation_file)))
+    cutoff = datetime.now(timezone.utc)
+    request_file = _write_json(
+        tmp_path / "feature-request.json",
+        {
+            "annotation_ids": [x["annotation_id"] for x in annotations],
+            "fund_code": "000001",
+            "base_nav_date": cutoff.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat(),
+            "cutoff_at": cutoff.isoformat(),
+            "annotation_method_id": annotation_method["method_id"],
+            "feature_method_id": feature_method["method_id"],
+        },
+    )
+    destination = tmp_path / "feature-export"
+    snapshot = _successful_json(
+        invoke("build-sentiment", request_file, "--destination", str(destination))
+    )
+    manifest = snapshot["result"]["manifest"]
+    assert manifest["diagnostics"]["evidence_count"] == 2
+    assert sha256((destination / "features.csv").read_bytes()).hexdigest() == manifest["csv_sha256"]
+    assert json.loads((destination / "manifest.json").read_text()) == manifest
+    schema = _successful_json(invoke("schema", "annotation"))
+    assert "recorded_at" not in schema["properties"]
+    assert "polarity" in schema["properties"]
+    assert len(_successful_json(invoke("records", "annotations"))) == 2
+    assert len(_successful_json(invoke("records", "sentiment_snapshots"))) == 1
+    # 故意给不足的行情，确认训练失败时也保留输入快照来源，而非静默丢失。
+    nav = _write_history(tmp_path / "short-history.csv", include_target=True)
+    failure = invoke(
+        "experiment",
+        nav,
+        "--hypothesis",
+        "合成失败交接。",
+        "--sentiment-snapshot",
+        snapshot["snapshot_id"],
+    )
+    assert failure.exit_code == 1
+    saved = _successful_json(invoke("records", "experiments"))[-1]["result"]
+    assert saved["status"] == "failed"
+    assert saved["sentiment_provenance"]["kind"] == "ledger_snapshots"
+    assert saved["sentiment_provenance"]["snapshots"][0]["manifest"] == manifest
+    overwrite = invoke("build-sentiment", request_file, "--destination", str(destination))
+    assert overwrite.exit_code != 0
+    assert len(_successful_json(invoke("records", "sentiment_snapshots"))) == 1

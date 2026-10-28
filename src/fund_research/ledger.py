@@ -1,7 +1,9 @@
 """保存可追溯的研究记录，并使用 pandas/scikit-learn 结算与评分。
 
 Ledger 通过 filelock 序列化本地写入，通过 jsonlines 读取和追加证据、方法、预测、
-结果及实验；不实现数据库、调度器或模型。add_method 固化方法文本，add_forecast
+结果及实验；不实现数据库、调度器或模型。add_annotation 留存语义标注及修订，
+build_sentiment 固化显式标注生成的 CSV 与来源清单，不推断网页真实性。
+add_method 固化方法文本，add_forecast
 固化输入快照并核验信息时间；settle 只追加净值结算/更正，缺失数据保持 pending。
 score 按方法和目标日期加权，分别报告准时、迟到、回放及事件状态，未给计划数量时
 不声称预测覆盖率。账本损坏时读取报错，不跳过坏行、不自动修复或覆盖历史。
@@ -27,6 +29,7 @@ from filelock import FileLock
 from sklearn.metrics import accuracy_score, brier_score_loss, mean_absolute_error
 
 from .models import Evidence, EvidenceInput, Forecast, ForecastInput, Method, Outcome
+from .sentiment import Annotation, AnnotationInput, SnapshotInput, build_snapshot
 
 
 def utc_now() -> datetime:
@@ -94,7 +97,15 @@ class Ledger:
         return item
 
     def records(self, name: str) -> list[dict]:
-        if name not in {"evidence", "methods", "predictions", "outcomes", "experiments"}:
+        if name not in {
+            "evidence",
+            "methods",
+            "predictions",
+            "outcomes",
+            "experiments",
+            "annotations",
+            "sentiment_snapshots",
+        }:
             raise ValueError("未知账本类型")
         with self.lock:
             return self._read(name)
@@ -133,6 +144,92 @@ class Ledger:
             method = Method(**identity, method_id=method_id, recorded_at=self.clock())
             self._append("methods", method.model_dump(mode="json"))
             return method
+
+    def add_annotation(self, request: AnnotationInput) -> Annotation:
+        """登记 Codex 语义判断；相同请求可重试，修订必须显式关联旧记录。"""
+        with self.lock:
+            existing = [Annotation.model_validate(x) for x in self._read("annotations")]
+            for item in existing:
+                if (
+                    AnnotationInput.model_validate(
+                        item.model_dump(exclude={"annotation_id", "recorded_at"})
+                    )
+                    == request
+                ):
+                    return item
+            evidence = {
+                x["evidence_id"]: Evidence.model_validate(x) for x in self._read("evidence")
+            }
+            methods = {x["method_id"]: Method.model_validate(x) for x in self._read("methods")}
+            if request.evidence_id not in evidence or request.method_id not in methods:
+                raise ValueError("标注须引用已登记的证据和方法")
+            source = evidence[request.evidence_id]
+            if source.related_funds and request.fund_code not in source.related_funds:
+                raise ValueError("标注基金与证据已登记的相关基金不一致")
+            now = self.clock()
+            if (
+                max(source.observed_at, source.recorded_at, methods[request.method_id].recorded_at)
+                > now
+            ):
+                raise ValueError("标注所用证据或方法的登记时间在未来")
+            if request.supersedes_id:
+                previous = next(
+                    (x for x in existing if x.annotation_id == request.supersedes_id), None
+                )
+                if previous is None:
+                    raise ValueError("被修订标注不存在")
+                if (previous.evidence_id, previous.fund_code) != (
+                    request.evidence_id,
+                    request.fund_code,
+                ):
+                    raise ValueError("修订不能改换证据或基金")
+                if previous.recorded_at > now:
+                    raise ValueError("修订不能早于旧标注")
+                if any(x.supersedes_id == previous.annotation_id for x in existing):
+                    raise ValueError("该标注已有修订，请显式关联后续版本")
+            elif any(
+                (x.evidence_id, x.fund_code, x.method_id)
+                == (request.evidence_id, request.fund_code, request.method_id)
+                for x in existing
+            ):
+                raise ValueError("已有同方法标注；修改须提供 supersedes_id")
+            item = Annotation(**request.model_dump(), annotation_id=str(uuid4()), recorded_at=now)
+            self._append("annotations", item.model_dump(mode="json"))
+            return item
+
+    def build_sentiment(self, request: SnapshotInput) -> dict:
+        """在锁内读取引用并保存 CSV 和清单；导出文件失败仍可从账本恢复。"""
+        with self.lock:
+            now = self.clock()
+            result = build_snapshot(
+                [Annotation.model_validate(x) for x in self._read("annotations")],
+                [Evidence.model_validate(x) for x in self._read("evidence")],
+                [Method.model_validate(x) for x in self._read("methods")],
+                **request.model_dump(),
+                generated_at=now,
+            )
+            return self._append(
+                "sentiment_snapshots",
+                {
+                    "snapshot_id": str(uuid4()),
+                    "recorded_at": now.isoformat(),
+                    "result": result,
+                },
+            )
+
+    def sentiment_snapshot(self, snapshot_id: str) -> dict:
+        """从当前账本读取确切快照并核对 CSV 内容，供实验直接引用。"""
+        with self.lock:
+            record = next(
+                (x for x in self._read("sentiment_snapshots") if x["snapshot_id"] == snapshot_id),
+                None,
+            )
+            if record is None:
+                raise ValueError("舆情特征快照不存在")
+            result = record["result"]
+            if sha256(result["csv"].encode()).hexdigest() != result["manifest"]["csv_sha256"]:
+                raise ValueError("账本舆情特征 CSV 与清单哈希不一致")
+            return record
 
     def add_forecast(self, request: ForecastInput, *, snapshot: Path) -> Forecast:
         with self.lock:

@@ -12,6 +12,11 @@
 # 复用 ta 的收盘值 RSI、PPO 和 Bollinger 指标，保留预热缺值由各训练折的 imputer 处理。
 # evaluation_mode="development_only" 保留相同测试边界但不预测或评分测试日期；只用
 # 开发指标选择并保存模型。原始全帧仍参与特征构造和内容指纹，不能声称从未读取原始数据。
+# sentiment_provenance 仅记录调用方或本地账本的来源声明，不改变任何时间校验；模型
+# 单独记录实际使用的训练舆情来源，旧模型缺此字段时返回 unknown_legacy。
+# _training_sentiment_source 按实际开发样本筛选快照；_source_method_ids 仅检查声明的
+# 日期覆盖与方法 ID 完整性。推理双方声明完整时要求标注/聚合方法 ID 一致，否则拒绝；
+# 缺少来源时保持兼容并标为 unverified，matched 不表示真实性或签名认证。
 # ExperimentError 的 record 保存失败上下文，调用方可与成功返回值一样追加到实验账本。
 # 代码库关系：输入是数据适配层的 fund_code/nav_date/unit_nav DataFrame；可选舆情
 # 特征由当前 Codex 研究任务提供，必须携带 observed_at/cutoff_at。使用 joblib 保存
@@ -30,6 +35,7 @@ import json
 import math
 import time
 import warnings
+from copy import deepcopy
 from datetime import datetime, timezone
 from importlib.metadata import version
 from pathlib import Path
@@ -64,6 +70,7 @@ TREE_PARAMETERS = {
 HISTORY_COLUMNS = ["fund_code", "nav_date", "unit_nav"]
 SENTIMENT_KEYS = ["fund_code", "base_nav_date"]
 SENTIMENT_TIMES = ["observed_at", "cutoff_at"]
+SENTIMENT_PROVENANCE_NOTE = "来源元数据仅是调用方或本地账本声明；其中任何 verified 字段均不构成签名认证、权限或时间校验豁免。"
 
 
 class ExperimentError(ValueError):
@@ -215,6 +222,120 @@ def _frame_hash(frame: pd.DataFrame | None) -> str | None:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def _source_snapshots(provenance: dict | None) -> list | None:
+    if not isinstance(provenance, dict):
+        return None
+    if provenance.get("kind") == "ledger_snapshot":
+        return [
+            {"snapshot_id": provenance.get("snapshot_id"), "manifest": provenance.get("manifest")}
+        ]
+    if provenance.get("kind") == "ledger_snapshots" and isinstance(
+        provenance.get("snapshots"), list
+    ):
+        return provenance["snapshots"]
+    return None
+
+
+def _manifest_key(manifest: Any) -> tuple[str, str] | None:
+    if not isinstance(manifest, dict):
+        return None
+    fund_code = manifest.get("fund_code")
+    if not isinstance(fund_code, str) or not fund_code.strip():
+        return None
+    try:
+        day = pd.Timestamp(manifest.get("base_nav_date"))
+    except (TypeError, ValueError):
+        return None
+    if pd.isna(day) or day.tzinfo is not None or day != day.normalize():
+        return None
+    return fund_code, day.date().isoformat()
+
+
+def _source_method_ids(
+    provenance: dict | None, expected_keys: set[tuple[str, str]] | None
+) -> set[tuple[str, str]] | None:
+    """只识别完整覆盖的本地来源声明；不执行真实性、签名或权限认证。"""
+    entries = _source_snapshots(provenance)
+    if not entries or not expected_keys:
+        return None
+    keys = set()
+    methods = set()
+    for entry in entries:
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("snapshot_id"), str)
+            or not entry["snapshot_id"].strip()
+        ):
+            return None
+        manifest = entry.get("manifest")
+        key = _manifest_key(manifest)
+        if key is None or key in keys:
+            return None
+        identifiers = tuple(
+            manifest.get(field) for field in ("annotation_method_id", "feature_method_id")
+        )
+        if not all(
+            isinstance(identifier, str) and identifier.strip() for identifier in identifiers
+        ):
+            return None
+        keys.add(key)
+        methods.add(identifiers)
+    return methods if keys == expected_keys else None
+
+
+def _training_sentiment_source(provenance: dict, development: pd.DataFrame) -> dict:
+    used = development.loc[development["cutoff_at"].notna(), SENTIMENT_KEYS]
+    sample_keys = [
+        {"fund_code": row.fund_code, "base_nav_date": row.base_nav_date.date().isoformat()}
+        for row in used.itertuples(index=False)
+    ]
+    expected_keys = {(row["fund_code"], row["base_nav_date"]) for row in sample_keys}
+    declarations = _source_snapshots(provenance)
+    if declarations is None:
+        result = deepcopy(provenance)
+    else:
+        selected = []
+        unresolved = []
+        for entry in declarations:
+            key = _manifest_key(entry.get("manifest")) if isinstance(entry, dict) else None
+            if key is None:
+                unresolved.append(deepcopy(entry))
+            elif key in expected_keys:
+                selected.append(deepcopy(entry))
+        result = {"kind": "ledger_snapshots", "snapshots": selected}
+        if unresolved:
+            result["unverified_input_declarations"] = unresolved
+    result.update(
+        {
+            "training_scope": "matched_development_samples",
+            "training_sample_keys": sample_keys,
+            "completeness": "unverified",
+        }
+    )
+    if (
+        not result.get("unverified_input_declarations")
+        and _source_method_ids(result, expected_keys) is not None
+    ):
+        result["completeness"] = "complete"
+    return result
+
+
+def _training_source_method_ids(provenance: dict | None) -> set[tuple[str, str]] | None:
+    if (
+        not isinstance(provenance, dict)
+        or provenance.get("training_scope") != "matched_development_samples"
+        or provenance.get("completeness") != "complete"
+    ):
+        return None
+    samples = provenance.get("training_sample_keys")
+    if not isinstance(samples, list):
+        return None
+    keys = [_manifest_key(sample) for sample in samples]
+    if not keys or any(key is None for key in keys) or len(set(keys)) != len(keys):
+        return None
+    return _source_method_ids(provenance, set(keys))
+
+
 def _metrics(
     labels: pd.Series, probabilities: np.ndarray, target_dates: pd.Series
 ) -> dict[str, float | int | str]:
@@ -275,6 +396,7 @@ def run_experiment(
     model_output: str | Path | None = None,
     candidate_set: str = "default",
     evaluation_mode: str = "full",
+    sentiment_provenance: dict | None = None,
 ) -> dict[str, Any]:
     """按时间比较候选；失败抛出带完整失败记录的 ExperimentError。"""
     started = time.monotonic()
@@ -285,6 +407,10 @@ def run_experiment(
         "mode": "historical_replay",
         "candidate_set": candidate_set,
         "evaluation_mode": evaluation_mode,
+        "sentiment_provenance": deepcopy(sentiment_provenance)
+        if sentiment_provenance is not None
+        else {"kind": "caller_supplied_timestamps" if sentiment is not None else "not_provided"},
+        "sentiment_provenance_note": SENTIMENT_PROVENANCE_NOTE,
         "hypothesis": hypothesis,
         "target": "official_unit_nav_return",
         "label": "next_recorded_nav_return > 0; zero is not up",
@@ -490,6 +616,11 @@ def run_experiment(
             if not successful:
                 raise ValueError("所有候选均失败；已保留各候选失败原因")
             selected = min(successful, key=lambda candidate: candidate["validation_brier_score"])
+            record["training_sentiment_provenance"] = (
+                _training_sentiment_source(record["sentiment_provenance"], development)
+                if selected["name"] == "price_plus_sentiment"
+                else {"kind": "not_used_by_selected_model"}
+            )
             record["selection"] = {
                 "method": selected["name"],
                 "metric": "validation_brier_score",
@@ -592,6 +723,8 @@ def run_experiment(
                 },
                 "recommendation": record["recommendation"],
                 "recommendation_basis": record["recommendation_basis"],
+                "training_sentiment_provenance": record["training_sentiment_provenance"],
+                "sentiment_provenance_note": SENTIMENT_PROVENANCE_NOTE,
             }
             joblib.dump(
                 {
@@ -639,6 +772,7 @@ def predict_model(
     *,
     sentiment: pd.DataFrame | None = None,
     information_cutoff: datetime | None = None,
+    sentiment_provenance: dict | None = None,
 ) -> dict[str, Any]:
     """仅加载本项目可信模型作最新日期推理；清单不构成外来 joblib 的安全认证。"""
     now = datetime.now(timezone.utc)
@@ -677,6 +811,8 @@ def predict_model(
         "feature_spec",
         "recommendation",
         "recommendation_basis",
+        "training_sentiment_provenance",
+        "sentiment_provenance_note",
     ):
         if field in manifest and bundle.get(field) != manifest[field]:
             raise ValueError(f"模型与清单中的 {field} 不一致")
@@ -736,6 +872,7 @@ def predict_model(
         column for column in feature_columns if column not in PRICE_FEATURES + technical_columns
     ]
     sentiment_status = "not_required_ignored" if sentiment is not None else "not_required"
+    sentiment_method_compatibility = "not_applicable"
     if sentiment_columns:
         if sentiment is None:
             raise ValueError(f"模型需要舆情特征: {sentiment_columns}")
@@ -753,6 +890,17 @@ def predict_model(
         if not np.isfinite(latest[sentiment_columns].to_numpy()).all():
             raise ValueError("最新日期所需舆情特征不完整或非有限")
         sentiment_status = "used"
+        sentiment_method_compatibility = "unverified"
+        training_methods = _training_source_method_ids(bundle.get("training_sentiment_provenance"))
+        inference_keys = {
+            (row.fund_code, row.base_nav_date.date().isoformat())
+            for row in latest.itertuples(index=False)
+        }
+        inference_methods = _source_method_ids(sentiment_provenance, inference_keys)
+        if training_methods is not None and inference_methods is not None:
+            if len(training_methods) != 1 or training_methods != inference_methods:
+                raise ValueError("舆情 annotation_method_id/feature_method_id 与训练模型不一致")
+            sentiment_method_compatibility = "matched"
     with threadpool_limits(limits=1):
         probabilities = bundle["pipeline"].predict_proba(latest[feature_columns])[:, 1]
     predictions = []
@@ -778,6 +926,15 @@ def predict_model(
         "recommendation_basis": bundle.get("recommendation_basis", "not_recorded"),
         "candidate_set": bundle.get("candidate_set", "not_recorded"),
         "evaluation_mode": bundle.get("evaluation_mode", "not_recorded"),
+        "training_sentiment_provenance": bundle.get(
+            "training_sentiment_provenance", {"kind": "unknown_legacy"}
+        ),
+        "sentiment_provenance_note": SENTIMENT_PROVENANCE_NOTE,
+        "sentiment_provenance": deepcopy(sentiment_provenance)
+        if sentiment_provenance is not None
+        else {"kind": "caller_supplied_timestamps" if sentiment is not None else "not_provided"},
+        "sentiment_method_compatibility": sentiment_method_compatibility,
+        "sentiment_method_compatibility_note": "matched 仅比较方法ID及声明的样本覆盖，不构成真实性或签名认证。",
         "training_range": bundle["training_range"],
         "sentiment_status": sentiment_status,
         "predictions": predictions,

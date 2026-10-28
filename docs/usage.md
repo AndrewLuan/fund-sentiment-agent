@@ -75,3 +75,30 @@ uv run fund-research experiment data/nav.csv \
 `default` 保留行情 LogisticRegression，以及有舆情输入时的行情加舆情候选。`extended` 比较行情 LogisticRegression、行情 HistGradientBoostingClassifier、加入 `ta` RSI/PPO/Bollinger 指标的同类树模型；此组不使用舆情输入，并在结果中标注。技术指标只使用净值序列，预热缺值由各训练折内拟合的 imputer 处理，不改变三个候选的比较日期。树参数固定且关闭内部随机早停。若开发 Brier 没有优于频率基线，结果建议保留基线；模型文件仍作为候选实验产物保存，不代表采用。
 
 已有冻结结果可以运行 `compare RESULT.json`。输入可为原始实验结果，或 CLI 保存的 `{"result": ...}` 包装；该命令复用 `arch.bootstrap.StationaryBootstrap`，按目标日期整体配对采样，返回相对基线的方向准确率差和 Brier 改善区间。正值表示模型更好。默认平均块长 20 个观察日期、2,000 次重采样、种子 0、95% percentile 区间；可用 `--block-size`、`--reps`、`--seed` 修改。至少需要 `max(20, 2 × block_size)` 个目标日期，该接收条件不保证统计充分性。区间不修正数据可见性、测试集复用或候选选择带来的偏差，也不用于自动晋升。
+
+## 从证据生成舆情特征
+
+先登记实际使用的标注说明；项目提供可修改的[标注起点](../.agents/skills/fund-research/references/annotation.md)。再登记当前聚合代码：
+
+```bash
+uv run fund-research method sentiment-annotation \
+  --file .agents/skills/fund-research/references/annotation.md \
+  --hypothesis '区分材料表达的态度与我们对未来方向的预测'
+uv run fund-research method sentiment-aggregation \
+  --file src/fund_research/sentiment.py \
+  --hypothesis '检验所选表达的负面比例和恐慌程度'
+uv run fund-research schema annotation
+uv run fund-research schema sentiment
+```
+
+Codex 根据 Schema 填写标注 JSON，使用 `annotate data/annotation.json` 登记。输入引用证据、基金和标注方法，包含 `polarity`（−1 至 1）、`panic_level`、`relevance`（后两项 0 至 1）及依据；登记时间由账本产生，不能在输入里指定。相同请求返回已有记录；修订须通过 `supersedes_id` 指向旧标注，旧版保留。
+
+`build-sentiment data/feature-request.json --destination data/features/example` 接受显式 `annotation_ids`、基金、基准净值日期、截止时间和两个方法 ID。导出目录必须不存在；省略 `--destination` 时仍把 CSV 全文和清单保存在 `sentiment_snapshots` 账本。若导出文件失败，命令返回非零和已经保存的快照 ID，可以继续从账本恢复。
+
+聚合的数值列是负面表达比例、平均恐慌程度、平均态度、平均相关性；所有显式选入标注等权，不按相关性暗中筛选。重复内容的不同证据记录都参与计算；同一证据只能选一个标注版本。没有标注时报错，不把缺失伪装成情绪为零。来源域名、不同查询字符串和纳入条数单独作为诊断，不默认入模，也不是独立信息量或全网覆盖率。
+
+CSV 的 `observed_at` 取证据获取/登记、标注登记以及方法登记时间的最大值，任何一项晚于截止都会被拒绝。聚合方法须保存当前 `sentiment.py` 的完整文本；变更算法后不能借用旧方法的登记时间。生成时间单独留存，重新导出旧的已冻结标注不会改写历史预测。
+
+实验与推理可用 `--sentiment-snapshot ID` 直接消费本账本快照；多个日期重复传该参数。它不能与 `--sentiment CSV` 同时使用，同一输入中的快照必须使用相同标注/聚合方法。CSV、源清单与快照 ID 会进入实验记录；真正使用舆情的模型也会保存训练来源。继续接受外部 CSV，但其来源标为 `caller_supplied_timestamps`。账本时间验证和内容哈希只用于本地可追溯性，不构成外部文件的签名认证。
+
+完整输入来源保存在实验记录；模型的训练来源只保留实际进入开发训练样本的快照。推理遇到可核对的账本来源时，会比较训练和当前输入的标注/聚合方法 ID；方法不一致即报错，避免同名数值列改变含义。裸 CSV、来源不完整或旧模型仍可研究使用，但方法一致性标为未验证，不能把列名相同当作含义相同。
