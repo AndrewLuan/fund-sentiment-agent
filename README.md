@@ -20,6 +20,7 @@ uv run pytest -q
 - [配置模板](config/project.toml)：基金名单、预测时间与研究预算，均可后续修改。
 - [使用说明](docs/usage.md)：命令、输入格式、完整研究交接及当前限制。
 - [历史研究记录](docs/research.md)：固定协议、实际结果及下一步判断；目前候选尚未优于频率基线。
+- [历史舆情资料](docs/historical-sentiment.md)：新闻归档的可用性、结构审计和时间限制。
 
 本阶段由当前 Codex 会话承担 LLM 推理。不启动 DSH，也不通过额外的模型 API、本地 LLM 服务或嵌套 Agent CLI 完成任务。普通网页/行情访问和本地非 LLM 模型计算不属于这一限制。
 

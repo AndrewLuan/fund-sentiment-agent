@@ -4,6 +4,7 @@ callback 读取 config/project.toml；status/schema 展示状态与 Pydantic 输
 fetch-nav 通过 AKShare 取数，evidence/method/forecast 接收 Codex 提供的材料并固化；
 settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成功或失败记录；
 compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
+audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和全部解析拒绝项。
 只负责参数和文件交接，不自行搜索、不调用 LLM、不创建定时任务。配置路径决定项目根，
 --data-dir 可让演练写到独立输出目录。输入错误以非零退出码返回，输出采用 JSON。
 """
@@ -12,7 +13,7 @@ import json
 from datetime import datetime
 from functools import wraps
 from hashlib import sha256
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from typing import Annotated
 
@@ -169,6 +170,43 @@ def evidence(ctx: typer.Context, path: Path):
     )
 
 
+@app.command("audit-gdelt")
+@friendly_errors
+def audit_gdelt(
+    archive: Path,
+    destination: Annotated[Path, typer.Option(help="审计输出目录，必须尚不存在")],
+):
+    """仅检查本地 GKG ZIP；有坏行时仍导出诊断并以非零退出，不下载或训练。"""
+    from .gdelt import GKG_COLUMNS, audit_gkg_archive
+
+    if destination.exists():
+        raise ValueError("审计输出目录已存在，不能覆盖旧结果")
+    result = audit_gkg_archive(archive)
+    destination.mkdir(parents=True, exist_ok=False)
+    files = {
+        "valid-records.csv": pd.DataFrame(result["rows"], columns=GKG_COLUMNS).to_csv(index=False),
+        "rejects.json": json.dumps(
+            result["reject_errors"], ensure_ascii=False, indent=2, allow_nan=False
+        ),
+        "scans.json": json.dumps(
+            result["reject_scans"], ensure_ascii=False, indent=2, allow_nan=False
+        ),
+    }
+    payloads = {name: content.encode("utf-8") for name, content in files.items()}
+    for name, payload in payloads.items():
+        (destination / name).write_bytes(payload)
+    manifest = {
+        **result["manifest"],
+        "exports_sha256": {name: sha256(payload).hexdigest() for name, payload in payloads.items()},
+    }
+    (destination / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8"
+    )
+    output({"manifest": manifest, "export_directory": str(destination)})
+    if manifest["status"] != "passed":
+        raise typer.Exit(1)
+
+
 @app.command()
 @friendly_errors
 def annotate(ctx: typer.Context, path: Path):
@@ -296,15 +334,30 @@ def model_predict(
     from .experiment import predict_model
 
     features, provenance = resolve_sentiment(ctx, sentiment, sentiment_snapshot)
+    nav_bytes = nav.read_bytes()
     result = predict_model(
         model,
-        read_history(nav),
+        pd.read_csv(BytesIO(nav_bytes), dtype={"fund_code": str}),
         sentiment=features,
         sentiment_provenance=provenance,
         information_cutoff=datetime.fromisoformat(information_cutoff)
         if information_cutoff
         else None,
     )
+    result["data_snapshot_sha256"] = sha256(nav_bytes).hexdigest()
+    # 正式登记仍由 forecast 完成；这里只交接实际使用的各基金来源，避免混入其他基金。
+    for prediction in result["predictions"]:
+        references = [
+            item
+            for item in (provenance or {}).get("snapshots", [])
+            if result["sentiment_status"] == "used"
+            and item["manifest"]["fund_code"] == prediction["fund_code"]
+            and item["manifest"]["base_nav_date"] == prediction["base_nav_date"]
+        ]
+        prediction["sentiment_snapshot_ids"] = [item["snapshot_id"] for item in references]
+        prediction["evidence_ids"] = list(
+            dict.fromkeys(key for item in references for key in item["manifest"]["evidence_ids"])
+        )
     output(result)
 
 

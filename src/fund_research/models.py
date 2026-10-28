@@ -1,6 +1,7 @@
 """定义基金研究的数据契约，由 Pydantic 负责解析、字段约束和 JSON 序列化。
 
-EvidenceInput 保存来源与原文；ForecastInput 固定目标、截止时间与方法引用；
+EvidenceInput 保存来源与原文；ForecastInput 固定目标、截止时间、方法和可选舆情快照引用；
+sentiment_snapshot_ids 默认空列表兼容旧预测，指定后由 Ledger 校验来源，不能重复。
 Evidence、Forecast、Method、Outcome 增加由账本生成的时间和身份，调用者不能回写历史。
 Settings/load_settings 读取项目 TOML，限制工具只在当前 Codex 内使用非 LLM 能力。
 所有时间必须有时区；净值日期与公布时间分开，日期相邻性由结算模块依据输入行情检查。
@@ -72,6 +73,7 @@ class ForecastInput(Record):
     predicted_return: float | None = None
     method_id: Nonempty
     evidence_ids: list[str] = Field(default_factory=list)
+    sentiment_snapshot_ids: list[Nonempty] = Field(default_factory=list)
     data_snapshot_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
     rationale: Nonempty
     mode: Literal["forward", "replay"] = "forward"
@@ -82,6 +84,8 @@ class ForecastInput(Record):
             raise ValueError("目标净值日期必须晚于基准日期")
         if self.information_cutoff > self.deadline:
             raise ValueError("信息截止时间不能晚于预测截止时间")
+        if len(set(self.sentiment_snapshot_ids)) != len(self.sentiment_snapshot_ids):
+            raise ValueError("sentiment_snapshot_ids 不能重复")
         return self
 
 

@@ -10,6 +10,7 @@ requires-python = ">=3.11,<3.14"
 dependencies = [
   "akshare>=1.17,<2",
   "arch>=7.2,<9",
+  "duckdb>=2,<3",
   "filelock>=3.16,<4",
   "joblib>=1.4,<2",
   "jsonlines>=4,<5",

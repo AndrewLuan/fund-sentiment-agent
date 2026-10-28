@@ -3,8 +3,10 @@
 Ledger 通过 filelock 序列化本地写入，通过 jsonlines 读取和追加证据、方法、预测、
 结果及实验；不实现数据库、调度器或模型。add_annotation 留存语义标注及修订，
 build_sentiment 固化显式标注生成的 CSV 与来源清单，不推断网页真实性。
-add_method 固化方法文本，add_forecast
-固化输入快照并核验信息时间；settle 只追加净值结算/更正，缺失数据保持 pending。
+add_method 固化方法文本；add_forecast 固化行情与显式舆情快照 ID，要求舆情所用证据
+已列入请求，_validate_forecast_sentiment 核对账本关联、CSV 与有效时间，不自动改写请求。
+截止后完成确定性聚合可以使用，但前向预测的证据、标注和方法须在截止前可用。
+settle 只追加净值结算/更正，缺失数据保持 pending；旧预测缺少可选舆情引用时按空列表读取。
 score 按方法和目标日期加权，分别报告准时、迟到、回放及事件状态，未给计划数量时
 不声称预测覆盖率。账本损坏时读取报错，不跳过坏行、不自动修复或覆盖历史。
 CLI 调用本模块；models 定义领域约束，market 生成规范历史行情，experiment 返回
@@ -16,7 +18,7 @@ import os
 from collections.abc import Callable
 from datetime import datetime, timezone
 from hashlib import sha256
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryFile
 from uuid import uuid4
@@ -26,6 +28,7 @@ import jsonlines
 import numpy as np
 import pandas as pd
 from filelock import FileLock
+from pydantic import AwareDatetime, TypeAdapter
 from sklearn.metrics import accuracy_score, brier_score_loss, mean_absolute_error
 
 from .models import Evidence, EvidenceInput, Forecast, ForecastInput, Method, Outcome
@@ -231,6 +234,96 @@ class Ledger:
                 raise ValueError("账本舆情特征 CSV 与清单哈希不一致")
             return record
 
+    def _validate_forecast_sentiment(
+        self,
+        request: ForecastInput,
+        *,
+        evidence: dict[str, Evidence],
+        methods: dict[str, Method],
+        now: datetime,
+    ) -> None:
+        """调用方持锁；沿固定快照追溯原标注，不隐式选择新 revision 或补入证据。"""
+        if not request.sentiment_snapshot_ids:
+            return
+        annotations = {
+            x["annotation_id"]: Annotation.model_validate(x) for x in self._read("annotations")
+        }
+        parse_time = TypeAdapter(AwareDatetime).validate_python
+        for identity in request.sentiment_snapshot_ids:
+            saved = self.sentiment_snapshot(identity)
+            manifest = saved["result"]["manifest"]
+            selection = SnapshotInput.model_validate(
+                {key: manifest.get(key) for key in SnapshotInput.model_fields}
+            )
+            if (selection.fund_code, selection.base_nav_date) != (
+                request.fund_code,
+                request.base_nav_date,
+            ):
+                raise ValueError("舆情快照的基金或基础净值日期与预测不一致")
+            selected = []
+            for key in selection.annotation_ids:
+                if key not in annotations:
+                    raise ValueError(f"舆情快照引用的标注不存在：{key}")
+                annotation = annotations[key]
+                if (annotation.fund_code, annotation.method_id) != (
+                    selection.fund_code,
+                    selection.annotation_method_id,
+                ):
+                    raise ValueError("舆情快照的标注基金或方法与账本不一致")
+                selected.append(annotation)
+            source_ids = [item.evidence_id for item in selected]
+            if (
+                len(set(source_ids)) != len(source_ids)
+                or manifest.get("evidence_ids") != source_ids
+            ):
+                raise ValueError("舆情快照的证据引用与已登记标注不一致")
+            if not set(source_ids).issubset(request.evidence_ids):
+                raise ValueError("舆情快照的 evidence_ids 必须全部列入预测 evidence_ids")
+            if any(key not in evidence for key in source_ids):
+                raise ValueError("舆情快照引用的证据未登记")
+            sources = [evidence[key] for key in source_ids]
+            if any(x.related_funds and request.fund_code not in x.related_funds for x in sources):
+                raise ValueError("舆情快照的证据相关基金与预测不一致")
+            method_ids = (selection.annotation_method_id, selection.feature_method_id)
+            if any(key not in methods for key in method_ids):
+                raise ValueError("舆情快照引用的标注或特征方法未登记")
+            for annotation, source in zip(selected, sources, strict=True):
+                if annotation.recorded_at < max(
+                    source.observed_at,
+                    source.recorded_at,
+                    methods[selection.annotation_method_id].recorded_at,
+                ):
+                    raise ValueError("舆情标注登记时间早于所用证据或方法")
+            effective_time = max(
+                *(max(x.observed_at, x.recorded_at) for x in sources),
+                *(x.recorded_at for x in selected),
+                *(methods[key].recorded_at for key in method_ids),
+            )
+            observed_at = parse_time(manifest.get("observed_at"))
+            generated_at = parse_time(manifest.get("generated_at"))
+            recorded_at = parse_time(saved.get("recorded_at"))
+            if observed_at != effective_time or effective_time > selection.cutoff_at:
+                raise ValueError("舆情快照的有效可用时间与账本依赖不一致")
+            if not selection.cutoff_at <= generated_at <= recorded_at <= now:
+                raise ValueError("舆情快照生成或登记时间顺序无效，不能晚于实际登记时间")
+            frame = pd.read_csv(StringIO(saved["result"]["csv"]), dtype={"fund_code": str})
+            required = {"fund_code", "base_nav_date", "observed_at", "cutoff_at"}
+            if len(frame) != 1 or not required.issubset(frame.columns):
+                raise ValueError("舆情快照 CSV 必须包含一个基金日期及完整时间字段")
+            row = frame.iloc[0]
+            if (
+                row["fund_code"] != selection.fund_code
+                or row["base_nav_date"] != selection.base_nav_date.isoformat()
+                or parse_time(row["observed_at"]) != observed_at
+                or parse_time(row["cutoff_at"]) != selection.cutoff_at
+            ):
+                raise ValueError("舆情快照 CSV 的基金、日期或时间与清单不一致")
+            if request.mode == "forward" and (
+                effective_time > request.information_cutoff
+                or selection.cutoff_at > request.information_cutoff
+            ):
+                raise ValueError("前向预测使用了截止时间之后的舆情快照或标注、方法")
+
     def add_forecast(self, request: ForecastInput, *, snapshot: Path) -> Forecast:
         with self.lock:
             prior = self._existing_forecast(request)
@@ -261,9 +354,14 @@ class Ledger:
             prior = self._existing_forecast(request)
             if prior is not None:
                 return prior
-            methods = {x["method_id"] for x in self._read("methods")}
+            methods = {x["method_id"]: Method.model_validate(x) for x in self._read("methods")}
             if request.method_id not in methods:
                 raise ValueError("请先登记方法快照")
+            method_time = methods[request.method_id].recorded_at
+            if method_time > now:
+                raise ValueError("预测方法登记时间不能晚于实际登记时间")
+            if request.mode == "forward" and method_time > request.information_cutoff:
+                raise ValueError("前向预测使用了截止时间之后登记的方法")
             evidence = {
                 x["evidence_id"]: Evidence.model_validate(x) for x in self._read("evidence")
             }
@@ -276,6 +374,7 @@ class Ledger:
                     > request.information_cutoff
                 ):
                     raise ValueError("前向预测使用了截止时间之后登记或取得的证据")
+            self._validate_forecast_sentiment(request, evidence=evidence, methods=methods, now=now)
             item = Forecast(
                 **request.model_dump(),
                 prediction_id=str(uuid4()),
@@ -306,7 +405,7 @@ class Ledger:
                 request.mode,
             ):
                 prior_input = ForecastInput.model_validate(
-                    {key: existing[key] for key in ForecastInput.model_fields}
+                    prior.model_dump(include=set(ForecastInput.model_fields))
                 )
                 if prior_input == request:
                     return prior

@@ -16,6 +16,7 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 | `score --expected-count N` | 按方法和目标日期等权评分；N 是每个方法计划覆盖的基金/日期槽位数，可省略 |
 | `experiment data/nav.csv --hypothesis TEXT` | 训练、选择并评估本地小模型，保存成功和失败候选 |
 | `model-predict data/model.joblib data/nav-NEW.csv` | 使用本项目训练产物计算最新概率；不确定目标日期、不登记预测 |
+| `audit-gdelt data/archive.zip --destination data/archive-audit` | 使用 DuckDB 检查本地 GKG 归档，导出有效记录与完整坏行诊断 |
 | `records KIND` | 读取 evidence、methods、predictions、outcomes 或 experiments |
 
 每条命令前加 `uv run fund-research`。`--config PATH`、`--data-dir PATH` 是全局参数，应放在子命令之前。存储路径默认相对于配置文件所在 `config/` 的上一级项目根目录；`fetch-nav` 的输出路径相对于当前目录。数据与模型写在 `.gitignore` 排除的目录，GitHub 托管源码、设计和依赖锁，不自动备份运行资料。
@@ -28,7 +29,11 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 
 登记方法时传入项目 Skill、相关研究代码或提示词文件。模型训练产物应把生成的 `.joblib.json` 清单也登记，清单记录模型哈希；正式预测用账本返回的 `method_id`，模型产物自己的 ID 作为方法内容保留。账本保存完整文本，不只保存会变化的路径。
 
-预测 JSON 必须给出基金、基准与目标净值日期、信息截止 `information_cutoff`、提交截止 `deadline`、上涨概率、方法 ID、证据 ID、输入 CSV 的 SHA-256 和依据。涨跌幅估计可选；涨幅采用小数，例如 0.01 表示 1%。Schema 给出完整字段。前向预测只接受登记日之后的目标日期，输入和证据必须在信息截止前取得；`deadline` 用于区分准时和迟到。
+预测 JSON 必须给出基金、基准与目标净值日期、信息截止 `information_cutoff`、提交截止 `deadline`、上涨概率、方法 ID、证据 ID、输入 CSV 的 SHA-256 和依据。涨跌幅估计可选；涨幅采用小数，例如 0.01 表示 1%。Schema 给出完整字段。前向预测只接受登记日之后的目标日期，输入、证据及方法必须在信息截止前取得或登记；`deadline` 用于区分准时和迟到。
+
+实际使用账本舆情特征时，在预测 JSON 的 `sentiment_snapshot_ids` 列出对应快照，并在 `evidence_ids` 包含这些快照的证据。程序检查基金、基准日期、内容哈希及时间关系；后续标注修订不会改写已引用版本。截止后执行确定性的聚合可以接受，但聚合使用的证据、标注和方法必须在截止前已经存在。没有使用快照的预测保持空列表；这不证明未披露的输入不存在。
+
+`model-predict` 返回本次实际读取净值字节的 `data_snapshot_sha256`，并在各基金结果中列出实际使用的 `sentiment_snapshot_ids`、`evidence_ids`。据此准备正式预测时，还需指定目标日期、账本方法 ID、截止时间和依据；推理结果本身不会自动登记。模型自己的 `method_id` 仍不是账本方法 ID。
 
 基准日期是目标前一个适用估值日，可以尚未公布；日期需由 Codex 根据基金资料确定，当前程序不会把 A 股日历套给所有基金。程序拒绝已知存在中间净值日期的记录，但不能仅从缺少某日数据推断那天不是估值日。取数结果的 `observed_at` 只是本次采集时间，不能证明历史某刻已可用。
 
@@ -102,3 +107,9 @@ CSV 的 `observed_at` 取证据获取/登记、标注登记以及方法登记时
 实验与推理可用 `--sentiment-snapshot ID` 直接消费本账本快照；多个日期重复传该参数。它不能与 `--sentiment CSV` 同时使用，同一输入中的快照必须使用相同标注/聚合方法。CSV、源清单与快照 ID 会进入实验记录；真正使用舆情的模型也会保存训练来源。继续接受外部 CSV，但其来源标为 `caller_supplied_timestamps`。账本时间验证和内容哈希只用于本地可追溯性，不构成外部文件的签名认证。
 
 完整输入来源保存在实验记录；模型的训练来源只保留实际进入开发训练样本的快照。推理遇到可核对的账本来源时，会比较训练和当前输入的标注/聚合方法 ID；方法不一致即报错，避免同名数值列改变含义。裸 CSV、来源不完整或旧模型仍可研究使用，但方法一致性标为未验证，不能把列名相同当作含义相同。
+
+## 检查历史新闻归档
+
+`audit-gdelt` 接受已有 GKG ZIP，默认限制压缩包 15 MiB、解压内容 100 MiB，仅接收单个数据成员。新输出目录保存 `manifest.json`、`valid-records.csv`、`rejects.json`、`scans.json`；已有目录不覆盖。清单包含输入和输出哈希、解析参数、包版本和行数。
+
+有坏行时仍导出可检查的结果，但状态为 `partial`、退出码为 1。有效记录的内容重复不删除，破损记录不自动修复；不能将部分读取说成整个归档通过。损坏或超限 ZIP 直接拒绝。命令不下载数据，不训练模型；来源范围和时间限制见[历史舆情资料](historical-sentiment.md)。
