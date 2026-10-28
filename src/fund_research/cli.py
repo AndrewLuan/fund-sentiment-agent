@@ -5,6 +5,8 @@ fetch-nav 通过 AKShare 取数，evidence/method/forecast 接收 Codex 提供�
 settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成功或失败记录；
 compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
 case-report 读取已保存的开发折预测并复盘成功与失败案例，不重新拟合或读取测试案例。
+probability-report 复用同一开发案例校验，按固定概率箱检查置信程度及常数概率参照，
+只输出诊断和输入文件哈希，不改写实验排名、模型概率或历史成绩。
 search-run 登记实际检索调用及可见结果，evidence 可引用具体结果序号；不另写搜索器。
 audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和全部解析拒绝项。
 prepare-epu/prepare-titles 共用本地净值裁剪与带哈希的导出交接；标题适配只计算字面词频，
@@ -729,6 +731,22 @@ def case_report(
     if summary_only:
         for candidate in report["candidates"]:
             candidate.pop("cases", None)
+    output(report)
+
+
+@app.command("probability-report")
+@friendly_errors
+def probability_report(result_file: Path):
+    """检查已有开发预测的概率分布及参照评分，不训练、重新校准或选择模型。"""
+    from .probability import summarize_probability_diagnostics
+
+    payload = result_file.read_bytes()
+    record = json.loads(payload)
+    if not isinstance(record, dict):
+        raise ValueError("实验结果文件必须是 JSON 对象")
+    report = summarize_probability_diagnostics(record.get("result", record))
+    report["source_sha256"] = sha256(payload).hexdigest()
+    report["source_ledger_record_id"] = record.get("experiment_id") if "result" in record else None
     output(report)
 
 

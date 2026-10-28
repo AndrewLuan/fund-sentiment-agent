@@ -4,15 +4,22 @@
 # 代码库关系：调用 feedback.summarize_development_cases；用 spy 确认复用已有 _metrics，
 # 并禁止模型拟合、推理、文件加载和网络连接，确保汇总不触发新的实验或额外 LLM。
 # 输入输出与副作用：全部数据在内存内创建；不读取项目 data、模型、真实预测或测试留出集。
+# probability-report CLI 测试复用同一手工案例，只写临时 JSON；核对原文件哈希、裸结果与
+# 账本包装交接及缺少开发反馈时的拒绝，不写实验账本或改动预测。
 
+import json
 from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
 from unittest.mock import Mock
 
 import joblib
 import pytest
 from sklearn.pipeline import Pipeline
+from typer.testing import CliRunner
 
 import fund_research.feedback as feedback
+from fund_research.cli import app
 from fund_research.feedback import summarize_development_cases
 
 
@@ -402,3 +409,48 @@ def test_context_must_be_strictly_json_serializable(development_result):
     development_result["data_hashes"] = {"unexpected": float("nan")}
     with pytest.raises(ValueError, match="JSON"):
         summarize_development_cases(development_result)
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_probability_cli_preserves_input_and_identifies_source(
+    development_result, tmp_path, wrapped
+):
+    record = (
+        {"experiment_id": "ledger-record", "result": development_result}
+        if wrapped
+        else development_result
+    )
+    path = tmp_path / "development.json"
+    payload = json.dumps(record).encode("utf-8")
+    path.write_bytes(payload)
+    config = Path(__file__).resolve().parents[1] / "config/project.toml"
+    response = CliRunner().invoke(
+        app,
+        [
+            "--config",
+            str(config),
+            "--data-dir",
+            str(tmp_path / "ledger"),
+            "probability-report",
+            str(path),
+        ],
+    )
+    assert response.exit_code == 0, response.output
+    result = json.loads(response.stdout)
+    assert result["source_sha256"] == sha256(payload).hexdigest()
+    assert result["source_ledger_record_id"] == ("ledger-record" if wrapped else None)
+    assert result["experiment_id"] == "synthetic-development"
+    assert result["independent_test"] is False
+    assert result["candidates"][0]["scores"]["constant_half"]["brier_score"] == pytest.approx(0.25)
+    assert len(result["candidates"][0]["bins"]) == 10
+    assert path.read_bytes() == payload
+    assert not (tmp_path / "ledger").exists()
+
+
+def test_probability_cli_rejects_test_only_result(tmp_path):
+    path = tmp_path / "test-only.json"
+    path.write_text(json.dumps({"status": "completed", "test_predictions": []}))
+    config = Path(__file__).resolve().parents[1] / "config/project.toml"
+    response = CliRunner().invoke(app, ["--config", str(config), "probability-report", str(path)])
+    assert response.exit_code != 0
+    assert "旧实验" in response.output or "开发" in response.output
