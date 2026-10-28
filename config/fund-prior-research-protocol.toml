@@ -1,0 +1,59 @@
+# 固定检验基金分别估计的近期先验；开发日期已用于提出假设，不是独立测试。
+# 复用原分折、已验证的近期窗口和 sklearn DummyClassifier，不搜索窗口或模型参数。
+[source]
+previous_result = "autoresearch/classic-261028-2237/title-development.json"
+previous_result_sha256 = "f2e8ab4439907fb09f5e517d455e5080208b35fb16a52ed21e6520e30ea1ad93"
+pooled_result = "autoresearch/classic-261028-2237/recent-prior-development.json"
+pooled_result_sha256 = "ee2b2fbce578466549c0ec856e1ff6adf0550168f019ae21a98d8a2e446b090b"
+original_experiment_code_sha256 = "b3a788474e3503bf8a3a39748311ba59b486e1e59be30d66232ac82e6a201818"
+nav = "data/research/title-panel/nav.csv"
+nav_sha256 = "60223610e7f84b2b7912f5fc0dd5bc9aa15ec6070c9bbafc62a22306b35969fb"
+fund_codes = ["000001", "000051", "110022", "161725"]
+previous_candidate = "price_only"
+development_last_target_date = "2021-03-17"
+expected_validation_cases = 2316
+expected_validation_target_dates = 579
+reserved_from = "2026-01-01"
+reconstruct_samples = "Crop NAV to 2021-03-17 before build_features; reuse old driver to verify original folds, OOF identities, targets, raw price inputs and baseline metrics; do not resplit 80/20."
+algorithm_compatibility = "Retain historical experiment hash separately from newly frozen runtime hashes; exact reconstruction checks establish the observed calculation bridge, not whole-source identity."
+
+[candidate]
+name = "fund_recent120_prior"
+hypothesis = "Separately estimating each fund's prior on the same 120 training target dates may retain fund differences lost by the saved pooled recent120 prior."
+estimator = "sklearn.dummy.DummyClassifier"
+strategy = "prior"
+recent_target_dates = 120
+group_by = "fund_code"
+training_scope = "Exactly one row for each of the four fixed funds on each of the last 120 distinct target_nav_date values in each original purged training fold."
+training_weights = "1 / rows for this fund on this target date; strict complete panel means all weights equal one."
+purge_rule = "training target_nav_date < validation first base_nav_date"
+prediction = "One fixed prior per fund for the entire original validation fold; no within-fold updates."
+positive_class = 1
+direction_threshold = 0.5
+single_class_training = "Reuse old driver's explicit classes_ mapping; all-down gives 0 and all-up gives 1."
+feature_use = "Only fund identity selects a prior; DummyClassifier ignores dummy X; no price or text inputs."
+
+[evaluation]
+mode = "development_only"
+status = "development_reuse"
+folds = "Reuse original three validation folds and the saved pooled recent120 windows exactly."
+primary_metric = "brier_score"
+weighting = "equal_target_dates"
+references = ["pooled_recent120_prior", "original_expanding_train_up_frequency", "constant_half"]
+original_frequency_brier = 0.2535393364233782
+pooled_recent120_brier = 0.25215177329207444
+constant_half_brier = 0.25
+falsification = "Brier >= saved pooled recent120 does not support this specific separation of priors."
+adoption_boundary = "Improvement over pooled recent120 but Brier >= 0.25 is insufficient; any lower score remains development reuse, never automatic adoption."
+confounds = "Separate estimates use 120 labels per fund versus 480 pooled labels; fund differences may reflect asset mix, NAV precision/zero-return frequency, share conversions or changing regimes. This is not a sentiment-value test."
+report_each_fold = true
+report_each_fund = true
+promote_automatically = false
+search_windows = false
+calibrate_models = false
+test_predictions = false
+new_sentiment_claim = false
+unit_nav_return_target_unchanged = true
+historical_publication_times_verified = false
+usage_restriction = "historical_development_research_only"
+create_model_artifact = false

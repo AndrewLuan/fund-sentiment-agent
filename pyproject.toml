@@ -37,7 +37,11 @@ dev = ["pytest>=8,<10", "ruff>=0.9,<1", "pyyaml>=6,<7"]
 packages = ["src/fund_research"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = [
+  "tests",
+  "autoresearch/classic-261028-2237/test_recent_prior_research.py",
+  "autoresearch/classic-261028-2237/test_fund_prior_research.py",
+]
 
 [tool.ruff]
 line-length = 100
