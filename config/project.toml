@@ -1,0 +1,54 @@
+# 设计配置模板；当前没有执行器读取并执行这些设置。
+[project]
+name = "基金舆情研究"
+timezone = "Asia/Shanghai"
+phase = "design"
+
+[runtime]
+host = "codex"
+llm_execution = "current_codex_session"
+additional_llm_calls = false
+nested_agent_cli = false
+local_non_llm_training = true
+
+[targets]
+# 后续填写六位基金代码，具体份额类别须保持一致。
+fund_codes = []
+horizon = "next_fund_valuation_date"
+target = "official_unit_nav_return"
+
+[schedule]
+enabled = false
+# 空值表示尚未指定；实施时使用北京时间和基金适用日历。
+forecast_time = ""
+evidence_cutoff_time = ""
+
+[research]
+collection = "broad_web"
+deduplication_required = false
+retain_repeated_mentions = true
+# 单次研究预算的初始建议，可后续修改；不触发自动运行。
+max_candidates_per_run = 3
+max_local_experiment_seconds = 1200
+primary_metric = "brier_score"
+secondary_metrics = ["direction_accuracy", "return_mae", "forecast_coverage"]
+
+[evaluation]
+split = "chronological"
+baseline = "historical_up_frequency"
+compare_price_only_model = true
+promotion_policy = "not_configured"
+
+[adapters]
+fund_data_candidate = "fund-rotation-analyst"
+fund_data_status = "not_integrated"
+wealthagent_status = "not_integrated"
+gepa_llm_optimizer_enabled = false
+rdagent_llm_workflows_enabled = false
+
+[storage]
+root = "data"
+predictions = "data/predictions.jsonl"
+outcomes = "data/outcomes.jsonl"
+evidence = "data/evidence.jsonl"
+experiments = "data/experiments.jsonl"
