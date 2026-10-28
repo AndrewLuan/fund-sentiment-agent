@@ -20,6 +20,7 @@
 | 开发逐例反馈 | 已有 sklearn 验证概率、评分函数和 pandas 分组 | 保留每折训练边界、基线和可选原始特征；按基金、折、预测方向复盘 | 入口 `case-report`；不增加训练器、额外模型或自动优化框架 |
 | 历史新闻归档结构审计 | [DuckDB CSV rejects](https://duckdb.org/docs/2.0/data/csv/reading_faulty_csv_files)、标准库 zipfile | 固定 GKG 27 列契约，完整保存坏行及定位；不写 CSV 修复器或额外下载器 | DuckDB 2.0.0，MIT；来源与实测限制见[历史舆情资料](historical-sentiment.md) |
 | 历史报纸不确定性因子 | [作者公开 EPU 指数](https://economicpolicyuncertaintyinchina.weebly.com/index.html)、pandas/openpyxl、numpy.log1p | 校验下载文件和页脚，按显式滞后精确匹配基金日期；复用已有 sklearn 实验入口 | 包版本锁定；指数未提供逐日历史版本，仅进入档案开发模式 |
+| 历史股票新闻标题 | [CMIN 作者档案](https://github.com/BigRoddy/CMIN-Dataset/tree/3f571a53b81d8f3ea7b3afb9877bdbdbeae54c97)、pandas/openpyxl 的表格读取和字符串聚合 | 校验原文件、保留重复，计算固定字面词频并声明日期假设 | 不启动原项目神经网络；标题来源与限制见[历史资料](historical-sentiment.md) |
 | 基金估值、回测和模拟账户 | 后续评估 [WealthAgent](https://github.com/hkwuks/WealthAgent) 的非 LLM 数据与计算 API | 为所需端点编写薄适配器；接入前检查完整调用链，确认不会启动其 LLM 功能 | GPL-3.0；已读部分源码，未部署、未验证成交或确认规则 |
 | Prompt 与 Skill 的候选优化 | 参考 [GEPA](https://github.com/gepa-ai/gepa) 的“候选—评分—反馈”接口；候选内容当前由 Codex 修改 | 评分函数输出数值和失败案例；项目保存候选内容、父版本与评估结果 | MIT；当前禁用其优化运行入口 |
 | 指标与小模型研究 | 参考 [RD-Agent](https://github.com/microsoft/RD-Agent) 的因子、模型、实验与反馈分工 | Codex 编写或修改候选；本地非 LLM 程序训练、预测和评分 | MIT；当前不启动 `fin_factor`、`fin_model` 或 `fin_quant` |
@@ -42,5 +43,10 @@ GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-A
 6. `sentiment.py` 复用 Pydantic 定义标注，pandas 计算比例和均值，已有 jsonlines/filelock 账本保存修订及 CSV/清单。当前包不掌握 Codex 实际何时理解材料、采用哪个标注方法，所以本项目补这部分时间和版本约束；没有添加情绪模型、embedding 或第二套检索框架。
 7. `gdelt.py` 使用 DuckDB 解析归档并输出拒绝表。pandas 的 Python `on_bad_lines` 回调不会拦截缺列短行，现成 GDELT 下载器也没有本项目所需的大小限制和完整坏行留证；因此仅补本地 ZIP 边界、GKG schema 和审计清单。未复制上游下载器，也未调用第三方摘要或情绪推理服务。
 8. `epu.py` 复用现成 Excel 读取、数值变换和精确日期关联，只补源文件契约、非数据行审计及时间假设。`experiment.py` 增加可用时间的明确语义，继续使用原候选、训练器、切分和指标，不为档案研究再建一套实验框架。CLI 消费端按同一批原始字节检查准备阶段的净值/因子哈希。
+9. `titles.py` 复用 pandas/openpyxl、既有来源哈希和基金日期键校验，只补 CMIN 三列标题契约、字面包含比例与无记录日语义。`prepare-titles` 与 `prepare-epu` 共用净值裁剪、导出及消费端检查；无需另写训练器、分词器或情绪模型。
+
+另外核验了两个新闻采集候选。CNEquity 的新闻目录明确将 `news_headlines` 标为 `snapshot_only`；`flash_news_wire` 是同一来源的视图。按日期查股票新闻仍从最新页面向前翻，最多 100 页，不能保证十年历史。它保留原响应及 UTC 获取时间的契约可参考，但规范化入口硬编码去重，不能直接代替本项目保留重复的输入。仓库为 Apache-2.0；当前未安装。[目录](https://github.com/rootSunc/CNEquity/blob/main/docs/zh/datasets/catalog.md)、[采集入口](https://github.com/rootSunc/CNEquity/blob/main/src/cnequity/adapters/eastmoney/news_feed.py)
+
+realtime-news-etl 的 `news-cn` 使用 GDELT 事件 export，默认国家为 SA；地理筛选不等于中文筛选。历史日期用于选归档文件，正文仍在运行时重新抓取，不能恢复历史网页版本。部分路径强制去重，daily 模式还排除 `AvgTone` 在 −10 至 10 之外的记录，因此不适合直接研究原始重复和极端语气。README 声称 MIT，但核验时未见 LICENSE 正文或包许可声明；不引入该框架。[配置](https://github.com/tabaqatdev/realtime-news-etl/blob/main/src/news_cn/config.py)、[流程](https://github.com/tabaqatdev/realtime-news-etl/blob/main/src/news_cn/pipeline_cli.py)
 
 第三方包 API 依据：[Pydantic](https://docs.pydantic.dev/latest/concepts/models/)、[Typer](https://typer.tiangolo.com/)、[jsonlines](https://jsonlines.readthedocs.io/en/latest/)、[filelock](https://py-filelock.readthedocs.io/en/latest/)、[sklearn Brier 指标](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.brier_score_loss.html)。依赖完整解析由 `uv.lock` 保存；没有将现成模型、通用文件解析或 Agent 框架重写进项目。WealthAgent、GEPA 和 RD-Agent 尚未安装或集成；若后续整合 WealthAgent 源码，需按实际用法处理 GPL-3.0 要求。

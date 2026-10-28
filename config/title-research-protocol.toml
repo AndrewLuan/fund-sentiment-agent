@@ -1,0 +1,75 @@
+# 在查看本轮标题因子与净值关系前固定；这是既有历史开发资料上的新候选，不是独立测试。
+# 字面标题线索不等于投资者恐慌；固定股票集合也不代表基金历史持仓或全网。
+[cohort]
+fund_codes = ["000001", "000051", "110022", "161725"]
+data_path = "data/research/initial-cohort/nav.csv"
+data_sha256 = "09f2c4ff8997e4e200b844bf1c346b6139fbe35ccf1f9236c66a4463278099e1"
+start_date = "2018-01-01"
+end_date = "2021-12-31"
+reserved_from = "2026-01-01"
+
+[source]
+repository = "https://github.com/BigRoddy/CMIN-Dataset"
+commit_sha = "3f571a53b81d8f3ea7b3afb9877bdbdbeae54c97"
+directory = "CMIN-CN/news/raw"
+directory_sha256 = "66e05f1f630cbfeadaa03a5d62bc7aadaaeba86630d7e8343f6d9f43c1631a5f"
+selection = "first 30 ascending SHA256('fund-sentiment-source-probe-1|' + repository_path)"
+selected_file_count = 30
+selected_total_bytes = 6874568
+require_all_selected_files = true
+allow_partial_parse = false
+allow_file_substitution = false
+deduplicate = false
+declared_start_date = "2018-01-01"
+declared_end_date = "2021-12-31"
+historical_publication_times_verified = false
+historical_vintages_available = false
+historical_index_membership_verified = false
+
+[availability_assumption]
+lag_calendar_days = 1
+available_hour = 12
+cutoff_hour = 23
+timezone = "Asia/Shanghai"
+join = "exact_source_date_no_forward_fill"
+
+[features]
+columns = ["title_log_count", "literal_title_share_快跑", "literal_title_share_恐慌", "literal_title_share_暴跌", "literal_title_share_大跌", "literal_title_share_下跌"]
+literal_cues = ["快跑", "恐慌", "暴跌", "大跌", "下跌"]
+count = "numpy.log1p(all rows across fixed files on source_date)"
+shares = "number of title rows containing literal cue / all title rows on source_date"
+within_title_multiple_occurrences = "binary presence per cue"
+duplicate_rows = "each occurrence retained including cross-file references"
+zero_record_days = "inside declared calendar only: count 0, shares NaN after all files pass"
+semantic_negation_handling = "none; literal occurrence is not an emotion judgment"
+fund_mapping = "same fixed title-panel market proxy for all four funds; not holdings-based"
+volume_and_lexical_effect = "joint candidate; improvement cannot isolate sentiment or panic"
+sample_keys = "features equal all clipped NAV keys; all build_features keys must be covered"
+
+[evaluation]
+hypothesis = "A fixed archival title panel's daily literal-cue shares and volume may add information beyond lagged unit-NAV returns; neither the sign nor usefulness is assumed."
+sentiment_time_mode = "archive_assumption"
+candidate_set = "default"
+candidates = ["price_only", "price_plus_sentiment"]
+evaluation_mode = "development_only"
+n_splits = 3
+test_fraction = 0.2
+min_train_dates = 120
+minimum_rationale = "four-year title archive yields shorter chronological folds than the original eleven-year study"
+primary_metric = "brier_score"
+weighting = "equal_target_dates"
+baseline = "train_fold_up_frequency"
+include_oof_features = true
+max_seconds = 1200
+promote_automatically = false
+usage_restriction = "archival_research_only"
+test_scores_requested = false
+lag_or_lexicon_search = false
+
+[interpretation]
+independent_test = false
+target = "official_unit_nav_return"
+adjusted_nav_or_total_return_claim = false
+same_sample_candidate_comparison = true
+literal_counts_are_independent_investors = false
+zero_archive_count_proves_no_web_news = false

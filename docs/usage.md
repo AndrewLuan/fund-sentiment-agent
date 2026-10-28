@@ -201,3 +201,25 @@ uv run fund-research experiment data/epu-prepared/nav.csv \
 档案特征列是 `fund_code,base_nav_date,source_date,assumed_available_at,cutoff_at` 和数值因子。不得混入 `observed_at` 或账本快照；默认 `observed` 模式不自动接受这类资料。实验逐行校验声明的日期/小时规则，仍复用原来的切分、清除跨界标签和评分。实际下载时间只是当前取得档案的时间，不能用时间假设补出当年的发布记录。
 
 目前档案模式仅支持 `default` 候选和 `development_only`，并保存 `archival_research_only` 限制；即使选中价格模型，该次产物也不能交给 `model-predict`。先使用开发结果判断是否值得补充真正可追溯的资料，不自动晋升。
+
+## 研究本地新闻标题
+
+`prepare-titles` 接受 CMIN 中文标题工作簿的本地清单，不负责下载。清单为 JSON 对象，`format` 固定为 `fund-research-cmin-source-manifest`、`status` 为 `completed`，`sources` 是非空数组。每项提供 `xlsx_path`、`repository_path`、完整 `commit_sha`、`git_blob_sha`、`sha256`、`bytes`、真实 `retrieved_at` 和来源 `url`；相对文件路径以清单所在目录为准。只有全部选定文件齐全后才能声明完成，程序不会替换或跳过坏文件。
+
+```bash
+uv run fund-research prepare-titles data/title-sources.json data/nav.csv \
+  --start-date 2018-01-01 --end-date 2021-12-31 \
+  --destination data/titles-prepared
+uv run fund-research --data-dir data/research/ledger experiment data/titles-prepared/nav.csv \
+  --hypothesis '固定标题样本的字面词频是否增加价格之外的信息' \
+  --sentiment data/titles-prepared/features.csv \
+  --archive-provenance data/titles-prepared/provenance.json \
+  --sentiment-time-mode archive_assumption --evaluation-mode development_only \
+  --min-train-dates 120 --include-oof-features
+```
+
+准备阶段核对原始字节及 Git blob SHA，使用 pandas/openpyxl 读取单表、无表头的三列日期/标题/来源。保留原行及重复，来源 `--` 单独计数。完整 commit 字段和本地哈希只是可追溯输入，不证明离线验证了远端 commit 归属或原始文章真实性。具体采样与原始 Git 对象关联仍须由采集记录证明。
+
+输出沿用 `nav.csv`、`features.csv`、`provenance.json`。六个特征为 `title_log_count` 与五个 `literal_title_share_词语`（快跑、恐慌、暴跌、大跌、下跌）。每个标题对每词只判断一次字面包含，分母为当日所有选入标题行；“无需恐慌”仍命中“恐慌”，因此这些列不是语义情绪标签。不同基金使用同一标题集合，不能声称已做持仓匹配。
+
+固定档案声明的 2018–2021 日历内，没有记录的日期使用 `log_count=0`、词频 `NaN`；下载失败、解析失败或日期超范围直接拒绝。零条档案记录不说明全网无消息。CLI 固定前一自然日标题、次日上海时间 12:00 假定可用、23:00 截止，仍只允许档案开发研究。完整来源清单、方法代码哈希和输出字节哈希均随结果保存。

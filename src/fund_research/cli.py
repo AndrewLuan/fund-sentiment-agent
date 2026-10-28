@@ -7,6 +7,8 @@ compare 复用 arch 为已有测试预测计算日期块配对区间，不选择
 case-report 读取已保存的开发折预测并复盘成功与失败案例，不重新拟合或读取测试案例。
 search-run 登记实际检索调用及可见结果，evidence 可引用具体结果序号；不另写搜索器。
 audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和全部解析拒绝项。
+prepare-epu/prepare-titles 共用本地净值裁剪与带哈希的导出交接；标题适配只计算字面词频，
+来源路径相对调用者提供的清单解析，完整清单进入 provenance，不下载或补齐缺失文件。
 fetch-events 仅取得基金事件页；audit-nav 将本地事件来源与指定区间净值关联，保留原始目标。
 只负责参数和文件交接，不自行搜索、不调用 LLM、不创建定时任务。配置路径决定项目根，
 --data-dir 可让演练写到独立输出目录。输入错误以非零退出码返回，输出采用 JSON。
@@ -334,6 +336,58 @@ def annotate(ctx: typer.Context, path: Path):
     output(ledger(ctx).add_annotation(request).model_dump(mode="json"))
 
 
+def _archive_history(nav: Path, start_date: str, end_date: str):
+    """读取同一批净值字节并裁剪研究区间；档案适配器继续验证基金日期键。"""
+    start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
+    if end < start:
+        raise ValueError("研究末尾日期不能早于起始日期")
+    nav_bytes = nav.read_bytes()
+    history = pd.read_csv(BytesIO(nav_bytes), dtype={"fund_code": str})
+    if not {"fund_code", "nav_date", "unit_nav"}.issubset(history):
+        raise ValueError("行情缺少 fund_code/nav_date/unit_nav")
+    dates = pd.to_datetime(history["nav_date"], format="%Y-%m-%d", errors="raise")
+    if dates.isna().any():
+        raise ValueError("行情净值日期不能缺失")
+    selected = history.loc[(dates.dt.date >= start) & (dates.dt.date <= end)].copy()
+    keys = selected[["fund_code", "nav_date"]].rename(columns={"nav_date": "base_nav_date"})
+    return (
+        selected,
+        keys,
+        {
+            "nav_source_sha256": sha256(nav_bytes).hexdigest(),
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+        },
+    )
+
+
+def _export_archive(destination: Path, selected: pd.DataFrame, result: dict, research_input: dict):
+    """导出当前准备结果及哈希；消费端沿用 experiment 的同字节检查，不覆盖旧目录。"""
+    files = {
+        "nav.csv": selected.to_csv(index=False).encode("utf-8"),
+        "features.csv": result["features"].to_csv(index=False).encode("utf-8"),
+    }
+    provenance = result["provenance"]
+    provenance["manifest"]["research_input"] = {
+        **research_input,
+        "exports_sha256": {name: sha256(payload).hexdigest() for name, payload in files.items()},
+    }
+    provenance_bytes = json.dumps(provenance, ensure_ascii=False, indent=2, allow_nan=False).encode(
+        "utf-8"
+    )
+    destination.mkdir(parents=True, exist_ok=False)
+    for name, payload in files.items():
+        (destination / name).write_bytes(payload)
+    (destination / "provenance.json").write_bytes(provenance_bytes)
+    output(
+        {
+            "export_directory": str(destination),
+            "feature_rows": len(result["features"]),
+            "provenance": provenance,
+        }
+    )
+
+
 @app.command("prepare-epu")
 @friendly_errors
 def prepare_epu(
@@ -351,39 +405,55 @@ def prepare_epu(
 
     if destination.exists():
         raise ValueError("研究输出目录已存在，不能覆盖旧输入")
-    start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
-    if end < start:
-        raise ValueError("研究末尾日期不能早于起始日期")
-    nav_bytes = nav.read_bytes()
-    history = pd.read_csv(BytesIO(nav_bytes), dtype={"fund_code": str})
-    if not {"fund_code", "nav_date", "unit_nav"}.issubset(history):
-        raise ValueError("行情缺少 fund_code/nav_date/unit_nav")
-    dates = pd.to_datetime(history["nav_date"], format="%Y-%m-%d", errors="raise")
-    if dates.isna().any():
-        raise ValueError("行情净值日期不能缺失")
-    selected = history.loc[(dates.dt.date >= start) & (dates.dt.date <= end)].copy()
-    keys = selected[["fund_code", "nav_date"]].rename(columns={"nav_date": "base_nav_date"})
+    selected, keys, research_input = _archive_history(nav, start_date, end_date)
     result = prepare_epu_features(source, read_json(source_manifest), keys)
-    files = {
-        "nav.csv": selected.to_csv(index=False).encode("utf-8"),
-        "features.csv": result["features"].to_csv(index=False).encode("utf-8"),
-    }
-    provenance = result["provenance"]
-    provenance["manifest"]["research_input"] = {
-        "nav_source_sha256": sha256(nav_bytes).hexdigest(),
-        "start_date": start.isoformat(),
-        "end_date": end.isoformat(),
-        "exports_sha256": {name: sha256(payload).hexdigest() for name, payload in files.items()},
-    }
-    destination.mkdir(parents=True, exist_ok=False)
-    for name, payload in files.items():
-        (destination / name).write_bytes(payload)
-    (destination / "provenance.json").write_bytes(
-        json.dumps(provenance, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
-    )
-    output(
-        {"export_directory": str(destination), "feature_rows": len(keys), "provenance": provenance}
-    )
+    _export_archive(destination, selected, result, research_input)
+
+
+@app.command("prepare-titles")
+@friendly_errors
+def prepare_titles(
+    source_manifest: Path,
+    nav: Path,
+    start_date: Annotated[str, typer.Option(help="研究起始净值日期 YYYY-MM-DD")],
+    end_date: Annotated[str, typer.Option(help="研究末尾净值日期 YYYY-MM-DD")],
+    destination: Annotated[Path, typer.Option(help="导出目录，必须尚不存在")],
+):
+    """按固定一日滞后汇总本地 CMIN 标题的字面词频，不生成语义情绪标签。"""
+    from .titles import prepare_title_features, read_cmin_titles
+
+    if destination.exists():
+        raise ValueError("研究输出目录已存在，不能覆盖旧输入")
+    manifest_bytes = source_manifest.read_bytes()
+    manifest = json.loads(manifest_bytes)
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("format") != "fund-research-cmin-source-manifest"
+        or manifest.get("status") != "completed"
+        or not isinstance(manifest.get("sources"), list)
+        or not manifest["sources"]
+    ):
+        raise ValueError("标题来源清单须声明正确 format、completed 状态及非空 sources")
+    sources = []
+    for source in manifest["sources"]:
+        if (
+            not isinstance(source, dict)
+            or not isinstance(source.get("xlsx_path"), str)
+            or not source["xlsx_path"].strip()
+        ):
+            raise ValueError("每个标题来源必须包含非空 xlsx_path")
+        sources.append(
+            {
+                **source,
+                "xlsx_path": str((source_manifest.parent / source["xlsx_path"]).resolve()),
+            }
+        )
+    archive = read_cmin_titles(sources)
+    selected, keys, research_input = _archive_history(nav, start_date, end_date)
+    result = prepare_title_features(archive, keys)
+    result["provenance"]["manifest"]["collection_manifest"] = manifest
+    research_input["collection_manifest_sha256"] = sha256(manifest_bytes).hexdigest()
+    _export_archive(destination, selected, result, research_input)
 
 
 @app.command("build-sentiment")
