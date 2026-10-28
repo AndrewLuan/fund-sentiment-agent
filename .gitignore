@@ -13,7 +13,7 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 /dist/
-# 仅托管已冻结的研究代码与合成测试；运行记录、数据和模型继续排除。
+# 仅托管审查过的研究代码与合成测试；运行冻结、记录、数据和模型继续排除。
 /autoresearch/*
 !/autoresearch/classic-261028-2237/
 /autoresearch/classic-261028-2237/*
@@ -21,3 +21,11 @@ __pycache__/
 !/autoresearch/classic-261028-2237/test_recent_prior_research.py
 !/autoresearch/classic-261028-2237/run_fund_prior_research.py
 !/autoresearch/classic-261028-2237/test_fund_prior_research.py
+!/autoresearch/classic-261028-2237/text_baseline.py
+!/autoresearch/classic-261028-2237/test_text_baseline.py
+!/autoresearch/classic-261028-2237/run_text_baseline_research.py
+!/autoresearch/classic-261028-2237/test_run_text_baseline_research.py
+!/autoresearch/classic-261028-2237/zenodo-collection-plan/
+/autoresearch/classic-261028-2237/zenodo-collection-plan/*
+!/autoresearch/classic-261028-2237/zenodo-collection-plan/driver.py
+!/autoresearch/classic-261028-2237/zenodo-collection-plan/test_driver.py

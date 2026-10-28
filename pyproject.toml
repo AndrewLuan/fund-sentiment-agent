@@ -41,6 +41,9 @@ testpaths = [
   "tests",
   "autoresearch/classic-261028-2237/test_recent_prior_research.py",
   "autoresearch/classic-261028-2237/test_fund_prior_research.py",
+  "autoresearch/classic-261028-2237/test_text_baseline.py",
+  "autoresearch/classic-261028-2237/test_run_text_baseline_research.py",
+  "autoresearch/classic-261028-2237/zenodo-collection-plan/test_driver.py",
 ]
 
 [tool.ruff]

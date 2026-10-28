@@ -21,6 +21,7 @@
 | 历史新闻归档结构审计 | [DuckDB CSV rejects](https://duckdb.org/docs/2.0/data/csv/reading_faulty_csv_files)、标准库 zipfile | 固定 GKG 27 列契约，完整保存坏行及定位；不写 CSV 修复器或额外下载器 | DuckDB 2.0.0，MIT；来源与实测限制见[历史舆情资料](historical-sentiment.md) |
 | 历史报纸不确定性因子 | [作者公开 EPU 指数](https://economicpolicyuncertaintyinchina.weebly.com/index.html)、pandas/openpyxl、numpy.log1p | 校验下载文件和页脚，按显式滞后精确匹配基金日期；复用已有 sklearn 实验入口 | 包版本锁定；指数未提供逐日历史版本，仅进入档案开发模式 |
 | 历史股票新闻标题 | [CMIN 作者档案](https://github.com/BigRoddy/CMIN-Dataset/tree/3f571a53b81d8f3ea7b3afb9877bdbdbeae54c97)、pandas/openpyxl 的表格读取和字符串聚合 | 校验原文件、保留重复，计算固定字面词频并声明日期假设 | 不启动原项目神经网络；标题来源与限制见[历史资料](historical-sentiment.md) |
+| 日频原文与价格联合建模 | sklearn [TfidfVectorizer](https://scikit-learn.org/stable/modules/generated/sklearn.feature_extraction.text.TfidfVectorizer.html)、[ColumnTransformer](https://scikit-learn.org/stable/modules/generated/sklearn.compose.ColumnTransformer.html) 及现有价格 Pipeline | 每训练折单独学习字符词表和 IDF，复用原价格预处理、逻辑回归与评分 | 独立研究脚本及合成测试；不引入中文分词、embedding 或外部模型服务，真实效果另行记录 |
 | 基金估值、回测和模拟账户 | 后续评估 [WealthAgent](https://github.com/hkwuks/WealthAgent) 的非 LLM 数据与计算 API | 为所需端点编写薄适配器；接入前检查完整调用链，确认不会启动其 LLM 功能 | GPL-3.0；已读部分源码，未部署、未验证成交或确认规则 |
 | Prompt 与 Skill 的候选优化 | 参考 [GEPA](https://github.com/gepa-ai/gepa) 的“候选—评分—反馈”接口；候选内容当前由 Codex 修改 | 评分函数输出数值和失败案例；项目保存候选内容、父版本与评估结果 | MIT；当前禁用其优化运行入口 |
 | 指标与小模型研究 | 参考 [RD-Agent](https://github.com/microsoft/RD-Agent) 的因子、模型、实验与反馈分工 | Codex 编写或修改候选；本地非 LLM 程序训练、预测和评分 | MIT；当前不启动 `fin_factor`、`fin_model` 或 `fin_quant` |
@@ -46,6 +47,8 @@ GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-A
 9. `titles.py` 复用 pandas/openpyxl、既有来源哈希和基金日期键校验，只补 CMIN 三列标题契约、字面包含比例与无记录日语义。`prepare-titles` 与 `prepare-epu` 共用净值裁剪、导出及消费端检查；无需另写训练器、分词器或情绪模型。
 10. 检索账本补充可选 `raw_response`，因为结构化结果无法保留手工转录遗漏的工具文本。复用 Pydantic 校验和标准库哈希，不新增解析器；原文、字节数和指纹共同保存，但不据此认证搜索覆盖率或结果清单完整性。
 11. 来源日期与内容发生冲突时，仅有哈希和格式校验不足以决定能否继续研究。复用 Pydantic 定义显式 `temporal_integrity` 状态，在现有准备、导出和实验入口检查嵌套来源；质疑或拒绝状态阻止训练。它只执行已记录的判断，不增加时间真实性模型或另建审核系统。
+12. 现有 `experiment` 外部特征入口只接受数值，无法把原始文本交给每折内部的词表学习。因此 `text_baseline.py` 用现成 ColumnTransformer 增加文本支路，保留原数值支路、分类器和日期切分语义；没有自行编写 TF-IDF、中文分词或优化器。`run_text_baseline_research.py` 只补固定来源、日期与运行冻结交接，不扩大生产候选集合。验证文本只调用 `transform`，符合 sklearn 的[防止数据泄漏约定](https://scikit-learn.org/stable/common_pitfalls.html#data-leakage)。
+13. Zenodo 固定记录的来源驱动复用 requests、标准 CSV 和 hashlib。新增部分是固定 44 文件、发布者校验值、字节与时间预算及失败记录；它不发现网站、不修复内容、不生成模型特征。下载与离线审计分开，结构完成仍保持时间未验证。
 
 另外核验了两个新闻采集候选。CNEquity 的新闻目录明确将 `news_headlines` 标为 `snapshot_only`；`flash_news_wire` 是同一来源的视图。按日期查股票新闻仍从最新页面向前翻，最多 100 页，不能保证十年历史。它保留原响应及 UTC 获取时间的契约可参考，但规范化入口硬编码去重，不能直接代替本项目保留重复的输入。仓库为 Apache-2.0；当前未安装。[目录](https://github.com/rootSunc/CNEquity/blob/main/docs/zh/datasets/catalog.md)、[采集入口](https://github.com/rootSunc/CNEquity/blob/main/src/cnequity/adapters/eastmoney/news_feed.py)
 

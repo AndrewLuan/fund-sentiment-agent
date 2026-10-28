@@ -1,0 +1,110 @@
+# 固定日频原文对照；只有完整来源审计、方法登记和运行冻结均完成后才可拟合。
+# 这是既有开发资料上的档案研究，不能称为广域舆情、独立测试或正式预测。
+[source]
+record_url = "https://zenodo.org/records/17769344"
+record_doi = "10.5281/zenodo.17769344"
+metadata_sha256 = "8bf2f958960eb9b5c59b8e17ba523b68a30f1464653d984bc2000e37027223cf"
+inventory_sha256 = "4a231e5e9df40ebde540d4421bf22a78df7ee29d20761f164b4f4cd05483e527"
+selection = "all 44 files in the fixed record, in original filename lexical order"
+file_count = 44
+require_all_files = true
+allow_partial_parse = false
+allow_file_substitution = false
+deduplicate = false
+declared_start_date = "2019-01-01"
+declared_end_date = "2023-12-31"
+historical_publication_times_verified = false
+historical_vintages_available = false
+historical_index_membership_verified = false
+temporal_gate = "A completed structural audit is required; challenged or rejected sources prohibit features. Unverified chronology remains an explicit archive assumption."
+
+[cohort]
+nav = "data/research/title-panel/nav.csv"
+nav_sha256 = "60223610e7f84b2b7912f5fc0dd5bc9aa15ec6070c9bbafc62a22306b35969fb"
+fund_codes = ["000001", "000051", "110022", "161725"]
+first_base_date = "2019-01-02"
+last_target_date = "2021-03-17"
+existing_reserved_first_base_date = "2021-03-18"
+reserved_from = "2026-01-01"
+preparation = "Crop NAV to last_target_date before build_features, retain earlier 2018 history only for price warmup, then select first_base_date onward."
+expected_samples = 2140
+expected_base_dates = 535
+expected_validation_cases = 1596
+expected_validation_base_dates = 399
+prefit_sample_sha256 = "2d013dd19f9b1b3bb8d4eee05bf0113fb48f5d7c754a4a59cfebadfdf5970445"
+
+[availability_assumption]
+lag_calendar_days = 1
+available_hour = 12
+cutoff_hour = 23
+timezone = "Asia/Shanghai"
+join = "exact previous natural day; require one source row from every fixed file; no forward fill"
+
+[text]
+column = "daily_text"
+aggregation = "Join each fixed file's exact Text value in filename order with one newline; retain all within-file and cross-file repetitions."
+fund_mapping = "The same daily stock-forum corpus is shared by all four fund cases; not a holdings-weighted input."
+document_unit = "One fund/base-date case; four fund cases repeat the same daily document in each training fold. IDF smoothing uses this explicitly repeated sample definition."
+analyzer = "char"
+ngram_min = 2
+ngram_max = 4
+min_df = 0.01
+max_df = 1.0
+max_features = 5000
+lowercase = false
+norm = "l2"
+use_idf = true
+smooth_idf = true
+sublinear_tf = false
+fit_scope = "A fresh sklearn TfidfVectorizer inside each training-fold Pipeline; validation text only transforms. No full-period vocabulary or IDF."
+truncate_text = false
+memory_limit_note = "max_features bounds the retained feature width, not temporary vocabulary memory. A resource failure remains a failed run; it does not authorize truncation or parameter search."
+
+[candidate]
+name = "price_plus_char_tfidf"
+hypothesis = "A fixed daily investor-text archive may add predictive information beyond lagged unit-NAV returns without assuming a positive or negative sentiment relationship."
+framework = "sklearn ColumnTransformer and Pipeline"
+numeric_preprocessing = "Reuse experiment._pipeline('logistic')[:-1] for the original four price features."
+estimator = "LogisticRegression"
+C = 1.0
+solver = "lbfgs"
+max_iter = 2000
+random_state = 0
+direction_threshold = 0.5
+convergence_warning = "fail candidate and retain diagnostic; no automatic parameter change"
+empty_vocabulary = "fail candidate and retain diagnostic; no automatic fallback"
+
+[evaluation]
+mode = "development_only"
+status = "development_reuse"
+group_by = "base_nav_date"
+n_splits = 3
+gap = 1
+min_train_dates = 120
+purge_rule = "train.target_nav_date < validation.first_base_nav_date"
+new_test_split = false
+test_scores_requested = false
+candidates = ["price_only", "price_plus_char_tfidf"]
+references = ["train_fold_target_date_weighted_up_frequency", "constant_half"]
+primary_metric = "brier_score"
+weighting = "equal_target_dates"
+max_seconds = 1800
+threadpool_limit = 1
+report_each_fold = true
+report_each_fund = true
+include_raw_text_in_oof = false
+promote_automatically = false
+search_parameters = false
+create_model_artifact = false
+falsification = "Brier no lower than matched price-only does not support this candidate's incremental value. Improvement must also be compared with frequency and constant-half references; no result licenses automatic adoption."
+
+[interpretation]
+unit_nav_return_target_unchanged = true
+same_sample_candidate_comparison = true
+independent_test = false
+historical_stock_universe = "44 stocks were selected using 2023 year-end constituents; this is a retrospective panel."
+daily_text_is_post_count = false
+daily_text_is_independent_investor_count = false
+replicated_fund_documents_are_independent_sentiment = false
+archive_is_broad_web_coverage = false
+usage_restriction = "archival_research_only"
