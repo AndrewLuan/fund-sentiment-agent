@@ -45,6 +45,7 @@ testpaths = [
   "autoresearch/classic-261028-2237/test_run_text_baseline_research.py",
   "autoresearch/classic-261028-2237/test_run_cmin_text_research.py",
   "autoresearch/classic-261028-2237/zenodo-collection-plan/test_driver.py",
+  "autoresearch/classic-261028-2237/gdelt-probe/test_boundary_codec.py",
 ]
 
 [tool.ruff]

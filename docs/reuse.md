@@ -50,6 +50,7 @@ GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-A
 12. 现有 `experiment` 外部特征入口只接受数值，无法把原始文本交给每折内部的词表学习。因此 `text_baseline.py` 用现成 ColumnTransformer 增加文本支路，保留原数值支路、分类器和日期切分语义；没有自行编写 TF-IDF、中文分词或优化器。`run_text_baseline_research.py` 只补固定来源、日期与运行冻结交接，不扩大生产候选集合。验证文本只调用 `transform`，符合 sklearn 的[防止数据泄漏约定](https://scikit-learn.org/stable/common_pitfalls.html#data-leakage)。
 13. Zenodo 固定记录的来源驱动复用 requests、标准 CSV 和 hashlib。新增部分是固定 44 文件、发布者校验值、字节与时间预算及失败记录；它不发现网站、不修复内容、不生成模型特征。下载与离线审计分开，结构完成仍保持时间未验证。
 14. CMIN 原标题的接入只补来源交接：复用 `titles.read_cmin_titles` 及其行审计，用 pandas 按日保序拼接，再调用已有文本研究脚本的价格样本校验、档案连接和评估函数。数值词频入口不能把标题原文交给训练折内的 TF-IDF，所以另存薄适配脚本；没有复制训练、切分或评分实现，也没有因 Zenodo 来源失败而放宽其旧协议。
+15. GKG 的单段诊断使用 pandas C 引擎的单字符记录终止符和标准 `csv` 读写。现有整表审计按物理行报告错误，不能解释字段内部的换行；新增纯函数只验证调用者已明确边界的 27 字段记录，保留内部 LF 并要求逆变换字节相同。不增加边界发现、通用修复或自动合并逻辑，也不改变原审计的 `partial` 判断。
 
 另外核验了两个新闻采集候选。CNEquity 的新闻目录明确将 `news_headlines` 标为 `snapshot_only`；`flash_news_wire` 是同一来源的视图。按日期查股票新闻仍从最新页面向前翻，最多 100 页，不能保证十年历史。它保留原响应及 UTC 获取时间的契约可参考，但规范化入口硬编码去重，不能直接代替本项目保留重复的输入。仓库为 Apache-2.0；当前未安装。[目录](https://github.com/rootSunc/CNEquity/blob/main/docs/zh/datasets/catalog.md)、[采集入口](https://github.com/rootSunc/CNEquity/blob/main/src/cnequity/adapters/eastmoney/news_feed.py)
 

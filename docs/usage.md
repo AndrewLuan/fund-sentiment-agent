@@ -182,6 +182,8 @@ CSV 的 `observed_at` 取证据获取/登记、标注登记以及方法登记时
 
 有坏行时仍导出可检查的结果，但状态为 `partial`、退出码为 1。有效记录的内容重复不删除，破损记录不自动修复；不能将部分读取说成整个归档通过。损坏或超限 ZIP 直接拒绝。命令不下载数据，不训练模型；来源范围和时间限制见[历史舆情资料](historical-sentiment.md)。
 
+研究函数 `autoresearch/classic-261028-2237/gdelt-probe/boundary_codec.py::decode_boundary_record` 接受边界已经由调用者确定的单条字节记录，复用 pandas 与标准 CSV 验证 27 字段及无损往返。它不寻找记录边界，也未接入 `audit-gdelt` 的自动修复路径。真实单段诊断、原归档状态和使用限制见[历史资料](historical-sentiment.md#显式隔离坏行)。
+
 ## 研究事后取得的日频指数
 
 先保留原始 EPU 工作簿和下载清单（`sha256`、`bytes`、带时区的真实 `retrieved_at`、来源 URL），再显式选择研究日期：
