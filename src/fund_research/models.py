@@ -1,6 +1,9 @@
 """定义基金研究的数据契约，由 Pydantic 负责解析、字段约束和 JSON 序列化。
 
-EvidenceInput 保存来源与原文；ForecastInput 固定目标、截止时间、方法和可选舆情快照引用；
+SearchResult/SearchRunInput 描述调用者看到的检索结果、执行时间、状态与可选方法；
+重复查询与 URL 原样保留，结果列表不声明全网数量或完整召回，SearchRun 增加账本身份与登记时间。
+EvidenceInput 保存来源与显式提供的原文，可选检索 UUID/结果序号必须成对填写；关联本身不证明
+正文已阅读，摘要证据须由调用者明确标明。ForecastInput 固定目标、截止时间、方法和可选舆情快照引用；
 sentiment_snapshot_ids 默认空列表兼容旧预测，指定后由 Ledger 校验来源，不能重复。
 Evidence、Forecast、Method、Outcome 增加由账本生成的时间和身份，调用者不能回写历史。
 Settings/load_settings 读取项目 TOML，限制工具只在当前 Codex 内使用非 LLM 能力。
@@ -12,6 +15,7 @@ import tomllib
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal, Self
+from uuid import UUID
 
 from pydantic import (
     AwareDatetime,
@@ -19,7 +23,9 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
+    JsonValue,
     PositiveFloat,
+    StrictInt,
     model_validator,
 )
 
@@ -32,6 +38,50 @@ class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
+class SearchResult(Record):
+    url: HttpUrl
+    title: str = ""
+    snippet: str = ""
+
+
+class SearchRunInput(Record):
+    provider: Nonempty
+    query: Nonempty
+    started_at: AwareDatetime
+    completed_at: AwareDatetime
+    outcome: Literal["completed", "partial", "failed"]
+    results: list[SearchResult]
+    parameters: dict[str, JsonValue] = Field(default_factory=dict)
+    error: str | None = None
+    method_id: Nonempty | None = None
+
+    @model_validator(mode="after")
+    def execution_contract(self) -> Self:
+        if not self.provider.strip() or not self.query.strip():
+            raise ValueError("检索 provider 和 query 不能仅为空白")
+        if self.started_at > self.completed_at:
+            raise ValueError("检索开始时间不能晚于完成时间")
+        if self.outcome == "completed":
+            if self.error is not None:
+                raise ValueError("completed 检索不能带 error")
+        elif not self.error or not self.error.strip():
+            raise ValueError("partial/failed 检索必须提供非空 error 或说明")
+        if self.outcome == "failed" and self.results:
+            raise ValueError("failed 检索不能包含结果；部分输出应使用 partial")
+        return self
+
+
+class SearchRun(SearchRunInput):
+    search_run_id: UUID
+    recorded_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def recording_order(self) -> Self:
+        if self.completed_at > self.recorded_at:
+            raise ValueError("检索完成时间不能晚于账本登记时间")
+        return self
+
+
 class EvidenceInput(Record):
     url: HttpUrl
     content: Nonempty
@@ -41,11 +91,15 @@ class EvidenceInput(Record):
     query: Nonempty
     related_funds: list[FundCode] = Field(default_factory=list)
     source_kind: str = "web"
+    search_run_id: UUID | None = None
+    search_result_index: Annotated[StrictInt, Field(ge=0)] | None = None
 
     @model_validator(mode="after")
     def publication_order(self) -> Self:
         if self.published_at and self.published_at > self.observed_at:
             raise ValueError("发布时间不能晚于获取时间；无法确认时保留 null")
+        if (self.search_run_id is None) != (self.search_result_index is None):
+            raise ValueError("search_run_id 与 search_result_index 必须同时提供或同时为空")
         return self
 
 

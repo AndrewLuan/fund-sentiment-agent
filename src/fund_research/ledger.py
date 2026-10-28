@@ -1,8 +1,11 @@
 """保存可追溯的研究记录，并使用 pandas/scikit-learn 结算与评分。
 
-Ledger 通过 filelock 序列化本地写入，通过 jsonlines 读取和追加证据、方法、预测、
+Ledger 通过 filelock 序列化本地写入，通过 jsonlines 读取和追加检索、证据、方法、预测、
 结果及实验；不实现数据库、调度器或模型。add_annotation 留存语义标注及修订，
 build_sentiment 固化显式标注生成的 CSV 与来源清单，不推断网页真实性。
+add_search_run 追加每次调用者报告的检索，不去重或声称完整召回；可选方法须在执行前登记。
+add_evidence 在同一锁内核对检索 UUID、结果序号、URL、原查询和完成时间再追加，旧无引用
+证据保持兼容；内容仍由调用者显式提供，检索结果存在不能证明其正文已阅读。
 add_method 固化方法文本；add_forecast 固化行情与显式舆情快照 ID，要求舆情所用证据
 已列入请求，_validate_forecast_sentiment 核对账本关联、CSV 与有效时间，不自动改写请求。
 截止后完成确定性聚合可以使用，但前向预测的证据、标注和方法须在截止前可用。
@@ -31,7 +34,16 @@ from filelock import FileLock
 from pydantic import AwareDatetime, TypeAdapter
 from sklearn.metrics import accuracy_score, brier_score_loss, mean_absolute_error
 
-from .models import Evidence, EvidenceInput, Forecast, ForecastInput, Method, Outcome
+from .models import (
+    Evidence,
+    EvidenceInput,
+    Forecast,
+    ForecastInput,
+    Method,
+    Outcome,
+    SearchRun,
+    SearchRunInput,
+)
 from .sentiment import Annotation, AnnotationInput, SnapshotInput, build_snapshot
 
 
@@ -102,6 +114,7 @@ class Ledger:
     def records(self, name: str) -> list[dict]:
         if name not in {
             "evidence",
+            "search_runs",
             "methods",
             "predictions",
             "outcomes",
@@ -113,14 +126,49 @@ class Ledger:
         with self.lock:
             return self._read(name)
 
-    def add_evidence(self, request: EvidenceInput) -> Evidence:
-        now = self.clock()
-        if request.observed_at > now:
-            raise ValueError("证据获取时间不能在未来")
-        item = Evidence(**request.model_dump(), evidence_id=str(uuid4()), recorded_at=now)
+    def add_search_run(self, request: SearchRunInput) -> SearchRun:
+        """追加一次自报检索执行；相同输入也分配新 UUID，不自动查询或读取网页。"""
         with self.lock:
+            now = self.clock()
+            if request.completed_at > now:
+                raise ValueError("检索完成时间不能在未来")
+            if request.method_id is not None:
+                methods = {x["method_id"]: Method.model_validate(x) for x in self._read("methods")}
+                if request.method_id not in methods:
+                    raise ValueError("检索引用的方法不存在")
+                if methods[request.method_id].recorded_at > request.started_at:
+                    raise ValueError("检索方法必须在开始时间之前或同时登记")
+            item = SearchRun(**request.model_dump(), search_run_id=uuid4(), recorded_at=now)
+            self._append("search_runs", item.model_dump(mode="json"))
+            return item
+
+    def add_evidence(self, request: EvidenceInput) -> Evidence:
+        with self.lock:
+            now = self.clock()
+            if request.observed_at > now:
+                raise ValueError("证据获取时间不能在未来")
+            if request.search_run_id is not None:
+                runs = {
+                    item.search_run_id: item
+                    for item in (SearchRun.model_validate(x) for x in self._read("search_runs"))
+                }
+                if request.search_run_id not in runs:
+                    raise ValueError("证据引用的检索记录不存在")
+                run = runs[request.search_run_id]
+                if run.recorded_at > now:
+                    raise ValueError("引用的检索记录登记时间不能在未来")
+                index = request.search_result_index
+                if index is None or index >= len(run.results):
+                    raise ValueError("证据引用的检索结果序号不存在")
+                if request.url != run.results[index].url:
+                    raise ValueError("证据 URL 与引用的检索结果不一致")
+                if request.query != run.query:
+                    raise ValueError("证据 query 与引用的检索查询不一致")
+                if request.observed_at < run.completed_at:
+                    raise ValueError("证据获取时间不能早于引用的检索完成时间")
+            item = Evidence(**request.model_dump(), evidence_id=str(uuid4()), recorded_at=now)
             self._append("evidence", item.model_dump(mode="json"))
-        return item
+            return item
 
     def add_method(
         self,

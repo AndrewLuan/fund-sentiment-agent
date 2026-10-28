@@ -13,6 +13,7 @@
 | 净值事件审计 | requests、BeautifulSoup、pandas.read_html/merge；直接读取 AKShare 同源事件页 | 明确分红基数、折算比例、空表语义和日期关联，不自动调整净值 | 不调用 AKShare 的事件选项，避免其隐藏的最新 NAV 下载；保留 HTTP/字节来源及坏响应 |
 | 已知事件的价格特征处理 | pandas 窗口日期关联、现有 sklearn SimpleImputer 与 LogisticRegression | 仅补基金公告的日期和可用时间规则，原样本固定后增加四列遮罩特征 | 入口 `event_mask`；不重写指标、填补器、训练器或评分器，只用于档案开发研究 |
 | 类型、CLI 与记录 | Pydantic、Typer、jsonlines、filelock | 仅补基金预测字段、时间约束、方法快照与追加结算规则 | 已接入；第三方版本固定在 `uv.lock` |
+| 检索执行与证据关联 | 现有 Codex 搜索工具及同一 Pydantic/账本组件 | 保存查询、可见结果顺序、部分失败；证据显式引用某次结果 | 入口 `search-run`；不重写搜索器，不把调用者记录当作全网覆盖证明 |
 | 训练、切分、指标和模型文件 | pandas、scikit-learn Pipeline/TimeSeriesSplit/metrics、threadpoolctl、joblib | 基金日期分组、跨界标签清除、候选选择与结果交接 | 已接入；合成数据训练/推理验证，不主张真实预测收益 |
 | 技术指标与非线性候选 | [ta](https://technical-analysis-library-in-python.readthedocs.io/en/latest/ta.html) 的 RSI/PPO/Bollinger；[sklearn HGB](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingClassifier.html) | 将单位净值作为 close 序列；固定候选参数并共享原有日期切分，不自行实现指标或树训练 | ta 为 MIT；候选入口 `extended`，效果单独记录 |
 | 时间相关的不确定性 | [arch StationaryBootstrap](https://bashtage.github.io/arch/bootstrap/timeseries-bootstraps.html) | 每日先汇总基金配对差异，再交给包计算区间；不自己写采样器 | arch 为 NCSA；入口 `compare`，只描述已有结果 |

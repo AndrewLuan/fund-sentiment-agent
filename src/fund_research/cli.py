@@ -5,6 +5,7 @@ fetch-nav 通过 AKShare 取数，evidence/method/forecast 接收 Codex 提供�
 settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成功或失败记录；
 compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
 case-report 读取已保存的开发折预测并复盘成功与失败案例，不重新拟合或读取测试案例。
+search-run 登记实际检索调用及可见结果，evidence 可引用具体结果序号；不另写搜索器。
 audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和全部解析拒绝项。
 fetch-events 仅取得基金事件页；audit-nav 将本地事件来源与指定区间净值关联，保留原始目标。
 只负责参数和文件交接，不自行搜索、不调用 LLM、不创建定时任务。配置路径决定项目根，
@@ -23,7 +24,7 @@ import pandas as pd
 import typer
 
 from .ledger import Ledger
-from .models import EvidenceInput, ForecastInput, load_settings
+from .models import EvidenceInput, ForecastInput, SearchRunInput, load_settings
 from .sentiment import AnnotationInput, SnapshotInput
 
 app = typer.Typer(no_args_is_help=True, help="Codex 基金研究工具；不调用额外 LLM。")
@@ -117,15 +118,16 @@ def status(ctx: typer.Context):
 @app.command()
 @friendly_errors
 def schema(kind: str):
-    """输出证据、预测、标注或舆情快照请求的 JSON Schema。"""
+    """输出检索、证据、预测、标注或舆情快照请求的 JSON Schema。"""
     models = {
+        "search": SearchRunInput,
         "evidence": EvidenceInput,
         "forecast": ForecastInput,
         "annotation": AnnotationInput,
         "sentiment": SnapshotInput,
     }
     if kind not in models:
-        raise ValueError("kind 必须是 evidence、forecast、annotation 或 sentiment")
+        raise ValueError("kind 必须是 search、evidence、forecast、annotation 或 sentiment")
     output(models[kind].model_json_schema())
 
 
@@ -168,6 +170,17 @@ def evidence(ctx: typer.Context, path: Path):
     output(
         ledger(ctx)
         .add_evidence(EvidenceInput.model_validate(read_json(path)))
+        .model_dump(mode="json")
+    )
+
+
+@app.command("search-run")
+@friendly_errors
+def search_run(ctx: typer.Context, path: Path):
+    """登记当前工具实际检索及可见结果；重复查询和 URL 保留，不执行搜索。"""
+    output(
+        ledger(ctx)
+        .add_search_run(SearchRunInput.model_validate(read_json(path)))
         .model_dump(mode="json")
     )
 
@@ -470,7 +483,7 @@ def score(ctx: typer.Context, expected_count: int | None = None):
 @app.command()
 @friendly_errors
 def records(ctx: typer.Context, kind: str):
-    """读取证据、方法、预测、结果、实验、annotations 或 sentiment_snapshots 账本。"""
+    """读取 search_runs、证据、方法、预测、结果、实验、annotations 或 sentiment_snapshots。"""
     output(ledger(ctx).records(kind))
 
 

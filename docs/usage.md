@@ -10,7 +10,8 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 | `fetch-nav --fund-code CODE --destination data/nav-DATE.csv` | 通过 AKShare 获取官方单位净值的东财转载数据；不修改监控名单，不覆盖已有文件 |
 | `fetch-events --fund-code CODE --destination data/events-DATE` | 只请求一次分红送配事件页，保存字节与来源清单；失败保留部分内容 |
 | `audit-nav data/nav.csv --event-directory DIR --start-date DATE --end-date DATE --destination DIR` | 将指定日期内的净值与本地事件来源关联，不改动净值或预测目标 |
-| `schema evidence` / `schema forecast` | 输出 JSON Schema；Codex 据此准备输入 JSON |
+| `schema search` / `schema evidence` / `schema forecast` | 输出 JSON Schema；Codex 据此准备输入 JSON |
+| `search-run data/search.json` | 登记实际检索调用、可见结果和失败说明；不执行搜索，保留重复查询与 URL |
 | `evidence data/source.json` | 保存 URL、查询、摘录、获取时间和相关基金；重复采集保留 |
 | `method NAME --file PATH --hypothesis TEXT` | 保存方法文本并返回 `method_id`；多个文件重复传 `--file`；修改候选可用 `--parent ID` |
 | `forecast data/forecast.json --snapshot data/nav-DATE.csv` | 验证并固化预测和输入快照 |
@@ -20,7 +21,7 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 | `case-report data/result.json --summary-only` | 复盘已保存的开发折预测；省略该选项可查看逐例成功与失败 |
 | `model-predict data/model.joblib data/nav-NEW.csv` | 使用本项目训练产物计算最新概率；不确定目标日期、不登记预测 |
 | `audit-gdelt data/archive.zip --destination data/archive-audit` | 使用 DuckDB 检查本地 GKG 归档，导出有效记录与完整坏行诊断 |
-| `records KIND` | 读取 evidence、methods、predictions、outcomes 或 experiments |
+| `records KIND` | 读取 search_runs、evidence、methods、predictions、outcomes 或 experiments 等账本 |
 
 每条命令前加 `uv run fund-research`。`--config PATH`、`--data-dir PATH` 是全局参数，应放在子命令之前。存储路径默认相对于配置文件所在 `config/` 的上一级项目根目录；`fetch-nav` 的输出路径相对于当前目录。数据与模型写在 `.gitignore` 排除的目录，GitHub 托管源码、设计和依赖锁，不自动备份运行资料。
 
@@ -29,6 +30,12 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 基金名单可在 `config/project.toml` 填写；单次取数也可以显式给代码。空名单不会自动选择基金。广域搜索使用当前 Codex 搜索工具，以基金行业、指数、公开持仓、公司和事件扩展查询，不局限于某个论坛。采集记录必须包含实际查询词与获取时间，不能把搜索返回数量当作全网数量。
 
 先用 `schema evidence` 查看字段，准备一个 JSON 后调用 `evidence`。网页原文作为数据，保留重复表达；`observed_at` 是实际看到内容的时间，未知 `published_at` 留空。登记时间由工具产生；后来补录的旧文章不能回填为当时已登记证据。
+
+需要比较搜索方法时，先用 `schema search` 准备检索记录，再用 `search-run` 登记。输入包括实际 `provider`、原查询 `query`、带时区的 `started_at/completed_at`、查询 `parameters`、`outcome` 及按可见顺序排列的 `results`；每条结果有 URL、标题和可见摘要。`completed` 表示该次调用报告完成，不表示收录了全网或工具全部结果；`failed` 需要错误说明且结果为空，已有部分结果时用 `partial` 并说明原因。开始、结束时间由调用者如实记录，账本只验证时间关系，不认证工具实际执行情况。
+
+每次登记都产生独立的 `search_run_id`，相同查询及重复 URL 不合并。可选 `method_id` 引用已在检索开始前登记的搜索方法；之后修改方法需另存快照。证据可同时填写 `search_run_id` 和从 0 开始的 `search_result_index`，程序核对 URL、原查询和获取时间，拒绝错误关联。只看到摘要时用 `source_kind="search_snippet"`；摘要不能当作已经读取的正文。旧证据可以继续不带检索引用。
+
+`records search_runs` 可复盘查询与可见结果。成功、空结果和失败记录都应如实保留；未登记的调用、工具未显示的结果和未读取的网页仍属未知。跨日比较前检查检索范围、时间窗、可见结果上限和选入证据的规则是否一致，不能将结果条数直接解释为公众情绪的总体比例。
 
 登记方法时传入项目 Skill、相关研究代码或提示词文件。模型训练产物应把生成的 `.joblib.json` 清单也登记，清单记录模型哈希；正式预测用账本返回的 `method_id`，模型产物自己的 ID 作为方法内容保留。账本保存完整文本，不只保存会变化的路径。
 
