@@ -5,6 +5,7 @@
 """
 
 import json
+from hashlib import sha256
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -26,7 +27,10 @@ def test_cli_search_run_evidence_round_trip(tmp_path, monkeypatch):
 
     schema = call("schema", "search")
     assert schema.exit_code == 0, schema.output
-    assert {"provider", "query", "results"}.issubset(json.loads(schema.stdout)["properties"])
+    properties = json.loads(schema.stdout)["properties"]
+    assert {"provider", "query", "results", "raw_response"}.issubset(properties)
+    assert "raw_response_sha256" not in properties
+    assert "raw_response_bytes" not in properties
     request = {
         "provider": "synthetic-provider",
         "query": "合成查询",
@@ -34,6 +38,7 @@ def test_cli_search_run_evidence_round_trip(tmp_path, monkeypatch):
         "completed_at": "2020-01-01T01:00:02Z",
         "outcome": "partial",
         "parameters": {"limit": 2},
+        "raw_response": "  原始返回 🌏\r\n重复结果\r\n重复结果\n",
         "error": "合成来源只返回部分可见结果",
         "results": [
             {"url": "https://example.com/item", "title": "重复结果", "snippet": "可见摘要"},
@@ -49,6 +54,11 @@ def test_cli_search_run_evidence_round_trip(tmp_path, monkeypatch):
         saved.append(json.loads(result.stdout))
     assert saved[0]["search_run_id"] != saved[1]["search_run_id"]
     assert saved[0]["results"] == saved[1]["results"] == request["results"]
+    raw = request["raw_response"].encode("utf-8")
+    for record in saved:
+        assert record["raw_response"] == request["raw_response"]
+        assert record["raw_response_sha256"] == sha256(raw).hexdigest()
+        assert record["raw_response_bytes"] == len(raw)
     records = call("records", "search_runs")
     assert records.exit_code == 0, records.output
     assert json.loads(records.stdout) == saved

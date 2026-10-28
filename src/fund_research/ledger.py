@@ -4,6 +4,8 @@ Ledger 通过 filelock 序列化本地写入，通过 jsonlines 读取和追加�
 结果及实验；不实现数据库、调度器或模型。add_annotation 留存语义标注及修订，
 build_sentiment 固化显式标注生成的 CSV 与来源清单，不推断网页真实性。
 add_search_run 追加每次调用者报告的检索，不去重或声称完整召回；可选方法须在执行前登记。
+原始工具字符串 raw_response 原样保存，账本按严格 UTF-8 自行派生 SHA256/字节数并由存储模型
+复核，不接受调用者填入派生值，不把该字符串称为网页原始响应；旧缺字段记录不回填。
 add_evidence 在同一锁内核对检索 UUID、结果序号、URL、原查询和完成时间再追加，旧无引用
 证据保持兼容；内容仍由调用者显式提供，检索结果存在不能证明其正文已阅读。
 add_method 固化方法文本；add_forecast 固化行情与显式舆情快照 ID，要求舆情所用证据
@@ -129,6 +131,7 @@ class Ledger:
     def add_search_run(self, request: SearchRunInput) -> SearchRun:
         """追加一次自报检索执行；相同输入也分配新 UUID，不自动查询或读取网页。"""
         with self.lock:
+            request = SearchRunInput.model_validate(request.model_dump())
             now = self.clock()
             if request.completed_at > now:
                 raise ValueError("检索完成时间不能在未来")
@@ -138,7 +141,18 @@ class Ledger:
                     raise ValueError("检索引用的方法不存在")
                 if methods[request.method_id].recorded_at > request.started_at:
                     raise ValueError("检索方法必须在开始时间之前或同时登记")
-            item = SearchRun(**request.model_dump(), search_run_id=uuid4(), recorded_at=now)
+            raw = (
+                request.raw_response.encode("utf-8", errors="strict")
+                if request.raw_response is not None
+                else None
+            )
+            item = SearchRun(
+                **request.model_dump(),
+                search_run_id=uuid4(),
+                recorded_at=now,
+                raw_response_sha256=sha256(raw).hexdigest() if raw is not None else None,
+                raw_response_bytes=len(raw) if raw is not None else None,
+            )
             self._append("search_runs", item.model_dump(mode="json"))
             return item
 

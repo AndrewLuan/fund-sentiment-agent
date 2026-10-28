@@ -13,7 +13,7 @@
 | 净值事件审计 | requests、BeautifulSoup、pandas.read_html/merge；直接读取 AKShare 同源事件页 | 明确分红基数、折算比例、空表语义和日期关联，不自动调整净值 | 不调用 AKShare 的事件选项，避免其隐藏的最新 NAV 下载；保留 HTTP/字节来源及坏响应 |
 | 已知事件的价格特征处理 | pandas 窗口日期关联、现有 sklearn SimpleImputer 与 LogisticRegression | 仅补基金公告的日期和可用时间规则，原样本固定后增加四列遮罩特征 | 入口 `event_mask`；不重写指标、填补器、训练器或评分器，只用于档案开发研究 |
 | 类型、CLI 与记录 | Pydantic、Typer、jsonlines、filelock | 仅补基金预测字段、时间约束、方法快照与追加结算规则 | 已接入；第三方版本固定在 `uv.lock` |
-| 检索执行与证据关联 | 现有 Codex 搜索工具及同一 Pydantic/账本组件 | 保存查询、可见结果顺序、部分失败；证据显式引用某次结果 | 入口 `search-run`；不重写搜索器，不把调用者记录当作全网覆盖证明 |
+| 检索执行与证据关联 | 现有 Codex 搜索工具、Pydantic/账本组件及标准库 hashlib | 保存查询、原始工具文本、可见结果顺序和部分失败；证据显式引用某次结果 | 入口 `search-run`；不重写搜索器，不把调用者记录当作全网覆盖证明 |
 | 训练、切分、指标和模型文件 | pandas、scikit-learn Pipeline/TimeSeriesSplit/metrics、threadpoolctl、joblib | 基金日期分组、跨界标签清除、候选选择与结果交接 | 已接入；合成数据训练/推理验证，不主张真实预测收益 |
 | 技术指标与非线性候选 | [ta](https://technical-analysis-library-in-python.readthedocs.io/en/latest/ta.html) 的 RSI/PPO/Bollinger；[sklearn HGB](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingClassifier.html) | 将单位净值作为 close 序列；固定候选参数并共享原有日期切分，不自行实现指标或树训练 | ta 为 MIT；候选入口 `extended`，效果单独记录 |
 | 时间相关的不确定性 | [arch StationaryBootstrap](https://bashtage.github.io/arch/bootstrap/timeseries-bootstraps.html) | 每日先汇总基金配对差异，再交给包计算区间；不自己写采样器 | arch 为 NCSA；入口 `compare`，只描述已有结果 |
@@ -44,6 +44,7 @@ GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-A
 7. `gdelt.py` 使用 DuckDB 解析归档并输出拒绝表。pandas 的 Python `on_bad_lines` 回调不会拦截缺列短行，现成 GDELT 下载器也没有本项目所需的大小限制和完整坏行留证；因此仅补本地 ZIP 边界、GKG schema 和审计清单。未复制上游下载器，也未调用第三方摘要或情绪推理服务。
 8. `epu.py` 复用现成 Excel 读取、数值变换和精确日期关联，只补源文件契约、非数据行审计及时间假设。`experiment.py` 增加可用时间的明确语义，继续使用原候选、训练器、切分和指标，不为档案研究再建一套实验框架。CLI 消费端按同一批原始字节检查准备阶段的净值/因子哈希。
 9. `titles.py` 复用 pandas/openpyxl、既有来源哈希和基金日期键校验，只补 CMIN 三列标题契约、字面包含比例与无记录日语义。`prepare-titles` 与 `prepare-epu` 共用净值裁剪、导出及消费端检查；无需另写训练器、分词器或情绪模型。
+10. 检索账本补充可选 `raw_response`，因为结构化结果无法保留手工转录遗漏的工具文本。复用 Pydantic 校验和标准库哈希，不新增解析器；原文、字节数和指纹共同保存，但不据此认证搜索覆盖率或结果清单完整性。
 
 另外核验了两个新闻采集候选。CNEquity 的新闻目录明确将 `news_headlines` 标为 `snapshot_only`；`flash_news_wire` 是同一来源的视图。按日期查股票新闻仍从最新页面向前翻，最多 100 页，不能保证十年历史。它保留原响应及 UTC 获取时间的契约可参考，但规范化入口硬编码去重，不能直接代替本项目保留重复的输入。仓库为 Apache-2.0；当前未安装。[目录](https://github.com/rootSunc/CNEquity/blob/main/docs/zh/datasets/catalog.md)、[采集入口](https://github.com/rootSunc/CNEquity/blob/main/src/cnequity/adapters/eastmoney/news_feed.py)
 

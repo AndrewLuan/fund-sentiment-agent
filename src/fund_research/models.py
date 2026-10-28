@@ -2,6 +2,9 @@
 
 SearchResult/SearchRunInput 描述调用者看到的检索结果、执行时间、状态与可选方法；
 重复查询与 URL 原样保留，结果列表不声明全网数量或完整召回，SearchRun 增加账本身份与登记时间。
+raw_response 可保存不改写的工具返回字符串，按严格 UTF-8 限制为 1 MiB；空字符串不等于未提供。
+MAX_RAW_RESPONSE_BYTES 固定该上限；SearchRun 复核文本、SHA256 和字节数一致，旧记录缺字段为 None。
+这些指纹只描述工具返回文本，不是网页或 HTTP 原始响应体；不解析文本或自动生成结果列表。
 EvidenceInput 保存来源与显式提供的原文，可选检索 UUID/结果序号必须成对填写；关联本身不证明
 正文已阅读，摘要证据须由调用者明确标明。ForecastInput 固定目标、截止时间、方法和可选舆情快照引用；
 sentiment_snapshot_ids 默认空列表兼容旧预测，指定后由 Ledger 校验来源，不能重复。
@@ -13,6 +16,7 @@ Settings/load_settings 读取项目 TOML，限制工具只在当前 Codex 内使
 
 import tomllib
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -26,12 +30,15 @@ from pydantic import (
     JsonValue,
     PositiveFloat,
     StrictInt,
+    StrictStr,
+    field_validator,
     model_validator,
 )
 
 FundCode = Annotated[str, Field(pattern=r"^\d{6}$")]
 Nonempty = Annotated[str, Field(min_length=1)]
 Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+MAX_RAW_RESPONSE_BYTES = 1024 * 1024
 
 
 class Record(BaseModel):
@@ -54,6 +61,24 @@ class SearchRunInput(Record):
     parameters: dict[str, JsonValue] = Field(default_factory=dict)
     error: str | None = None
     method_id: Nonempty | None = None
+    raw_response: StrictStr | None = Field(
+        default=None,
+        description="工具返回的完整字符串；严格 UTF-8 最多 1 MiB，不是网页或 HTTP 原始响应体",
+    )
+
+    @field_validator("raw_response")
+    @classmethod
+    def raw_response_utf8(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                raw = value.encode("utf-8", errors="strict")
+            except UnicodeEncodeError as exc:
+                raise ValueError(
+                    "raw_response 必须能严格编码为 UTF-8，不能包含非法 surrogate"
+                ) from exc
+            if len(raw) > MAX_RAW_RESPONSE_BYTES:
+                raise ValueError("raw_response UTF-8 字节数不能超过 1 MiB")
+        return value
 
     @model_validator(mode="after")
     def execution_contract(self) -> Self:
@@ -74,11 +99,22 @@ class SearchRunInput(Record):
 class SearchRun(SearchRunInput):
     search_run_id: UUID
     recorded_at: AwareDatetime
+    raw_response_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+    raw_response_bytes: Annotated[StrictInt, Field(ge=0, le=MAX_RAW_RESPONSE_BYTES)] | None = None
 
     @model_validator(mode="after")
     def recording_order(self) -> Self:
         if self.completed_at > self.recorded_at:
             raise ValueError("检索完成时间不能晚于账本登记时间")
+        if self.raw_response is None:
+            if self.raw_response_sha256 is not None or self.raw_response_bytes is not None:
+                raise ValueError("未提供 raw_response 时，文本指纹和字节数必须为 None")
+        else:
+            raw = self.raw_response.encode("utf-8", errors="strict")
+            if self.raw_response_sha256 != sha256(
+                raw
+            ).hexdigest() or self.raw_response_bytes != len(raw):
+                raise ValueError("raw_response 与文本 SHA256 或字节数不一致")
         return self
 
 
