@@ -537,13 +537,16 @@ def experiment(
     min_train_dates: Annotated[int, typer.Option(min=2)] = 20,
     n_splits: Annotated[int, typer.Option(min=2)] = 3,
     test_fraction: Annotated[float, typer.Option(min=0.01, max=0.49)] = 0.2,
-    candidate_set: Annotated[str, typer.Option(help="default 或 extended")] = "default",
+    candidate_set: Annotated[str, typer.Option(help="default、extended 或 event_mask")] = "default",
     evaluation_mode: Annotated[str, typer.Option(help="full 或 development_only")] = "full",
     sentiment_time_mode: Annotated[
         str, typer.Option(help="observed 或显式历史假设 archive_assumption")
     ] = "observed",
     archive_provenance: Annotated[
         Path | None, typer.Option(help="历史档案来源及可用时间假设 JSON，不能用于正式推理")
+    ] = None,
+    event_archive: Annotated[
+        Path | None, typer.Option(help="event_mask 的业务公告来源及历史可用时间假设 JSON")
     ] = None,
     include_oof_features: Annotated[
         bool, typer.Option(help="在开发折逐例反馈中保存预测前的原始数值特征，缺值为 null")
@@ -597,6 +600,7 @@ def experiment(
             evaluation_mode=evaluation_mode,
             sentiment_time_mode=sentiment_time_mode,
             include_oof_features=include_oof_features,
+            event_archive=read_json(event_archive) if event_archive else None,
         )
     except ExperimentError as exc:
         save_experiment_result(store, exc.record)

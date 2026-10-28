@@ -26,6 +26,10 @@
 # retrieved_at 与声明的自然日滞后/小时；_add_sentiment 用 source_date、assumed_available_at
 # 和 cutoff_at 校验假设，不接受混入 observed_at。假设不证明历史发布或修订版本可用。
 # 此模式生成的模型统一标记 archival_research_only，predict_model 拒绝进入现有推理入口。
+# candidate_set="event_mask" 显式比较原价格与事件遮蔽价格；先固定 build_features 样本，
+# 再调用 event_features.mask_event_features 增列，不改变标签、预热、切分或评分。事件
+# 档案、特征方法元数据及事件模块源码指纹独立保存并参与方法标识；本模式仅开发研究，
+# 产物同样禁止前向推理。
 # ExperimentError 的 record 保存失败上下文，调用方可与成功返回值一样追加到实验账本。
 # 代码库关系：输入是数据适配层的 fund_code/nav_date/unit_nav DataFrame；可选舆情
 # 特征由当前 Codex 研究任务提供；默认模式须携带 observed_at/cutoff_at，档案模式使用
@@ -496,6 +500,7 @@ def run_experiment(
     sentiment_provenance: dict | None = None,
     sentiment_time_mode: str = "observed",
     include_oof_features: bool = False,
+    event_archive: dict | None = None,
 ) -> dict[str, Any]:
     """按时间比较候选；失败抛出带完整失败记录的 ExperimentError。"""
     started = time.monotonic()
@@ -516,7 +521,7 @@ def run_experiment(
             "feature_stage": "pre_imputation" if include_oof_features else None,
         },
         "usage_restriction": "archival_research_only"
-        if sentiment_time_mode == "archive_assumption"
+        if sentiment_time_mode == "archive_assumption" or candidate_set == "event_mask"
         else "candidate_only",
         "sentiment_provenance": deepcopy(sentiment_provenance)
         if sentiment_provenance is not None
@@ -557,6 +562,14 @@ def run_experiment(
             "档案的 source_date 与 assumed_available_at 仅描述实验假设，不证明历史发布或修订版本可用；"
             "真实 retrieved_at 独立记录，滞后不能排除归档修订、回填或标准化影响。"
         )
+    if candidate_set == "event_mask" or event_archive is not None:
+        record["event_archive"] = deepcopy(event_archive)
+    if candidate_set == "event_mask":
+        record["point_in_time_status"] = "historical_archive_assumption"
+        record["limitations"].append(
+            "事件公告档案的可用时间只按显式假设回放；当前获取时间不证明历史版本已可获得。"
+            "事件遮蔽仅修改候选输入特征，不调整单位净值、预测目标或筛除样本。"
+        )
 
     def check_budget() -> None:
         if time.monotonic() - started > max_seconds:
@@ -565,12 +578,23 @@ def run_experiment(
     try:
         if not isinstance(include_oof_features, bool):
             raise ValueError("include_oof_features 必须为布尔值")
-        if candidate_set not in {"default", "extended"}:
-            raise ValueError("candidate_set 必须为 default 或 extended")
+        if candidate_set not in {"default", "extended", "event_mask"}:
+            raise ValueError("candidate_set 必须为 default、extended 或 event_mask")
         if evaluation_mode not in {"full", "development_only"}:
             raise ValueError("evaluation_mode 必须为 full 或 development_only")
         if sentiment_time_mode not in {"observed", "archive_assumption"}:
             raise ValueError("sentiment_time_mode 必须为 observed 或 archive_assumption")
+        if candidate_set == "event_mask":
+            if evaluation_mode != "development_only":
+                raise ValueError("event_mask 仅允许 evaluation_mode=development_only")
+            if sentiment is not None or sentiment_provenance is not None:
+                raise ValueError("event_mask 不接收 sentiment 或 sentiment_provenance")
+            if sentiment_time_mode != "observed":
+                raise ValueError("event_mask 要求 sentiment_time_mode=observed，事件假设独立记录")
+            if not isinstance(event_archive, dict) or not event_archive:
+                raise ValueError("event_mask 必须提供非空 event_archive 对象")
+        elif event_archive is not None:
+            raise ValueError("event_archive 只能用于显式 candidate_set=event_mask")
         if (
             sentiment_time_mode == "observed"
             and isinstance(sentiment_provenance, dict)
@@ -608,7 +632,42 @@ def run_experiment(
             "history": _frame_hash(history),
             "sentiment": _frame_hash(sentiment),
         }
-        if candidate_set == "extended":
+        masked_price_features = []
+        if candidate_set == "event_mask":
+            from . import event_features
+
+            record["event_feature_code_hash"] = hashlib.sha256(
+                Path(event_features.__file__).read_bytes()
+            ).hexdigest()
+            record["data_hashes"]["event_archive"] = hashlib.sha256(
+                json.dumps(
+                    event_archive, sort_keys=True, ensure_ascii=False, allow_nan=False
+                ).encode("utf-8")
+            ).hexdigest()
+            original_samples = build_features(history)
+            samples, metadata = event_features.mask_event_features(
+                history, original_samples.copy(deep=True), event_archive
+            )
+            record["event_feature_metadata"] = deepcopy(metadata)
+            record["data_hashes"]["event_feature_metadata"] = hashlib.sha256(
+                json.dumps(metadata, sort_keys=True, ensure_ascii=False, allow_nan=False).encode(
+                    "utf-8"
+                )
+            ).hexdigest()
+            if (
+                not isinstance(samples, pd.DataFrame)
+                or not set(original_samples.columns).issubset(samples.columns)
+                or not samples[original_samples.columns].equals(original_samples)
+            ):
+                raise ValueError("事件特征模块改变了原样本、标签或基础价格列")
+            masked_price_features = list(event_features.MASKED_PRICE_FEATURES)
+            if masked_price_features != [f"masked_{name}" for name in PRICE_FEATURES] or not set(
+                masked_price_features
+            ).issubset(samples.columns):
+                raise ValueError("事件特征模块缺少固定的四个 masked_price 输入列")
+            sentiment_features = []
+            record["sentiment_status"] = "not_applicable_event_mask"
+        elif candidate_set == "extended":
             samples = build_features(history, include_technical=True)
             sentiment_features = []
             record["sentiment_status"] = (
@@ -688,7 +747,9 @@ def run_experiment(
             "brier_score"
         ]
         candidates = [("price_only", PRICE_FEATURES, "logistic")]
-        if candidate_set == "extended":
+        if candidate_set == "event_mask":
+            candidates.append(("masked_price", masked_price_features, "logistic"))
+        elif candidate_set == "extended":
             candidates.extend(
                 [
                     ("price_tree", PRICE_FEATURES, "hist_gradient_boosting"),
@@ -857,6 +918,15 @@ def run_experiment(
                     "estimator_parameters": selected["estimator_parameters"],
                     "sentiment_time_mode": sentiment_time_mode,
                     "availability_assumption": availability_assumption,
+                    "event_archive_sha256": record["data_hashes"].get("event_archive"),
+                    "event_feature_metadata_sha256": record["data_hashes"].get(
+                        "event_feature_metadata"
+                    ),
+                    **(
+                        {"event_feature_code_hash": record["event_feature_code_hash"]}
+                        if candidate_set == "event_mask"
+                        else {}
+                    ),
                 },
                 sort_keys=True,
             ).encode()
@@ -870,12 +940,30 @@ def run_experiment(
                 "evaluation_mode": evaluation_mode,
                 "sentiment_time_mode": sentiment_time_mode,
                 "usage_restriction": record["usage_restriction"],
+                "point_in_time_status": record["point_in_time_status"],
                 "availability_assumption": availability_assumption,
                 "archive_provenance": record.get("archive_provenance"),
+                "event_archive": record.get("event_archive"),
+                "event_feature_metadata": record.get("event_feature_metadata"),
+                "event_archive_sha256": record["data_hashes"].get("event_archive"),
+                "event_feature_metadata_sha256": record["data_hashes"].get(
+                    "event_feature_metadata"
+                ),
                 "estimator": selected["estimator"],
                 "estimator_parameters": selected["estimator_parameters"],
                 "feature_spec": {
-                    "price": PRICE_FEATURES,
+                    "price": PRICE_FEATURES if selected["name"] != "masked_price" else [],
+                    "masked_price": masked_price_features
+                    if selected["name"] == "masked_price"
+                    else [],
+                    "event_source": {
+                        "event_archive_sha256": record["data_hashes"]["event_archive"],
+                        "event_feature_metadata_sha256": record["data_hashes"][
+                            "event_feature_metadata"
+                        ],
+                    }
+                    if selected["name"] == "masked_price"
+                    else None,
                     "technical": TECHNICAL_FEATURES if selected["name"] == "technical_tree" else [],
                     "sentiment": sentiment_features
                     if selected["name"] == "price_plus_sentiment"
@@ -886,6 +974,8 @@ def run_experiment(
                 "training_sentiment_provenance": record["training_sentiment_provenance"],
                 "sentiment_provenance_note": SENTIMENT_PROVENANCE_NOTE,
             }
+            if candidate_set == "event_mask":
+                artifact_metadata["event_feature_code_hash"] = record["event_feature_code_hash"]
             joblib.dump(
                 {
                     **artifact_metadata,
@@ -990,8 +1080,14 @@ def predict_model(
         "sentiment_provenance_note",
         "sentiment_time_mode",
         "usage_restriction",
+        "point_in_time_status",
         "availability_assumption",
         "archive_provenance",
+        "event_archive",
+        "event_feature_metadata",
+        "event_archive_sha256",
+        "event_feature_metadata_sha256",
+        "event_feature_code_hash",
     ):
         if field in manifest and bundle.get(field) != manifest[field]:
             raise ValueError(f"模型与清单中的 {field} 不一致")

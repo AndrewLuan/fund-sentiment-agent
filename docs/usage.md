@@ -103,6 +103,24 @@ uv run fund-research audit-nav data/nav.csv \
 
 事件页是当前取得的历史归档，可能包含当前摘要；程序只解析指定日期的事件，不提取页面中的行情。源表并非基金管理人的原始公告，折算比例可能仅展示四位小数。审计只提供核验线索，不复权、不删除样本、不重算旧成绩。若需要改变目标或处理事件后的价格特征，应另存研究协议和方法版本。
 
+## 比较已知事件的价格特征处理
+
+`event_mask` 在相同样本和时间折上比较原价格模型与遮罩价格模型，继续复用 LogisticRegression。先由原有 `build_features` 固定全部样本，再复制四个价格特征；只将跨越已知过去事件的副本置为缺失。原净值、标签和原候选保持不变。
+
+```bash
+uv run fund-research --data-dir data/research/ledger experiment data/nav.csv \
+  --hypothesis '检验已知折算事件造成的价格跳变是否干扰短期特征' \
+  --candidate-set event_mask --evaluation-mode development_only \
+  --event-archive data/business-announcements.json \
+  --min-train-dates 252 --include-oof-features
+```
+
+公告 JSON 的 `kind` 为 `historical_event_announcements`，包含 `availability_assumption` 和 `events`。时间假设须显式给出 `lag_calendar_days`、`available_hour`、`cutoff_hour` 和 `timezone="Asia/Shanghai"`。每条事件需有六位 `fund_code`、`event_date`、`source_date`、HTTPS `source_url`、`source_role="business_announcement"`、真实且带时区的 `retrieved_at` 和响应 `response_sha256`。公告日期须查原文；不能从 URL 路径推断，也不能把事后结果公告回填为先前已知事件。
+
+对完整基金观察序列中的基准日 `d[i]`，当事件日期落在 `(d[i-k], d[i]]` 且假定可用时刻不晚于该日 cutoff 时，才遮罩相应输入。1/3/5 日收益使用 `k=1/3/5`，5 日波动单独使用 `k=5`；不从已遮罩收益重算波动。重复公告按 OR 合并影响，但全部引用保留。迟到公告只影响后续仍覆盖该事件的窗口。
+
+现有 SimpleImputer 在各训练折内拟合中位数，并设置 `add_indicator=True`。因此该候选同时检验遮罩与缺失指示信号，不能将效果全归于删除异常值。结果保存输入档案、源码与特征元数据哈希、各列遮罩数量及受影响样本引用。该模式只允许 `development_only`，不混入舆情输入；即使原价格候选胜出，整次产物仍为 `archival_research_only`，不能用于 `model-predict`。
+
 ## 查看开发验证的成功与失败案例
 
 新实验默认保存各候选的 `oof_predictions`，直接记录原训练流程已经算出的验证概率。每行包含基金、基准与目标日期、实际涨跌、概率、该折频率基线和训练截止；不是训练内预测，也不是新的独立测试。失败实验仍保留已生成的案例，`feedback_status` 与覆盖信息区分完整和部分结果。
