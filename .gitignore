@@ -35,3 +35,8 @@ __pycache__/
 /autoresearch/classic-261028-2237/gdelt-probe/*
 !/autoresearch/classic-261028-2237/gdelt-probe/boundary_codec.py
 !/autoresearch/classic-261028-2237/gdelt-probe/test_boundary_codec.py
+!/autoresearch/classic-261028-2237/fund-relevance-probe/
+/autoresearch/classic-261028-2237/fund-relevance-probe/*
+!/autoresearch/classic-261028-2237/fund-relevance-probe/probe.py
+!/autoresearch/classic-261028-2237/fund-relevance-probe/test_probe.py
+!/autoresearch/classic-261028-2237/fund-relevance-probe/protocol.json

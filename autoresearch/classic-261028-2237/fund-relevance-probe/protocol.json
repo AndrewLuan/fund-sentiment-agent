@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "status": "implementation_ready_not_frozen_for_execution",
+  "purpose": "固定000001/2018持仓与定期报告首页的有限可行性核验；目标2018Q1仅供之后人工关联，当前不匹配或断言。",
+  "selection_reason": "既有四研究基金中字典序第一000001，显式2018年；不按预测效果选样。",
+  "akshare_version": "1.20.2",
+  "package_source_sha256": {
+    "akshare.fund.fund_portfolio_em": "63d1610ec8a9ccfa8670dffe8a8601d485d7ffa8e9454b38eb0b4c7b4edc3d08",
+    "akshare.fund.fund_announcement_em": "afd0b8f43ba646f0a8e91d2cf5b88598ce9cfd52aa03f79ee04f7953f27eb1d5"
+  },
+  "operations": [
+    {
+      "name": "holdings_2018",
+      "module": "akshare.fund.fund_portfolio_em",
+      "function": "fund_portfolio_hold_em",
+      "kwargs": {
+        "symbol": "000001",
+        "date": "2018"
+      },
+      "original_url": "https://fundf10.eastmoney.com/FundArchivesDatas.aspx",
+      "effective_url": "https://fundf10.eastmoney.com/FundArchivesDatas.aspx",
+      "fixed_params": {
+        "type": "jjcc",
+        "code": "000001",
+        "topline": "100",
+        "year": "2018",
+        "month": ""
+      },
+      "dynamic_param": "rt"
+    },
+    {
+      "name": "report_index",
+      "module": "akshare.fund.fund_announcement_em",
+      "function": "fund_announcement_report_em",
+      "kwargs": {
+        "symbol": "000001"
+      },
+      "original_url": "http://api.fund.eastmoney.com/f10/JJGG",
+      "effective_url": "https://api.fund.eastmoney.com/f10/JJGG",
+      "fixed_params": {
+        "fundcode": "000001",
+        "pageIndex": "1",
+        "pageSize": "1000",
+        "type": "3"
+      },
+      "dynamic_param": "_"
+    }
+  ],
+  "limits": {
+    "max_response_bytes": 4194304,
+    "total_seconds": 180,
+    "connect_timeout_seconds": 10,
+    "read_timeout_seconds": 20
+  },
+  "execution": {
+    "order": [
+      "holdings_2018",
+      "report_index"
+    ],
+    "package_calls_per_operation": 1,
+    "http_calls_per_operation_at_most": 1,
+    "stop_on_total_timeout": true,
+    "operation_failure": "继续第二个固定操作一次（若总预算仍足够）；不补抓、不重试、不翻页。",
+    "isolation": "父进程创建独占目录，以subprocess.run(timeout=180)启动单个Python worker；超时kill并wait。worker仅替换两个模块各自的requests变量，finally恢复，不修改全局requests。",
+    "redirects": false,
+    "retries": 0,
+    "resume": false,
+    "overwrite_output_directory": false,
+    "allowed_url_rewrite": "只将公告原http://api.fund.eastmoney.com/f10/JJGG预先固定为同host/path的https://api.fund.eastmoney.com/f10/JJGG；不做临场fallback。",
+    "encoding": "发送Accept-Encoding:identity；raw.stream(decode_content=False)保存传输解帧后实体字节；若非identity编码，保留有界原body并失败，不解压或fallback。",
+    "content_length": "若有声明必须纯非负十进制、<=4MiB且等于保存完整body字节；超限/异常不进入包解析。",
+    "status": "HTTP200且非空才交给包；非200/坏响应/读取或解析失败均保留清单与已有bytes。"
+  },
+  "outputs": {
+    "manifest": "manifest.json：整体status、时刻、protocol/driverhash、两项结果及响应证据",
+    "installation": "installation.json：实际安装版及导入源码path/hash",
+    "per_operation": [
+      "response.bin",
+      "response.json",
+      "result.json",
+      "table.json",
+      "table.csv"
+    ],
+    "raw_bytes": "失败可为空或前缀；bytes/sha256精确对应已存文件，body_complete单独记录；不把Content-Encoding或损失前缀改成文本。",
+    "table": "包返回全部行/列/顺序及index留JSON split，另存CSV；不去重、不筛Q1。JSON使用pandas double_precision=15、NaN/NaT为null；CSV保持pandas原生数值/日期写法及缺失空字段，附dtypes与missing_counts，不把缺失填0。",
+    "success_status": "downloaded_and_package_parsed",
+    "failure_statuses": [
+      "partial",
+      "failed"
+    ],
+    "cli": "只有两项均成功且worker退出0时父CLI退出0，否则非零；独占输出已存在直接拒绝，不覆盖。",
+    "publication": "原响应与包表留ignored本地，不发布raw。"
+  },
+  "evidence_boundary": [
+    "全年持仓返回可能受topline100或原站披露范围限制，未证明完整全持仓。",
+    "公告仅page1/pageSize1000：无2018记录时记缺口，不自动下一页。",
+    "季度属于持仓报告期，不是披露日；公告日期只到天，报告ID未绑定具体持仓版本。",
+    "retrieved_at/completed_at是本次实际UTC，不是2018历史可用时间；point_in_time_status保持unverified。",
+    "不读取NAV/标题、报告PDF或其他API；不生成特征、模型或映射结论。"
+  ],
+  "freeze_rule": "root在真实运行前另存本protocol、probe.py及两AKShare源码的SHA256冻结；本ready协议不构成执行授权。"
+}

@@ -265,3 +265,36 @@ CMIN 标题文本采用独立的[协议](../config/cmin-text-research-protocol.t
 标题按既有来源清单、Excel 行序拼接，用换行分隔，保留重复，不加入来源名称或股票名。字符片段允许跨过换行边界。只有全部文件解析完成后，声明日历内无标题的日期才生成空字符串；这不代表全网无消息，也不能代替缺失的下载文件。
 
 运行前须完成 `cmin-text-date-preflight.json`、新方法登记和 `cmin-text-freeze.json`。冻结绑定旧来源清单、旧准备来源、代码和新协议，原工作簿继续逐一核对 SHA256、Git blob 与解析行指纹。净值先裁至 2021-03-17，恢复原来 3,100 个开发样本和 2,316 个验证案例，不重新划分测试集。条件齐备后运行 `uv run python autoresearch/classic-261028-2237/run_cmin_text_research.py`；其开始、结果及失败文件以 `cmin-text-` 为前缀独占保存，不能覆盖重跑。没有历史首次发布时间和当时版本的验证，结果仍只作档案开发研究。
+
+## 选择持仓快照
+
+`fund_research.exposure.select_holdings_snapshots(requests, snapshots)` 是纯 Python 函数，输入为模型对象或字典列表，输出为按原请求顺序排列的字典列表。请求包含 `fund_code`、`base_nav_date` 和带时区的 `cutoff_at`；快照包含 `snapshot_id`、`fund_code`、`report_period_end`、带时区的 `available_at`、稳定字符串 `holdings_ref`，以及可选 `temporal_integrity`。
+
+函数先限制 `available_at <= cutoff_at`，再选择最新报告期，最后选择该期最新可用版本。因此，旧报告的晚更正不会覆盖更新报告期；选择新快照只返回其整份引用，不前填旧证券行。无可用快照返回 `selection_status="unknown"`，ID 和引用均为 `None`。重复请求键、重复快照 ID、同基金同报告期同可用时刻的不同版本均报错。显式受质疑或被拒绝的时间来源沿用现有守卫阻断。
+
+```python
+from fund_research.exposure import select_holdings_snapshots
+
+selection = select_holdings_snapshots(
+    requests=[
+        {
+            "fund_code": "000001",
+            "base_nav_date": "2018-04-22",
+            "cutoff_at": "2018-04-22T23:00:00+08:00",
+        }
+    ],
+    snapshots=[
+        {
+            "snapshot_id": "example-disclosed-q1",
+            "fund_code": "000001",
+            "report_period_end": "2018-03-31",
+            "available_at": "2018-04-22T00:00:00+08:00",
+            "holdings_ref": "data/example-disclosed-holdings.json",
+        }
+    ],
+)
+```
+
+示例只演示选择，不读取引用路径。`selected_snapshot` 不代表原报告已核验或资料可用于训练。报告 ID、原字节、实际取得时间、可用时间规则、解析状态和披露范围仍由来源清单记录；仅有公告日期时，可另行声明次日 00:00 上海时间可用，但这仍是档案假设。函数不生成舆情特征、不调整权重，也没有新增 CLI、日程或交易入口。
+
+固定取数探针位于 `autoresearch/classic-261028-2237/fund-relevance-probe/`。它复用 AKShare 查询 `000001` 的 2018 年持仓和定期报告列表首页，分别保存原响应与包输出；协议仅用于这次来源可行性检查。脚本的 `--output NEWDIR` 必须是不存在的目录；运行前由调用者核定并另存代码、协议、包源码冻结，CLI 本身不读取冻结文件。4 MiB 是每项保存上限，溢出检测可能额外接收一个不超过 64 KiB 的数据块；总进程预算 180 秒。真实来源发现和使用范围见[持仓核对](historical-sentiment.md#基金持仓与原报告的对应关系)。

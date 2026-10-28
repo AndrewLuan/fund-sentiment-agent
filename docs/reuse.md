@@ -10,6 +10,7 @@
 |---|---|---|---|
 | Agent 宿主、广域搜索、文件和程序操作 | 直接使用当前 Codex 会话及其可用工具；研究方法写成项目 Skills | 约定输入、输出和运行记录；不另写 Agent 主循环或模型 Provider | 使用当前环境；工具可用性以每次会话为准 |
 | 基金与市场数据 | 复用 [AKShare](https://github.com/akfamily/akshare)；[fund-rotation-analyst](https://github.com/thincat75/fund-rotation-analyst) 的取数入口本身调用该包 | `market.py` 只选择单位净值接口并规范代码、日期、来源和本次获取时间；不自写 HTTP/JS 解析 | MIT；安装 1.20.2，离线测试及一次真实取数通过 |
+| 历史持仓与披露关联 | AKShare 的 `fund_portfolio_hold_em`、`fund_announcement_report_em`；原报告表格用 pdfplumber | 固定范围研究探针保存原响应与包表；`exposure.py` 用 Pydantic/pandas 按截止时间选择整份已给定快照 | 已完成一基金一年的取数及单份原报告核对；不把查询成功视为历史时点可用 |
 | 净值事件审计 | requests、BeautifulSoup、pandas.read_html/merge；直接读取 AKShare 同源事件页 | 明确分红基数、折算比例、空表语义和日期关联，不自动调整净值 | 不调用 AKShare 的事件选项，避免其隐藏的最新 NAV 下载；保留 HTTP/字节来源及坏响应 |
 | 已知事件的价格特征处理 | pandas 窗口日期关联、现有 sklearn SimpleImputer 与 LogisticRegression | 仅补基金公告的日期和可用时间规则，原样本固定后增加四列遮罩特征 | 入口 `event_mask`；不重写指标、填补器、训练器或评分器，只用于档案开发研究 |
 | 类型、CLI 与记录 | Pydantic、Typer、jsonlines、filelock | 仅补基金预测字段、时间约束、方法快照与追加结算规则 | 已接入；第三方版本固定在 `uv.lock` |
@@ -51,6 +52,7 @@ GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-A
 13. Zenodo 固定记录的来源驱动复用 requests、标准 CSV 和 hashlib。新增部分是固定 44 文件、发布者校验值、字节与时间预算及失败记录；它不发现网站、不修复内容、不生成模型特征。下载与离线审计分开，结构完成仍保持时间未验证。
 14. CMIN 原标题的接入只补来源交接：复用 `titles.read_cmin_titles` 及其行审计，用 pandas 按日保序拼接，再调用已有文本研究脚本的价格样本校验、档案连接和评估函数。数值词频入口不能把标题原文交给训练折内的 TF-IDF，所以另存薄适配脚本；没有复制训练、切分或评分实现，也没有因 Zenodo 来源失败而放宽其旧协议。
 15. GKG 的单段诊断使用 pandas C 引擎的单字符记录终止符和标准 `csv` 读写。现有整表审计按物理行报告错误，不能解释字段内部的换行；新增纯函数只验证调用者已明确边界的 27 字段记录，保留内部 LF 并要求逆变换字节相同。不增加边界发现、通用修复或自动合并逻辑，也不改变原审计的 `partial` 判断。
+16. AKShare 持仓接口已有网页解析，但没有原响应留存、总时间预算和披露版本绑定。研究探针在隔离 Python 进程中局部替换包的请求对象，复用原解析函数；只补固定两请求、原字节保存和失败交接，不复制 HTML/JS 解析器。原报告核对使用现有文档工具中的 pdfplumber，未增加项目运行依赖。持仓快照选择则复用 pandas 的连接、筛选、排序与分组；报告期优先和未知状态是本项目新增的业务规则。
 
 另外核验了两个新闻采集候选。CNEquity 的新闻目录明确将 `news_headlines` 标为 `snapshot_only`；`flash_news_wire` 是同一来源的视图。按日期查股票新闻仍从最新页面向前翻，最多 100 页，不能保证十年历史。它保留原响应及 UTC 获取时间的契约可参考，但规范化入口硬编码去重，不能直接代替本项目保留重复的输入。仓库为 Apache-2.0；当前未安装。[目录](https://github.com/rootSunc/CNEquity/blob/main/docs/zh/datasets/catalog.md)、[采集入口](https://github.com/rootSunc/CNEquity/blob/main/src/cnequity/adapters/eastmoney/news_feed.py)
 
