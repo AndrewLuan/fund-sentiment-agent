@@ -142,3 +142,13 @@ GDELT 要求在使用或再分发数据时注明来源并链接其网站；这�
 预先固定的每文件首、中、末标题抽样发现，“新华保险.xlsx”的样本均涉及纺织服装。随后完整检查该文件的 551 行：225 行含“百隆东方”，74 行含代码 `601339`；“新华保险”“新华人寿”“601336”“01336”均未出现。两种命中数可能重叠，不能相加。这使同名文件到新华保险持仓的映射受到质疑；尚不能确定上游错配原因，也不能据此断言日期错误。[诊断](../data/research/cmin-holdings-quarterly/xinhua-bucket-diagnosis.json)
 
 另存的[映射判断](../data/research/cmin-holdings-quarterly/mapping-assessment.json)标记受影响子集，原绑定、原文件和此前结构审计保留。`TitleSubset.entity_mapping_status` 与时间状态分开；传入任一 `challenged` 或 `rejected` 子集都会拒绝整次连接，包括当次未选中的快照。未标记旧副本不会被自动发现，因此后续研究必须携带当前判断。当前 25 文件方案不拟合、不悄悄删去该文件，也不擅自改名为百隆东方。
+
+## 中文金融词典候选
+
+取得[姜富伟、孟令超、唐国豪的中文金融情感词典](https://github.com/MengLingchao/Chinese_financial_sentiment_dictionary/tree/f41ea380f0cd27f2d5faf3f825701cad399b270f)。固定仓库 commit 为 `f41ea380f0cd27f2d5faf3f825701cad399b270f`，XLSX 为 153,036 字节，Git blob 为 `915eb98179c9bec5f01793cbf68f8a414090f03b`，SHA256 为 `0d2078ff28d2d38d3784a1c791c7efd220b5d9c40b46b2e358c0e6323ee384e4`。作者允许尊重知识产权前提下免费使用并要求引用论文；原词典只存本地研究目录，没有随项目代码再分发。
+
+按原工作表读取，负面 5,890 行，正面 3,338 行。单元格末尾普遍自带换行；显式执行 `.strip()` 后分别有 5,621 和 3,194 个不同词条，两类重叠 21 词。计数输入保留全部行和顺序，未删除重复词条。适配器默认拒绝极性冲突；本次接入检查显式采用上游 `positive_first` 规则，并把全部冲突词写入清单。这一规则是计算约定，不证明重叠词的真实情绪。[结构检查](../data/research/lexicon-reuse/financial-structure.json)
+
+词典对应《经济学（季刊）》2021 年第 4 期的“媒体文本情绪与股票回报预测”，第 1323–1344 页；另一篇作者要求引用的来源为 Jiang, Lee, Martin and Zhou, “Manager Sentiment and Stock Returns”, *Journal of Financial Economics* 132(1), 2019, 126–149。仓库说明其构建结合翻译、通用词典筛选和 word2vec 扩充。本项目只读取已发布词表，不运行其构建模型。当前尚未核实构建语料截止期或研究期内的历史版本，不能把这份词典当作 2018 年已可用信息。
+
+接入检查只对既有固定抽样清单的前六条标题计数，未读取净值、训练或评分。现成 `cnsenti 0.0.7` 完成该批计算，输入、原行、包版本及时间均保存。后续若用它检验涨跌，须另存回顾性研究协议，保留相同日期的价格对照；此次读取和计数不构成预测有效性的证据。[检查协议](../data/research/lexicon-reuse/integration-smoke-protocol.json)、[计数结果](../data/research/lexicon-reuse/integration-smoke-result.json)
