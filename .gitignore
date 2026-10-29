@@ -40,3 +40,6 @@ __pycache__/
 !/autoresearch/classic-261028-2237/fund-relevance-probe/probe.py
 !/autoresearch/classic-261028-2237/fund-relevance-probe/test_probe.py
 !/autoresearch/classic-261028-2237/fund-relevance-probe/protocol.json
+
+!/autoresearch/classic-261028-2237/run_holdings_text_research.py
+!/autoresearch/classic-261028-2237/test_run_holdings_text_research.py
