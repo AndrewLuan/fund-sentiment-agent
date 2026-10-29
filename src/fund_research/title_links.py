@@ -1,7 +1,8 @@
 # 功能：把 CMIN 原始标题连接到调用者声明的基金持仓子集，只返回文本交接及来源。
 # TitleLink/TitleSubset 保存明确证券/文件关系、范围引用和映射可用时间；不猜名称或权重。
 # link_cmin_titles 复用 titles._checked_archive、exposure 整快照选择和档案时间规则；
-# 快照、映射、标题分别过截止检查，缺失/晚到直接报错，不退旧快照或把未知填空。
+# 快照、映射、标题分别过截止检查；实体归属质疑独立于时间判断，整次连接拒绝。
+# 缺失/晚到直接报错，不退旧快照或把未知填空；不自动识别或修复错误映射。
 # 使用 pandas isin 选择原行，关联边不会复制标题；不同原始行的同文重复和原顺序保留。
 # 只有完整声明子集在有效日历内零记录才输出空文本，不表示全基金或全网无新闻。
 # 返回 rows DataFrame 和 provenance；不修改输入、不读取任何持仓/映射引用，无网络、
@@ -50,6 +51,8 @@ class TitleSubset(Record):
     scope_ref: Nonempty
     mapping_available_at: AwareDatetime
     links: list[TitleLink] = Field(min_length=1)
+    entity_mapping_status: Literal["unverified", "challenged", "rejected"] = "unverified"
+    entity_mapping_reason: str = ""
     temporal_integrity: TemporalIntegrity = Field(default_factory=TemporalIntegrity)
 
 
@@ -66,6 +69,12 @@ def link_cmin_titles(
     queries = TypeAdapter(list[exposure.ExposureRequest]).validate_python(requests)
     versions = TypeAdapter(list[exposure.HoldingsSnapshot]).validate_python(snapshots)
     scopes = TypeAdapter(list[TitleSubset]).validate_python(subsets)
+    for scope in scopes:
+        if scope.entity_mapping_status != "unverified":
+            raise ValueError(
+                f"{scope.snapshot_id} 实体映射 {scope.entity_mapping_status} 阻止连接: "
+                f"{scope.entity_mapping_reason}; scope_ref={scope.scope_ref}"
+            )
     scope_records = [item.model_dump(mode="json") for item in scopes]
     check_temporal_integrity(scope_records, location="subsets")
     selections = exposure.select_holdings_snapshots(queries, versions)

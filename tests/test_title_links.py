@@ -1,6 +1,7 @@
 """用合成 XLSX 验证声明持仓子集的标题连接，不读取真实来源或训练模型。
 
 检查基金/快照范围、原行重复和顺序、零记录日与未知输入的区别，以及三类时间截止。
+另检查实体映射质疑在选快照之前阻断整个输入，不能借未选中快照绕过。
 文件与范围引用只作为字符串，哈希用于本地追溯；测试不把选择结果当作实体认证。
 """
 
@@ -296,3 +297,23 @@ def test_inputs_unchanged_and_output_records_actual_code_and_source_hashes(archi
     assert (requests, snapshots, subsets, AVAILABILITY) == inputs
     pd.testing.assert_frame_equal(archive["rows"], original_rows)
     assert archive["audit"] == original_audit
+
+
+@pytest.mark.parametrize("state", ["challenged", "rejected"])
+@pytest.mark.parametrize("selected", [True, False])
+def test_entity_mapping_issue_rejects_even_unselected_scope(archive, state, selected):
+    scopes = [_subset()]
+    snapshots = [_snapshot()]
+    if not selected:
+        scopes.append(_subset("later"))
+        snapshots.append(_snapshot("later", available_at="2018-08-01T00:00:00+08:00"))
+    scopes[-1].update(entity_mapping_status=state, entity_mapping_reason="文件名称与正文实体不符")
+    with pytest.raises(ValueError, match="实体映射.*阻止连接"):
+        _link(archive, subsets=scopes, snapshots=snapshots)
+
+
+def test_unverified_mapping_remains_explicit_in_provenance(archive):
+    output = _link(archive)
+    scope = output["provenance"]["manifest"]["subsets"][0]
+    assert scope["entity_mapping_status"] == "unverified"
+    assert output["provenance"]["point_in_time_status"] == "historical_assumptions_unverified"
