@@ -5,6 +5,8 @@ load_samples 核对冻结文件、采样前协议、逐条原文/标签身份及
 身份不作特征。main 将该加载器及 expression.evaluate_expression_split 交给
 run_attitude_research.main，复用独占记录、文件锁、硬时限和失败保存。
 不下载、重选样本、补标注、读取净值或调用 LLM；真实材料和标注留在忽略目录。
+可由冻结清单引用独立 variant_protocol 声明 balanced 权重；核对基础协议、
+样本/标签和旧结果后才传递冻结选项，不改写基础协议或默认分类设置。
 """
 
 import json
@@ -64,6 +66,26 @@ def load_samples(freeze_path=None):
     prior.require(protocol["annotation"]["labels"] == expression.LABELS, "类别语义或顺序改变")
     samples = TypeAdapter(list[dict]).validate_json(files[f"{prefix}/samples.json"], strict=True)
     labels = TypeAdapter(list[dict]).validate_json(files[f"{prefix}/annotations.json"], strict=True)
+    variant_name = freeze.get("variant_protocol")
+    if variant_name is not None:
+        prior.require(variant_name in files, "变更协议未冻结")
+        variant = tomllib.loads(files[variant_name].decode())
+        prior.require(
+            variant["base_protocol_sha256"] == before["protocol_sha256"]
+            and variant["classifier"] == {"class_weight": "balanced"}
+            and freeze.get("expression_options") == variant["classifier"],
+            "变更协议或权重选项不符",
+        )
+        for name, digest in [
+            (f"{prefix}/samples.json", variant["source"]["samples_sha256"]),
+            (f"{prefix}/annotations.json", variant["source"]["annotations_sha256"]),
+            (variant["source"]["previous_result"], variant["source"]["previous_result_sha256"]),
+        ]:
+            prior.require(
+                name in files and sha256(files[name]).hexdigest() == digest, "变更来源身份不符"
+            )
+    else:
+        prior.require("expression_options" not in freeze, "未声明变更协议，不能改变分类选项")
     prior.require(len(samples) == len(labels) == before["rows"], "标注或样本缺行")
     rows = []
     for sample, label in zip(samples, labels, strict=True):
@@ -98,10 +120,23 @@ def load_samples(freeze_path=None):
 
 def main(data_dir=None):
     data = DATA if data_dir is None else Path(data_dir)
+    options = {}
+
+    def load():
+        frames, freeze = load_samples(data / "run-freeze.json")
+        options.update(freeze.get("expression_options", {}))
+        return frames, freeze
+
+    def evaluate(frames):
+        result = expression.evaluate_expression_split(*frames, **options)
+        if options:
+            result["evaluation_status"] = "development_reuse"
+        return result
+
     return runner.main(
         data_dir=data,
-        loader=lambda: load_samples(data / "run-freeze.json"),
-        evaluator=lambda frames: expression.evaluate_expression_split(*frames),
+        loader=load,
+        evaluator=evaluate,
         task_name="provisional_investor_expression_classification",
     )
 

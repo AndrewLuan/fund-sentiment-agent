@@ -64,7 +64,8 @@ def test_injected_task_identity_survives_evaluator_exception(sandbox):
 
 
 @pytest.mark.parametrize("mismatch", [False, True])
-def test_expression_array_files_and_annotation_identity(tmp_path, monkeypatch, mismatch):
+@pytest.mark.parametrize("variant", [None, "balanced", "unbound"])
+def test_expression_array_files_and_annotation_identity(tmp_path, monkeypatch, mismatch, variant):
     """实际读取冻结的数组文件；身份不符仍在拟合前拒绝。"""
     data = tmp_path / "data"
     data.mkdir()
@@ -122,6 +123,24 @@ def test_expression_array_files_and_annotation_identity(tmp_path, monkeypatch, m
             "test_ids": [2],
         }
     )
+    extra = {}
+    if variant is not None:
+        extra["expression_options"] = {"class_weight": "balanced"}
+    if variant == "balanced":
+        extra["variant_protocol"] = "config/variant.toml"
+        snapshots["data/old-result.json"] = "{}"
+        snapshots[extra["variant_protocol"]] = "\n".join(
+            [
+                f'base_protocol_sha256 = "{sha256(snapshots[expression_driver.PROTOCOL].encode()).hexdigest()}"',
+                "[classifier]",
+                'class_weight = "balanced"',
+                "[source]",
+                f'samples_sha256 = "{sha256(snapshots["data/samples.json"].encode()).hexdigest()}"',
+                f'annotations_sha256 = "{sha256(snapshots["data/annotations.json"].encode()).hexdigest()}"',
+                'previous_result = "data/old-result.json"',
+                f'previous_result_sha256 = "{sha256(b"{}").hexdigest()}"',
+            ]
+        )
     for name, value in snapshots.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,13 +149,17 @@ def test_expression_array_files_and_annotation_identity(tmp_path, monkeypatch, m
         json.dumps(
             {
                 "method_id": "synthetic",
+                **extra,
                 "files": {
                     name: sha256(value.encode()).hexdigest() for name, value in snapshots.items()
                 },
             }
         )
     )
-    if mismatch:
+    if variant == "unbound":
+        with pytest.raises(ValueError, match="未声明变更协议"):
+            expression_driver.load_samples()
+    elif mismatch:
         with pytest.raises(ValueError, match="身份不符"):
             expression_driver.load_samples()
     else:
@@ -144,3 +167,4 @@ def test_expression_array_files_and_annotation_identity(tmp_path, monkeypatch, m
         assert train.topic_id.tolist() == [1]
         assert test.topic_id.tolist() == [2]
         assert freeze["method_id"] == "synthetic"
+        assert freeze.get("expression_options", {}) == extra.get("expression_options", {})

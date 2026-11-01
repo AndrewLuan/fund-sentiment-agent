@@ -2,6 +2,8 @@
 
 2026-11-02：投资表达试标注直接复用 `attitude.build_candidate` 的既定 sklearn Pipeline。原评价器固定使用看涨/看跌/中性标签，无法代表材料用途，因此 `expression.py` 仅补新的类别、日期边界、未确定覆盖和逐类评分。JSON 数组读取使用已有 Pydantic `TypeAdapter`；运行锁、独占结果、时限与失败保存仍调用 `run_attitude_research.main`。没有新增训练器、依赖或模型服务。[使用入口](usage.md#研究暂定投资表达类别)
 
+类别平衡比较继续使用原 Pipeline 的 `set_params(classifier__class_weight="balanced")`，由 sklearn 按训练类别频数加权；报告权重复用 `compute_class_weight`。适配只新增显式选项、结果中的训练权重和独立变更协议核验，不复制样本、不自写重采样或加权优化。
+
 2026-11-01 新增：人工态度标签的分类复用 sklearn `TfidfVectorizer`、`LogisticRegression`、`DummyClassifier`、`StratifiedGroupKFold` 和 `cross_val_predict`。现有基金实验接口要求净值日期和二元收益目标，不能拿来评估没有日期的三类人工文本标签；`attitude.py` 只补标签语义、原行引用、重复分组和结果交接。训练和交叉验证均由包完成，未使用预训练语言模型或 LLM API。[交叉验证接口](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.cross_val_predict.html)
 
 官方固定测试另用同一 sklearn Pipeline 的 `fit/predict_proba`，因为 `cross_val_predict` 不能表达发布者已有的训练/测试文件划分。新增适配只检查原文件、跨集合重叠、固定参数与测试结果交接；锁、时限、独占写入及失败保存复用原分类运行器。词表和 IDF 只在训练文件学习，遵循 sklearn 的[数据泄漏说明](https://scikit-learn.org/stable/common_pitfalls.html#data-leakage)，不增加训练框架或依赖。

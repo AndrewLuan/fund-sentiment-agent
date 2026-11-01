@@ -1,0 +1,28 @@
+# 原试标注已见结果上的单次开发比较；先固定权重变更，再拟合。
+base_protocol_sha256 = "1d51305236de4d55d2673b975693439694faf968dd85dcfe1cb10cce83addf2b"
+
+[source]
+samples_sha256 = "e3a06eb8626e437e6a4fd5849a5d3aaebabe94303188a4256bde4f2a26ebaee1"
+annotations_sha256 = "03a62cabc0cbed81577cd13feca913812a2dc932ce20b92d0eef96aa3eed741a"
+previous_result = "data/research/expression-pilot/loader-fix/fit-result.json"
+previous_result_sha256 = "afaa6e3a556d220a9614bc53e5319fbf25a737e4b49332cc4a345d35d1e1d46b"
+scope = "Same 43 resolved training and14 resolved test rows; 3 unresolved retained in coverage; unchanged prefix, labels, dates and duplicates."
+
+[classifier]
+class_weight = "balanced"
+
+[evaluation]
+mode = "development_reuse_provisional_classification"
+hypothesis = "Train-only inverse-frequency class weighting may reduce missed investor expression; no guarantee and no attribution of prior failure to imbalance."
+changed_parameter = "Only LogisticRegression.class_weight; all other text/classifier settings stay fixed."
+references = ["recomputed_training_prior", "saved_unweighted_result_on_identical_rows"]
+primary_metric = "macro_f1"
+secondary_metrics = ["investor_expression_precision", "investor_expression_recall", "accuracy", "log_loss", "confusion_matrix"]
+threshold_search = false
+parameter_search = false
+label_revision = false
+fit_attempts = 1
+max_seconds = 1200
+fund_return_prediction = false
+model_export = false
+auto_adoption = false

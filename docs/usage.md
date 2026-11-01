@@ -389,3 +389,5 @@ result = count_lexicon_texts(
 计算复用原 `attitude.build_candidate` 的训练频率基线与固定字符 TF-IDF/逻辑回归。仅在训练文本拟合，返回逐条概率、混淆矩阵、宏 F1 和各类别召回率；不返回模型，也不生成历史舆情快照。标签描述作者投资表达或材料用途，不是基金涨跌方向；Codex 暂定标注也不是独立人工真值。
 
 [试验协议](../config/expression-pilot-protocol.toml)在标注前固定60条来源及日期划分，标注与模型都只读相同的前1,000字符。`autoresearch/classic-261028-2237/run_expression_research.py` 核对样本、标签、代码、协议及预检哈希，再委托原运行器。其 `main(data_dir=Path(...))` 可指定新的运行目录；`run-freeze.json` 绑定输入，样本仍来自固定 `DATA` 目录。已有运行记录时拒绝重跑。当前结果位于 `data/research/expression-pilot/loader-fix/`，最初对象读取器不接受数组的拟合前失败保留在父目录。更换样本或方法须另存冻结和运行目录，不更新旧哈希。
+
+函数可显式传入 `class_weight="balanced"`。权重仅由排除 `unresolved` 后的训练标签计算，返回 `training_class_weights`；训练频率基线不加权，词表学习及默认 `None` 保持不变。运行器接收冻结清单中的 `variant_protocol` 和一致的 `expression_options`，核对变更协议引用的基础协议、样本、标签及先前结果后才传递选项；没有变更协议时拒绝覆写。当前仅支持[已见资料上的平衡权重比较](../config/expression-balanced-protocol.toml)，结果显式标为 `development_reuse`，位于 `data/research/expression-pilot/balanced/`。

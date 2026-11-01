@@ -2,6 +2,7 @@
 
 验证日期/原文泄漏拒绝、未知标签覆盖、重复保留、稀少类别拒绝、测试标签不影响
 已拟合概率，以及模型失败时保留先完成基线。复用真实 sklearn 小型流水线；不联网。
+类别平衡仅消费确定训练标签，测试标签变化不改变概率，频率基线保持原训练比例。
 """
 
 import numpy as np
@@ -82,12 +83,13 @@ def test_sparse_class_not_replaced_with_unknown_or_other_label(samples):
         expression.evaluate_expression_split(train, test)
 
 
-def test_test_labels_do_not_change_vocabulary_or_predictions(samples):
+@pytest.mark.parametrize("class_weight", [None, "balanced"])
+def test_test_labels_do_not_change_vocabulary_or_predictions(samples, class_weight):
     train, test = samples
-    before = expression.evaluate_expression_split(train, test)
+    before = expression.evaluate_expression_split(train, test, class_weight=class_weight)
     changed = test.copy()
     changed.label = changed.label.tolist()[1:] + changed.label.tolist()[:1]
-    after = expression.evaluate_expression_split(train, changed)
+    after = expression.evaluate_expression_split(train, changed, class_weight=class_weight)
     assert before["test_sha256"] != after["test_sha256"]
     assert (
         before["candidates"][1]["vocabulary_sha256"] == after["candidates"][1]["vocabulary_sha256"]
@@ -97,6 +99,35 @@ def test_test_labels_do_not_change_vocabulary_or_predictions(samples):
             [x["probabilities"] for x in a["predictions"]],
             [x["probabilities"] for x in b["predictions"]],
         )
+
+
+def test_balancing_uses_training_counts_and_preserves_prior(samples):
+    train, test = samples
+    train = pd.concat([train, train.iloc[:3].assign(topic_id=[20, 21, 22])], ignore_index=True)
+    plain = expression.evaluate_expression_split(train, test)
+    balanced = expression.evaluate_expression_split(train, test, class_weight="balanced")
+    assert balanced["training_class_weights"] == pytest.approx(
+        {
+            "finance_other": 2 / 3,
+            "investor_expression": 4 / 3,
+            "nonfinancial": 4 / 3,
+        }
+    )
+    assert plain["candidates"][0] == balanced["candidates"][0]
+    assert (
+        plain["candidates"][1]["vocabulary_sha256"]
+        == balanced["candidates"][1]["vocabulary_sha256"]
+    )
+    assert not np.allclose(
+        [p["probabilities"] for p in plain["candidates"][1]["predictions"]],
+        [p["probabilities"] for p in balanced["candidates"][1]["predictions"]],
+    )
+
+
+@pytest.mark.parametrize("weight", [True, 0, "auto", {"investor_expression": 2}])
+def test_unsupported_weight_rejected_before_fit(samples, weight):
+    with pytest.raises(ValueError, match="类别权重"):
+        expression.evaluate_expression_split(*samples, class_weight=weight)
 
 
 def test_failed_classifier_keeps_completed_reference(samples, monkeypatch):
