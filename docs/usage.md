@@ -317,6 +317,8 @@ selection = select_holdings_snapshots(
 
 整理来源返回的 HTML 时，可用 `fund_research.evidence_text.extract_html_evidence(raw_html)`。返回原始HTML及SHA256、可读 `text`、逐个图片的 `alt/title/src` 和链接清单。表情优先保留非空 `alt`，其次 `title`；没有说明的图片保留未知占位。重复内容保留，脚本、样式和模板文字从可读文本移除，原始输入不变。函数不访问图片、执行脚本、标注情绪或登记证据；仍需按已有 `EvidenceInput` 保存来源URL、实际获取时间和材料范围。图片属性可能是误标，不等于看过图片或确认反讽。
 
+对于包含 `text/description/title/truncated` 的已解码帖子对象，可用同模块的 `extract_post_evidence(source_record)`。它复用 Pydantic 严格校验文字和布尔字段，分别解析正文、摘要和标题，并深拷贝完整原对象；不拼接或覆盖原字段。`body_status` 区分 `missing/blank/present`，`selected_text_kind` 为 `body/description/null`，展示优先正文、其次摘要，标题不代替正文。`source_truncated` 原样保留，`full_text_status` 始终为 `unverified`：源端标志不能证明全文。该接口不认证来源、时间、作者身份或字段以外的内容；仍由既有证据账本完成交接。
+
 已核验的[雪球客户端复用路径](reuse.md#雪球原始数据客户端的复用核验)只使用数据HTTP入口。接入其他工具前继续检查其真实调用链；带“面向模型输出”的文本格式化并不表示有LLM调用，但匿名客户端也可能默认读取本地登录凭证。当前探针取到的是搜索返回的正文与来源标记，没有另取帖子详情、评论或图片，也未证明旧帖从未修改。请求写 `sort=time` 后仍应核对实际逐条时间，不能据此假定分页严格有序。
 
 ## 研究人工态度标签

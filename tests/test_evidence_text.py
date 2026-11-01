@@ -1,14 +1,17 @@
 """验证 HTML 舆情交接的语义线索保留；所有文本均为合成数据。
 
 覆盖表情 alt/title、缺说明图片、重复出现、引用段落、隐藏脚本与原文哈希。
+帖子适配用合成记录复现“正文空但 truncated=false”，核对摘要身份、未知空值与
+输入隔离；字段类型错误不强转。正文与摘要同时存在时分别保留，不拼接造成重复。
 不发送网络请求或读取真实帖子，不用正确解析来证明来源观点真实或图片内容已核实。
 """
 
 from hashlib import sha256
 
 import pytest
+from pydantic import ValidationError
 
-from fund_research.evidence_text import extract_html_evidence
+from fund_research.evidence_text import extract_html_evidence, extract_post_evidence
 
 
 def test_image_alt_and_title_preserve_ambiguity_cues_and_original():
@@ -61,3 +64,64 @@ def test_empty_input_preserved_not_assigned_neutral():
     assert result["text"] == ""
     assert result["images"] == []
     assert result["semantic_annotation"] is False
+
+
+def test_blank_body_with_false_truncation_retains_description_identity():
+    result = extract_post_evidence(
+        {"text": "", "description": "<p>先观望，摘要到此……</p>", "truncated": False}
+    )
+    assert result["body_status"] == "blank"
+    assert result["body"]["raw_html"] == ""
+    assert result["selected_text"] == "先观望，摘要到此……"
+    assert result["selected_text_kind"] == "description"
+    assert result["source_truncated"] is False
+    assert result["full_text_status"] == "unverified"
+
+
+def test_body_and_description_remain_separate_and_original_is_isolated():
+    source = {
+        "text": '<p>我还持有<img alt="[疑问]"></p>',
+        "description": "我还持有",
+        "user": {"id": 12},
+        "truncated": True,
+    }
+    result = extract_post_evidence(source)
+    assert result["selected_text"] == "我还持有[疑问]"
+    assert result["selected_text_kind"] == "body"
+    assert result["description"]["text"] == "我还持有"
+    assert result["body"]["images"][0]["alt"] == "[疑问]"
+    assert result["source_truncated"] is True
+    assert result["full_text_status"] == "unverified"
+    result["source_record"]["user"]["id"] = 99
+    assert source["user"]["id"] == 12
+
+
+@pytest.mark.parametrize("source", [{}, {"text": None, "title": "只有标题"}])
+def test_missing_body_does_not_turn_title_into_body_or_create_neutral_text(source):
+    result = extract_post_evidence(source)
+    assert result["source_record"] == source
+    assert result["body"] is None
+    assert result["body_status"] == "missing"
+    assert result["selected_text_kind"] is None
+    assert result["selected_text"] is None
+    assert result["semantic_annotation"] is False
+
+
+def test_invisible_body_does_not_hide_a_readable_description():
+    result = extract_post_evidence(
+        {"text": "<script>hidden()</script><p> </p>", "description": "摘要"}
+    )
+    assert result["body_status"] == "blank"
+    assert result["selected_text_kind"] == "description"
+    assert "hidden()" in result["body"]["raw_html"]
+
+
+@pytest.mark.parametrize("source", [{"text": 3}, {"description": False}, {"truncated": "false"}])
+def test_source_field_types_are_not_silently_coerced(source):
+    with pytest.raises(ValidationError):
+        extract_post_evidence(source)
+
+
+def test_post_input_must_be_an_object():
+    with pytest.raises(ValueError, match="对象"):
+        extract_post_evidence([])

@@ -78,6 +78,10 @@ realtime-news-etl 的 `news-cn` 使用 GDELT 事件 export，默认国家为 SA�
 
 对已成功读取正文的2019年帖子 `130094113` 另试匿名评论入口，要求第一页5条。`/statuses/comments.json` 的两次上游请求均返回HTTP 400、错误码 `10022`（用户未登录）；含初始化重定向共4次HTTP请求，上游计数为3。调用方没有再试，也未启动登录或浏览器。正文可读不等于评论可读，此结果不能记为0条评论。[实际响应与判断](../data/research/xueqiu-historical-comments/assessment.json)
 
+继续复用同一原始客户端的用户时间线入口，取得5条记录，其中3条 `text` 为空、`description` 非空，但 `truncated=false`。因此增加 `extract_post_evidence` 薄适配，复用 Pydantic 严格字段校验与已有 HTML 解析；只补材料层级交接，不重写 HTTP、采集或语义模型。源端标志保持原样，正文完整性始终待核验。[实际案例](historical-sentiment.md#从作者时间线定位历史原帖)
+
+还读取了 MIT 许可的 [Analysis-of-Guba](https://github.com/yujiaheng0506/Analysis-of-Guba/tree/fef32a249a70683f7182a840a3525d280e06515a) 固定版本的解析器、爬虫和许可证，核对三个 Git blob，未安装或执行。列表日期通过初始文章年份及月份顺序推算，部分不支持的链接回退到当前年；清理日期文字会丢失“修改”标记。所查循环还依赖浏览器、MongoDB 及刷新重试，未提供本项目所需的逐帖日期核对与有界原响应交接，因此不直接采用。[源码检查记录](../data/research/original-discussion-discovery/crawler-assessment.json)
+
 
 ### 研究队列价格上下文
 
