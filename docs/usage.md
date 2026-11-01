@@ -358,3 +358,12 @@ result = count_lexicon_texts(
 固定词典研究入口为 `autoresearch/classic-261028-2237/run_lexicon_research.py`。它消费本地 `data/research/lexicon-holdings/run-freeze.json`，核对原样本及三折身份，再调用已有 `evaluate_development`。任何已有拟合开始、完成或失败记录都会阻止重跑。真实研究数据和运行记录继续留在忽略目录；仓库只托管入口与合成测试。复现旧结果应使用对应方法快照或 Git 提交，不能修改旧冻结哈希来适配新代码。
 
 新的固定树对照复用同一入口，调用 `main(data_dir=Path("data/research/lexicon-tree"))`。新目录须有独立 `run-freeze.json` 和 `evaluation-preflight.json`，二者声明同一 `estimator="hist_gradient_boosting"`，preflight 的 `classifier` 必须等于现有 `TREE_PARAMETERS`。`features_path` 可引用已冻结的旧特征文件；特征、原样本及本次 preflight 都须绑定哈希。三候选、708 样本和531验证案例仍固定；该入口不是任意数据集的训练 CLI。参见[本轮协议](../config/lexicon-tree-research-protocol.toml)。
+
+
+### 构造研究队列的滞后价格上下文
+
+`fund_research.cohort_context.build_cohort_context(history, fund_codes=(...), max_nav_age_days=7)` 接收现有净值表和显式固定的基金集合，返回数值特征表与逐日来源审计。均值、下跌比例、总体标准差和交互均由pandas计算；收益沿用 `experiment._price_features`。原样本不因队列缺失而删去，来源日期不一致或过旧时不输出该日特征。
+
+返回的 `source_date` 是派生日历快照日，`base_nav_date` 为下一自然日，假定可用时间为该日北京时间12时、截止23时。这是当前研究适配器的固定档案约定；真实获取时间应由调用者放入来源清单，不能改成历史获取时间。来源审计不作为数值特征传入训练器。
+
+数值表可交给既有 `experiment.run_experiment(..., sentiment_time_mode="archive_assumption", evaluation_mode="development_only", sentiment_provenance=...)`；内部候选名 `price_plus_sentiment` 是通用数值入口名，本次内容只有价格。运行前固定基金、日期、假设与方法，按[协议](../config/cohort-context-research-protocol.toml)绑定输入哈希。该函数不负责检索、训练、登记或采用模型，也不改变监控配置。[本轮结果](research.md#滞后四基金价格状态未改善概率预测)

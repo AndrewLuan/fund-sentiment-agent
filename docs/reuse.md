@@ -75,3 +75,8 @@ realtime-news-etl 的 `news-cn` 使用 GDELT 事件 export，默认国家为 SA�
 构造函数传空 Cookie 仍会查环境和保存的凭证，因此探针独立进程清空 `XUEQIU_COOKIE`，将 `XUEQIU_COOKIE_FILE` 指向研究目录中不存在的文件，并断言没有用户 Cookie。调用关闭缓存、并发为1，总预算90秒、每请求15秒。HTTPX [事件 hooks](https://www.python-httpx.org/advanced/event-hooks/)保存每个实际请求与响应正文，不保存凭证头；正文是 HTTPX 解压后的字节。一个逻辑搜索实际有匿名初始化、重定向和数据请求，共3次HTTP请求，上游统计计为2次。初始化、重试与重定向不能混称为帖子查询次数。
 
 原始客户端比上游可读文本输出更适合证据交接：列表格式化会截短正文，评论失败可能被省略，`get_post` 默认可触发浏览器补全文。上游 `strip_html` 还会把含 `alt/title` 的表情图片统一转成“图片”。项目新增 `evidence_text.extract_html_evidence`，仅用已有 BeautifulSoup 保留这些文字、原HTML、图片属性与链接；不重写采集器或推断图片情绪。真实调用、版本、失败和原文见本地 `data/research/xueqiu-reuse-audit/`，不把本次当前帖子探针称为历史语料或全网覆盖。
+
+
+### 研究队列价格上下文
+
+`cohort_context.py` 复用已有收益计算和 pandas `merge_asof(direction="backward")` 关联日历快照，再用现成均值、比例和标准差计算四个数值特征。现有入口缺少“同一固定队列、相同最新来源日期、最大日龄”的交接约束，因此只新增该适配及来源审计；训练、时间折、缺失填补与评分仍调用 `experiment.run_experiment`，没有新建训练框架。这是价格对照能力，不是舆情模型。[接口](usage.md#构造研究队列的滞后价格上下文)；[pandas时间关联文档](https://pandas.pydata.org/docs/reference/api/pandas.merge_asof.html)。

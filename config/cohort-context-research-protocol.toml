@@ -1,0 +1,69 @@
+# 在新特征计算和评分前固定；价格状态对照，不能解释为投资者恐慌比例。
+[source]
+path = "data/research/initial-cohort/nav.csv"
+sha256 = "09f2c4ff8997e4e200b844bf1c346b6139fbe35ccf1f9236c66a4463278099e1"
+manifest = "data/research/initial-cohort/manifest.json"
+fund_codes = ["000001", "000051", "110022", "161725"]
+start_date = "2015-01-01"
+end_date = "2025-12-31"
+reserved_from = "2026-01-01"
+new_download = false
+target = "official_unit_nav_return"
+corporate_action_adjustment = false
+
+[hypothesis]
+statement = "已知的四基金共同涨跌状态及其与本基金收益的交互，可能补充单基金价格特征；关系由训练折学习，不预设延续或反转。"
+scope = "原有研究队列的价格上下文，不代表全市场宽度或真实投资者情绪。"
+old_data_role = "development_reuse; original test period already seen in earlier work"
+
+[features]
+names = ["context_mean_return_1", "context_down_share", "context_dispersion_1", "context_own_return_1_x_down_share"]
+return_calculation = "reuse experiment._price_features.return_1"
+mean = "equal-weight arithmetic mean of four fund returns"
+down_share = "count(return_1 < 0) / 4; zero is not down"
+dispersion = "population standard deviation, ddof=0"
+interaction = "own fund return_1 at the same source NAV date times cohort down_share"
+cohort_required = "all four funds; each latest source NAV date must match"
+calendar_snapshot = "for calendar day d, use each fund latest NAV row no later than d"
+max_nav_age_calendar_days = 7
+missing_policy = "incomplete, unequal-date or stale cohort yields no factor row; original experiment samples remain, training-fold imputer handles missing factors"
+deduplication = "none; duplicate fund/date NAV versions rejected by existing validator"
+
+[availability]
+source_date = "calendar date of derived snapshot, not original NAV publication date"
+lag_calendar_days = 1
+available_hour = 12
+timezone = "Asia/Shanghai"
+cutoff_hour = 23
+origin_nav_dates_saved = true
+retrieved_at = "use actual acquisition time from original source manifest"
+mode = "archive_assumption"
+historical_first_publication_verified = false
+historical_revision_verified = false
+
+[evaluation]
+entrypoint = "fund_research.experiment.run_experiment"
+candidate_set = "default"
+candidates = ["price_only", "price_plus_sentiment"]
+candidate_label_note = "price_plus_sentiment is the existing generic numeric-factor name; this run contains only lagged price context"
+evaluation_mode = "development_only"
+sentiment_time_mode = "archive_assumption"
+n_splits = 3
+test_fraction = 0.2
+min_train_dates = 252
+max_candidates = 2
+max_seconds = 1200
+primary_metric = "date_weighted_brier_score"
+secondary_metrics = ["direction_accuracy"]
+controls = ["matched price_only", "training-fold up frequency", "constant p_up=0.5"]
+parameters = "existing default LogisticRegression Pipeline unchanged"
+parameter_search = false
+export_model = false
+auto_adoption = false
+heldout_score = false
+
+[execution]
+directory = "data/research/cohort-context"
+freeze_before_fit = true
+fit_once = true
+additional_llm_calls = false
