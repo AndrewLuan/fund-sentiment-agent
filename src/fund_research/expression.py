@@ -1,6 +1,7 @@
 """检验当前 Codex 试标注的投资表达类别，复用现有非 LLM 文本分类器。
 
-_Sample/_frame 用 Pydantic 验证ID、可见原文、ISO日期及独立的语义标签；不把
+_Sample/_frame 用 Pydantic 验证ID、可见原文、ISO日期及独立的语义标签；内部可传
+sample_type 复用字段验证，loss_distress 使用独立二分类子类，缺省三分类不变。不把
 原 attitude 模块的看涨/看跌标签重新命名。evaluate_expression_split 接收事先
 固定的训练和测试集合，检查日期严格分开、原文/主题不跨集合；集合内重复保留。
 unresolved 保留在覆盖统计中，不当作负类；训练各类至少三条，测试须有可评分行。
@@ -66,13 +67,13 @@ class _Sample(BaseModel):
         return value
 
 
-def _frame(frame: pd.DataFrame) -> pd.DataFrame:
+def _frame(frame: pd.DataFrame, *, sample_type=_Sample) -> pd.DataFrame:
     if not isinstance(frame, pd.DataFrame) or frame.empty:
         raise ValueError("分类资料不能为空")
     if not frame.columns.is_unique or set(COLUMNS) - set(frame.columns):
         raise ValueError("分类资料缺字段或列名重复")
     return pd.DataFrame(
-        [_Sample.model_validate(row).model_dump() for row in frame[COLUMNS].to_dict("records")]
+        [sample_type.model_validate(row).model_dump() for row in frame[COLUMNS].to_dict("records")]
     )
 
 

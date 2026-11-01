@@ -14,6 +14,9 @@ build_diagnostic_candidate 可在原Pipeline上仅将字符范围改为1–4；e
 include_complement 则保留原2–4字TF-IDF，只将分类器替换为现成ComplementNB；
 该估计器由共享 attitude.build_candidate 创建，避免与后续评价重复定义。
 它与单字变更分别比较，不将两个变化隐式叠加，也不使用重采样或自定义概率公式。
+_prepare_training/_evaluate_training 接收已经按调用方Schema校验的表及显式类别，
+供 loss_distress 薄适配复用同一日期分折、训练和失败留存；原公开入口及输出不变。
+_predictions 按显式类别排列概率，_scores 可显式命名正类召回率字段。
 """
 
 from __future__ import annotations
@@ -50,7 +53,10 @@ def build_diagnostic_candidate(name):
 
 
 def prepare_training(samples: pd.DataFrame):
-    frame = _frame(samples)
+    return _prepare_training(_frame(samples), LABELS)
+
+
+def _prepare_training(frame, labels):
     resolved = frame.loc[frame.label != "unresolved"].reset_index(drop=True)
     dates = np.array(sorted(frame.source_date.unique()))
     folds, audit = [], []
@@ -62,7 +68,7 @@ def prepare_training(samples: pd.DataFrame):
         ):
             raise ValueError("主题或完全相同原文跨诊断训练/验证折")
         train, valid = [np.flatnonzero(resolved.source_date.isin(region)) for region in regions]
-        if any(int((resolved.iloc[train].label == label).sum()) < 3 for label in LABELS):
+        if any(int((resolved.iloc[train].label == label).sum()) < 3 for label in labels):
             raise ValueError("每折训练各确定类别至少三条")
         if not len(valid):
             raise ValueError("诊断验证折没有确定标签")
@@ -83,31 +89,31 @@ def prepare_training(samples: pd.DataFrame):
     return resolved, folds, audit
 
 
-def _predictions(estimator, frame):
+def _predictions(estimator, frame, labels=LABELS):
     classes = list(estimator.classes_)
-    if set(classes) != set(LABELS):
+    if set(classes) != set(labels):
         raise ValueError("拟合类别不符")
     probabilities = estimator.predict_proba(frame.text)[
-        :, [classes.index(label) for label in LABELS]
+        :, [classes.index(label) for label in labels]
     ]
     return [
         {
             "topic_id": row.topic_id,
             "source_date": row.source_date,
             "label": row.label,
-            "predicted_label": LABELS[int(np.argmax(probability))],
+            "predicted_label": labels[int(np.argmax(probability))],
             "probabilities": probability.tolist(),
         }
         for row, probability in zip(frame.itertuples(), probabilities, strict=True)
     ]
 
 
-def _scores(values):
+def _scores(values, recall_name="investor_expression_recall"):
     return {
         "macro_f1": float(values["macro_f1"]),
         "accuracy": float(values["accuracy"]),
         "log_loss": -float(values["neg_log_loss"]),
-        "investor_expression_recall": float(values["expression_recall"]),
+        recall_name: float(values["expression_recall"]),
     }
 
 
@@ -120,14 +126,25 @@ def evaluate_training(samples: pd.DataFrame, *, candidate_set="default") -> dict
         "include_complement": ("char_tfidf_complement",),
     }
     candidates = CANDIDATES + additional[candidate_set]
-    frame = _frame(samples)
-    resolved, folds, audit = prepare_training(frame)
+    return _evaluate_training(
+        _frame(samples),
+        labels=LABELS,
+        scoring=SCORING,
+        recall_name="investor_expression_recall",
+        task="provisional_expression_training_diagnostics",
+        candidates=candidates,
+        candidate_set=candidate_set,
+    )
+
+
+def _evaluate_training(frame, *, labels, scoring, recall_name, task, candidates, candidate_set):
+    resolved, folds, audit = _prepare_training(frame, labels)
     result = {
-        "task": "provisional_expression_training_diagnostics",
+        "task": task,
         "evaluation_mode": "training_only_diagnostics",
         "status": "running",
         "input_sha256": _hash(frame),
-        "labels": LABELS.copy(),
+        "labels": labels.copy(),
         "coverage": {
             "input_rows": len(frame),
             "resolved_rows": len(resolved),
@@ -154,7 +171,7 @@ def evaluate_training(samples: pd.DataFrame, *, candidate_set="default") -> dict
                         resolved.text,
                         resolved.label,
                         cv=folds,
-                        scoring=SCORING,
+                        scoring=scoring,
                         n_jobs=1,
                         error_score="raise",
                         return_train_score=True,
@@ -166,13 +183,17 @@ def evaluate_training(samples: pd.DataFrame, *, candidate_set="default") -> dict
                         candidate["cv"].append(
                             {
                                 "fold_id": i,
-                                "train_metrics": _scores({k: cv[f"train_{k}"][i] for k in SCORING}),
-                                "validation_metrics": _scores(
-                                    {k: cv[f"test_{k}"][i] for k in SCORING}
+                                "train_metrics": _scores(
+                                    {k: cv[f"train_{k}"][i] for k in scoring}, recall_name
                                 ),
-                                "train_predictions": _predictions(estimator, resolved.iloc[train]),
+                                "validation_metrics": _scores(
+                                    {k: cv[f"test_{k}"][i] for k in scoring}, recall_name
+                                ),
+                                "train_predictions": _predictions(
+                                    estimator, resolved.iloc[train], labels
+                                ),
                                 "validation_predictions": _predictions(
-                                    estimator, resolved.iloc[valid]
+                                    estimator, resolved.iloc[valid], labels
                                 ),
                             }
                         )
@@ -182,10 +203,11 @@ def evaluate_training(samples: pd.DataFrame, *, candidate_set="default") -> dict
                         "metrics": _scores(
                             {
                                 k: scorer(estimator, resolved.text, resolved.label)
-                                for k, scorer in SCORING.items()
-                            }
+                                for k, scorer in scoring.items()
+                            },
+                            recall_name,
                         ),
-                        "predictions": _predictions(estimator, resolved),
+                        "predictions": _predictions(estimator, resolved, labels),
                     }
                 candidate["status"] = "completed"
             except Exception as error:

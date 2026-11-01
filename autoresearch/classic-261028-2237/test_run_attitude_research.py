@@ -4,6 +4,8 @@
 新任务复用入口时，计算前异常的失败文件也须保留调用方声明的任务名。
 投资表达变更协议覆盖独立balanced和ComplementNB选项，混用或清单不符须拒绝。
 收益薄适配用合成净值检查来源日期、晚到拒绝和无记录日不补齐，失败保留已完成候选。
+亏损焦虑适配用合成二分类标签检查原文绑定、候选协议、日期折与冻结源码拒绝，
+只准备输入，不在测试中读取或拟合真实研究材料。
 """
 
 import json
@@ -14,6 +16,9 @@ import pytest
 import run_attitude_research as driver
 import run_expression_financial as financial_driver
 import run_expression_research as expression_driver
+import run_loss_distress_diagnostics as distress_driver
+
+from fund_research import attitude, loss_distress
 
 
 @pytest.fixture
@@ -270,3 +275,124 @@ def test_expression_financial_failure_retains_completed_candidates(monkeypatch):
     assert len(result["candidates"]) == 2
     assert result["candidates"][0]["oof_predictions"][0]["fund_code"] == "synthetic"
     assert result["candidates"][1]["oof_predictions"][0]["fund_code"] == "partial"
+
+
+@pytest.fixture
+def distress_sandbox(tmp_path, monkeypatch):
+    monkeypatch.setattr(distress_driver, "ROOT", tmp_path)
+    data = tmp_path / "study"
+    data.mkdir()
+    rows = [
+        dict(
+            topic_id=d * 2 + i + 1,
+            source_date=date.date().isoformat(),
+            text=f"{label} 原文日期{d}",
+            label=label,
+        )
+        for d, date in enumerate(pd.date_range("2020-01-01", periods=30))
+        for i, label in enumerate(["absent", "present"])
+    ]
+    annotations = [
+        dict(
+            topic_id=r["topic_id"],
+            source_date=r["source_date"],
+            text_sha256=sha256(r["text"].encode()).hexdigest(),
+            loss_distress=r["label"],
+        )
+        for r in rows
+    ]
+    frame = pd.DataFrame(rows)
+    resolved, _, audit = loss_distress.prepare_training(frame)
+    contents = {n: b"synthetic source" for n in distress_driver.CODE_FILES}
+    contents.update(
+        {
+            "study/train.json": json.dumps(rows).encode(),
+            "study/annotations.json": json.dumps(annotations).encode(),
+            "study/preflight.json": json.dumps(
+                dict(
+                    folds=audit,
+                    resolved_ids=resolved.topic_id.tolist(),
+                    text_parameters=attitude.TEXT_PARAMETERS,
+                    classifier_parameters=attitude.CLASSIFIER_PARAMETERS,
+                    complement_parameters=attitude.build_candidate("char_tfidf_complement")
+                    .named_steps["classifier"]
+                    .get_params(),
+                )
+            ).encode(),
+        }
+    )
+    contents[distress_driver.PROTOCOL] = f'''
+[source]
+path = "study/train.json"
+sha256 = "{sha256(contents["study/train.json"]).hexdigest()}"
+rows = 60
+resolved_rows = 60
+labels = ["absent", "present"]
+last_training_date = "2020-01-30"
+annotation_path = "study/annotations.json"
+annotation_sha256 = "{sha256(contents["study/annotations.json"]).hexdigest()}"
+[diagnostic]
+n_splits = 2
+gap_dates = 1
+minimum_train_per_class = 3
+candidates = ["training_prior", "char_tfidf_logistic", "char_tfidf_complement"]
+max_seconds = 1200
+parameter_search = false
+financial_outcomes = false
+later_evaluation_labels = false
+model_export = false
+auto_adoption = false
+'''.encode()
+    for name, content in contents.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    freeze = {
+        "method_id": "synthetic",
+        "files": {name: sha256(content).hexdigest() for name, content in contents.items()},
+    }
+    (data / "run-freeze.json").write_text(json.dumps(freeze))
+    return data, frame, freeze
+
+
+def test_binary_loader_accepts_bound_source_without_fit(distress_sandbox):
+    data, expected, _ = distress_sandbox
+    actual, _ = distress_driver.load_training(data)
+    pd.testing.assert_frame_equal(actual, expected)
+    assert not (data / "fit-started.json").exists()
+
+
+@pytest.mark.parametrize("change", ["code", "annotation", "folds", "candidates"])
+def test_binary_loader_rejects_mismatched_contract_before_fit(distress_sandbox, change):
+    data, _, freeze = distress_sandbox
+    root = data.parent
+    if change == "code":
+        name = "src/fund_research/loss_distress.py"
+        (root / name).write_text("modified")
+    else:
+        if change == "annotation":
+            name = "study/annotations.json"
+            value = json.loads((root / name).read_text())
+            value[0]["text_sha256"] = "0" * 64
+            (root / name).write_text(json.dumps(value))
+            # Rebind the annotation hash in both places; row-to-text checks must still reject it.
+            protocol = root / distress_driver.PROTOCOL
+            old = freeze["files"][name]
+            protocol.write_text(
+                protocol.read_text().replace(old, sha256((root / name).read_bytes()).hexdigest())
+            )
+            freeze["files"][distress_driver.PROTOCOL] = sha256(protocol.read_bytes()).hexdigest()
+        elif change == "folds":
+            name = "study/preflight.json"
+            value = json.loads((root / name).read_text())
+            value["folds"][0]["train_ids"][0] = 999
+            (root / name).write_text(json.dumps(value))
+        else:
+            name = distress_driver.PROTOCOL
+            path = root / name
+            path.write_text(path.read_text().replace('"char_tfidf_complement"', '"tuned"'))
+        freeze["files"][name] = sha256((root / name).read_bytes()).hexdigest()
+        (data / "run-freeze.json").write_text(json.dumps(freeze))
+    with pytest.raises(ValueError):
+        distress_driver.main(data)
+    assert not (data / "fit-started.json").exists()

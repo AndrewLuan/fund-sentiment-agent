@@ -114,3 +114,5 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 词频命中追踪复用同一隔离子进程中的 `jieba.lcut` 与 `cnsenti.Sentiment` 已加载的词表，仅附逐词归属并核对上游计数。原 `sentiment_count` 不返回具体命中，因此补可选 `include_matches`，默认入口保持原行为；未重写分词器或情绪算法，也未对失败案例修改词表。
 
 当前亏损焦虑的首批源文本标注仅使用现有Pydantic校验、标准库哈希/计数及sklearn `TimeSeriesSplit` 做数量预检；没有新增训练器。旧分类标签不能表达当前亏损情绪和退出时态，因此另存字段及协议。预检发现正例不足后未调用现有拟合入口。
+
+补样后新增 `loss_distress` 二分类薄适配。Pydantic子类复用原ID/日期/文本验证，共享诊断引擎接收显式类别和评分器，继续调用同一 `attitude.build_candidate` 与sklearn `cross_validate`；没有另写训练循环或分折算法。原三分类公开入口及三个配置的合成输出保持一致。新驱动只补标签—原文—日期折的冻结核对，文件锁、硬时限和结果独占写入仍用原研究运行器。首次诊断未识别任何验证正例，未导出或采用模型。
