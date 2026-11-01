@@ -395,3 +395,11 @@ result = count_lexicon_texts(
 新标注集合使用 `main(data_dir=..., source_dir=..., protocol_path=...)`，分别指定运行目录、输入目录和冻结协议。`source_dir` 内仍须有 `samples.json/sample-freeze.json/annotations.json/preflight.json`；协议和代码都必须出现在运行冻结中。原参数缺省值不变。[扩充协议](../config/expression-expanded-protocol.toml)在标注前固定新增60条旧训练截止日之前的材料；原45条训练、15条测试及全部原标签保留，仅重建合并行号并保存原行号引用。输入与结果位于 `data/research/expression-expanded/`，新增批次在 `new-labels/`。冻结清单显式声明 `evaluation_status="development_reuse"`，无权重模型的结果也保留此状态。
 
 [后续日期评价协议](../config/expression-later-protocol.toml)沿用同一入口，分别以 `data/research/expression-later/original` 和 `expanded` 作为输入及运行目录，两次都传入该协议。两个既定训练集合共享同一批新标注测试材料，旧15条测试不会加入训练；两套采样冻结均在新标注前保存，运行冻结均在任何拟合前保存。对比结果在 `data/research/expression-later/comparison.json`。这是暂定文本类别评价，分层抽样不能代表自然舆情比例；模型当前漏掉全部19条投资表达，不应用来排除舆情材料。
+
+### 仅诊断训练拟合
+
+`expression_diagnostics.prepare_training(frame)` 接收同样的 `topic_id/source_date/text/label` 列，按全部输入的唯一日期执行两折 `TimeSeriesSplit`，gap为一个日期。同日不拆分，未知标签保留在日期与覆盖统计中，拟合及评分只用确定标签；每折各训练类别至少三条，跨折主题或完全相同文本重叠时拒绝。返回确定标签表、sklearn行号及可冻结的身份审计。
+
+`evaluate_training(frame)` 用原两项候选执行 sklearn 交叉验证，分别保存每折的训练分数、验证分数及逐条概率；然后对全部确定训练行另拟合一次，输出 `full_training.role="resubstitution_not_validation"`。后者只能说明模型对已学例子的拟合，不能当作验证或基金涨跌表现。交叉验证若抛错，包尚未返回的折结果不可取得；候选标记失败，保留此前完成候选，不重试或换参数。
+
+当前[诊断协议](../config/expression-training-diagnostics-protocol.toml)仅使用预先投影到 `data/research/expression-training-diagnostics/train.json` 的105条训练记录，其中101条标签确定。`autoresearch/classic-261028-2237/run_expression_diagnostics.py` 核对来源、截止日期、参数和预检折身份，再复用现有独占运行器；拟合入口不加载旧15条或新60条评价文件。结果明确标为 `training_only_diagnostics`，不导出模型或自动采用。

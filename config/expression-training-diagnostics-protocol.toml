@@ -1,0 +1,29 @@
+# 仅诊断既定训练资料，后续日期评价与净值不作为输入。
+[source]
+path = "data/research/expression-training-diagnostics/train.json"
+sha256 = "b4ccad76926b7b48ca42f2410dc27b52bc66037f6c95b17bd4ce452c16420f24"
+rows = 105
+resolved_rows = 101
+last_training_date = "2020-09-08"
+labels = "Existing provisional Codex labels, unchanged"
+chronology = "unverified_archive_assumption"
+deduplicate = false
+
+[diagnostic]
+reuse = "attitude.build_candidate; sklearn TimeSeriesSplit,cross_validate(return_train_score=True,return_estimator=True),make_scorer; no new trainer"
+n_splits = 2
+gap_dates = 1
+minimum_train_per_class = 3
+three_fold_rejected_preflight = "First fold has only2 investor expressions; preserve minimum3 and use prechecked2 folds"
+classifier = "Existing unweighted C1 char2-4 TF-IDF logistic; unchanged parameters, no search"
+candidates = ["training_prior", "char_tfidf_logistic"]
+metrics = ["macro_f1", "accuracy", "log_loss", "investor_expression_recall"]
+cv_predictions = "Training and validation probabilities separately; same-day rows stay together; unknown excluded from scoring but retained in date/coverage audit"
+full_training = "One additional fit per candidate on all101 resolved training rows; explicitly resubstitution_not_validation"
+interpretation = "Training recognition failure can indicate inadequate fit; training recognition with validation failure points to generalization difficulty. Neither alone identifies a cause or predicts fund returns."
+parameter_search = false
+threshold_search = false
+max_seconds = 1200
+model_export = false
+auto_adoption = false
+fund_return_prediction = false
