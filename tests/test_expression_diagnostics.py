@@ -3,10 +3,12 @@
 验证唯一日期切分与gap、未知标签覆盖、跨折泄漏和类别稀少拒绝；实际运行
 sklearn小模型，检查训练分数明确标为重代入、行身份可追踪，以及失败留存。
 固定单字对照只能改变ngram_range；增加候选不得改变原对照的分数与预测。
+ComplementNB对照保留原向量器参数，实际概率必须有效，原两项输出不变。
 """
 
 import pandas as pd
 import pytest
+from sklearn.naive_bayes import ComplementNB
 
 from fund_research import expression_diagnostics as diagnostics
 
@@ -106,6 +108,23 @@ def test_unigram_variant_changes_only_text_range_and_keeps_references(samples):
     assert compared["candidates"][:2] == plain["candidates"]
     assert compared["candidates"][2]["name"] == "char_1_4_tfidf_logistic"
     assert compared["folds"] == plain["folds"]
+
+
+def test_complement_variant_keeps_vectorizer_and_reference_predictions(samples):
+    original = diagnostics.build_diagnostic_candidate("char_tfidf_logistic")
+    variant = diagnostics.build_diagnostic_candidate("char_tfidf_complement")
+    assert isinstance(variant.named_steps["classifier"], ComplementNB)
+    assert variant.named_steps["text"].get_params() == original.named_steps["text"].get_params()
+    plain = diagnostics.evaluate_training(samples)
+    compared = diagnostics.evaluate_training(samples, candidate_set="include_complement")
+    assert compared["status"] == "completed"
+    assert compared["candidates"][:2] == plain["candidates"]
+    assert compared["candidates"][2]["name"] == "char_tfidf_complement"
+    assert compared["folds"] == plain["folds"]
+    for fold in compared["candidates"][2]["cv"]:
+        for prediction in fold["validation_predictions"]:
+            assert all(0 <= value <= 1 for value in prediction["probabilities"])
+            assert sum(prediction["probabilities"]) == pytest.approx(1)
 
 
 @pytest.mark.parametrize("candidate_set", [None, True, "search"])

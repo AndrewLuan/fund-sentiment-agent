@@ -8,7 +8,7 @@
 
 训练拟合诊断使用 sklearn `TimeSeriesSplit`、`cross_validate(return_train_score=True, return_estimator=True)` 和 `make_scorer`。`expression_diagnostics.py` 只将固定日期折映射到确定标签行、保存训练/验证概率并标明重代入分数；估计器仍由 `attitude.build_candidate` 创建。运行包装继续复用原文件锁、时限和失败保存，不新增训练框架。
 
-单字特征对照仅调用原 Pipeline 的 `set_params(text__ngram_range=(1, 4))`，保留原2–4字范围，不新增分词、特征学习或分类算法。该固定比较未通过关键类别判据。下一候选已检查本地 sklearn 1.9.1 的 `ComplementNB` 构造及 Pipeline 替换兼容性，无需新依赖，尚未拟合。[官方说明](https://scikit-learn.org/stable/modules/generated/sklearn.naive_bayes.ComplementNB.html)将其作为适合不平衡数据的文本分类方法；这只支持进行对照试验，不能证明本项目会改善。[算法说明](https://scikit-learn.org/stable/modules/naive_bayes.html#complement-naive-bayes)
+单字特征对照仅调用原 Pipeline 的 `set_params(text__ngram_range=(1, 4))`，保留原2–4字范围，不新增分词、特征学习或分类算法。该固定比较未通过关键类别判据。下一候选已检查本地 sklearn 1.9.1 的 `ComplementNB` 构造及 Pipeline 替换兼容性，无需新依赖。现已通过原 Pipeline 的 `set_params(classifier=ComplementNB(...))` 完成固定训练时间折对照，仅新增候选选择，不复制算法或训练循环。[官方说明](https://scikit-learn.org/stable/modules/generated/sklearn.naive_bayes.ComplementNB.html)将其作为适合不平衡数据的文本分类方法；这只支持进行对照试验，不能证明本项目会改善。[算法说明](https://scikit-learn.org/stable/modules/naive_bayes.html#complement-naive-bayes)
 
 2026-11-01 新增：人工态度标签的分类复用 sklearn `TfidfVectorizer`、`LogisticRegression`、`DummyClassifier`、`StratifiedGroupKFold` 和 `cross_val_predict`。现有基金实验接口要求净值日期和二元收益目标，不能拿来评估没有日期的三类人工文本标签；`attitude.py` 只补标签语义、原行引用、重复分组和结果交接。训练和交叉验证均由包完成，未使用预训练语言模型或 LLM API。[交叉验证接口](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.cross_val_predict.html)
 

@@ -405,3 +405,5 @@ result = count_lexicon_texts(
 当前[诊断协议](../config/expression-training-diagnostics-protocol.toml)仅使用预先投影到 `data/research/expression-training-diagnostics/train.json` 的105条训练记录，其中101条标签确定。`autoresearch/classic-261028-2237/run_expression_diagnostics.py` 核对来源、截止日期、参数和预检折身份，再复用现有独占运行器；拟合入口不加载旧15条或新60条评价文件。结果明确标为 `training_only_diagnostics`，不导出模型或自动采用。
 
 `evaluate_training(frame, candidate_set="include_unigrams")` 在原两项候选之外增加 `char_1_4_tfidf_logistic`，仅将字符范围从2–4改为1–4，默认仍为原集合。运行器支持独立 `data_dir/protocol_path`；运行冻结的 `evaluation_options` 必须与协议相同，未声明时使用默认候选。[单字对照协议](../config/expression-unigrams-protocol.toml)及结果位于 `data/research/expression-unigrams/`。加入单字也会影响TF-IDF归一化，不能把效果单独归因于“我”等某个字符。
+
+`evaluate_training(frame, candidate_set="include_complement")` 保留原2–4字TF-IDF，增加固定 `ComplementNB` 对照，复用同一运行器、时间折和评分。[协议](../config/expression-complement-protocol.toml)与实际结果位于 `data/research/expression-complement/`；该选项不包含单字变更。训练期开发判据通过只允许进一步评价，不能直接导出或采用模型。
