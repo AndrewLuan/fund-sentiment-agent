@@ -381,3 +381,11 @@ result = count_lexicon_texts(
 筛选范围可用 `candidate_fields=("title",)`、`excluded_nodes=(...)`、`excluded_title_pattern=...` 显式调整；默认仍为原标题/正文发现规则。排除正则只看标题，补充不会反过来选择更早的正文；入选主题的原文及重复仍完整保留。返回审计保存实际筛选参数。节点和字面规则不是基金情绪认证，宜同时检查入选及排除的材料。
 
 新实验复用同一 `main(data=Path(...), protocol_path="config/...toml")`，冻结清单须绑定该协议及当前代码。分折数与最少训练日期由协议传入同一个 `make_folds`/`evaluate_development`，默认保持3折/120日。此次[标题范围预检](../config/v2ex-relevance-research-protocol.toml)因首折只有118个训练日而未拟合，另存[两折协议](../config/v2ex-relevance-twofold-protocol.toml)，保留120日门槛、gap与标签purge，未改写旧结果。
+
+## 研究暂定投资表达类别
+
+`fund_research.expression.evaluate_expression_split(train, test)` 接收事先固定的两个 DataFrame，必需列为 `topic_id/source_date/text/label`。日期为严格 `YYYY-MM-DD`，训练最后日期须早于测试首日。主题或完全相同原文跨集合时拒绝拟合，集合内重复保留。类别为 `finance_other/investor_expression/nonfinancial`；`unresolved` 计入覆盖但不拟合或评分，训练各确定类别至少三条。元数据和标注理由不作模型输入。
+
+计算复用原 `attitude.build_candidate` 的训练频率基线与固定字符 TF-IDF/逻辑回归。仅在训练文本拟合，返回逐条概率、混淆矩阵、宏 F1 和各类别召回率；不返回模型，也不生成历史舆情快照。标签描述作者投资表达或材料用途，不是基金涨跌方向；Codex 暂定标注也不是独立人工真值。
+
+[试验协议](../config/expression-pilot-protocol.toml)在标注前固定60条来源及日期划分，标注与模型都只读相同的前1,000字符。`autoresearch/classic-261028-2237/run_expression_research.py` 核对样本、标签、代码、协议及预检哈希，再委托原运行器。其 `main(data_dir=Path(...))` 可指定新的运行目录；`run-freeze.json` 绑定输入，样本仍来自固定 `DATA` 目录。已有运行记录时拒绝重跑。当前结果位于 `data/research/expression-pilot/loader-fix/`，最初对象读取器不接受数组的拟合前失败保留在父目录。更换样本或方法须另存冻结和运行目录，不更新旧哈希。

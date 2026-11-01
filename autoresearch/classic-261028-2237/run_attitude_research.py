@@ -5,6 +5,8 @@ load_samples 读取新目录的 freeze 与 preflight，用原 checked_bytes 核�
 调用 attitude.evaluate_development；失败保留已完成候选，不重试、不导出模型。
 main 可接收显式 data_dir/loader/evaluator，使官方测试入口复用相同独占写入、时限
 与失败留存；默认参数仍执行原开发研究，运行目录不得复用已存在的拟合记录。
+task_name 可为新的分类适配器声明任务名，确保计算入口抛错前的失败记录也不会
+误标成原发布者态度任务；缺省保持原名，不改变现有来源或训练行为。
 无下载或 LLM，不接入基金预测、结算或收益评分；该语料没有日期，非时间验证。
 """
 
@@ -65,7 +67,13 @@ def load_samples():
     return samples, freeze
 
 
-def main(*, data_dir=None, loader=None, evaluator=None):
+def main(
+    *,
+    data_dir=None,
+    loader=None,
+    evaluator=None,
+    task_name="publisher_attitude_label_classification",
+):
     data = DATA if data_dir is None else Path(data_dir)
     load = load_samples if loader is None else loader
     evaluate = attitude.evaluate_development if evaluator is None else evaluator
@@ -83,7 +91,7 @@ def main(*, data_dir=None, loader=None, evaluator=None):
             {"at": datetime.now(timezone.utc).isoformat(), "method_id": freeze["method_id"]},
         )
         result = {
-            "task": "publisher_attitude_label_classification",
+            "task": task_name,
             "method_id": freeze["method_id"],
         }
         started = time.monotonic()
