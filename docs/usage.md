@@ -427,3 +427,5 @@ result = count_lexicon_texts(
 另行冻结并完成的90条分层补样及30条早期候选分别位于 `data/research/loss-distress-expansion/`、`data/research/loss-distress-early-census/`。后者的 `combined-annotations.json` 保存全部225条及原集合/行号，`preflight.json` 保存新日期折和类别数。独立投影的 `data/research/loss-distress-diagnostics/train.json` 保留225条、其中215条确定标签；对应[诊断协议](../config/loss-distress-diagnostics-protocol.toml)与首次结果见下文。旧105条不足的预检结果不覆盖。
 
 `loss_distress.prepare_training(frame)` 与 `evaluate_training(frame)` 现已实现，输入仍为 `topic_id/source_date/text/label`，标签限定absent/present/unresolved。它们复用原日期分折及训练引擎，返回明确的二分类概率顺序、正类精确率/召回率、混淆矩阵和逐条身份；默认三分类接口不变。`autoresearch/classic-261028-2237/run_loss_distress_diagnostics.py` 核对代码、协议、标注原文哈希和折身份后调用同一独占运行器。首次实验已完成但未通过继续条件，结果目录不可重跑；新方法须另行冻结，不能覆盖失败结果。
+
+广义风险表达另用[试标注协议](../config/market-risk-pilot-protocol.toml)。`data/research/market-risk-pilot/` 保存同30条材料的独立判断、表达渠道、资产范围、时态、退出提及及支持引文；不替换自身亏损焦虑标签，不直接送入既有二分类训练入口。下一批协议须补商品期货等资产类型；本批冻结保持不变。检索记录位于 `data/research/market-risk-discovery/`，原帖客户端核验位于 `data/research/xueqiu-market-risk-original/`。新取得正文的编辑时间晚于训练截止，因此仍只作为来源诊断材料。

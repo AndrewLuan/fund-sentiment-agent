@@ -1,0 +1,38 @@
+# 独立语义口径试标注；不替换亏损焦虑标签，不训练或读取收益。
+[source]
+path = "data/research/loss-distress-early-census/samples.json"
+sha256 = "d1735791b5a174cfe57f9cd847209c423e1d66db5a0737fcfbbd76b176335531"
+rows = 30
+scope = "All30 existing early keyword-census prefixes, original order, no new selection"
+text_scope = "Same first1000 Unicode codepoints; no links or images"
+material_status = "Previously reviewed development material, not unseen evaluation"
+source_chronology = "unverified_archive_assumption"
+deduplicate = false
+
+[annotation]
+target = "market_risk_expression"
+labels = ["present", "absent", "unresolved"]
+present = "Visible current or prospective financial-asset downside/loss warning,loss-linked negative affect,or contemporaneous report of others expressing those views or fear-driven exit. Author need not hold the asset. At least one supported channel required."
+absent = "No qualifying visible expression: neutral price/loss facts,neutral risk inquiry,generic educational risk statements,standard promotion disclaimers,fiction,noninvestment complaints,past fear without current relevance,or fear of missing gains alone."
+unresolved = "No clear qualifying channel and missing context,attribution,negation,irony or temporal status prevents defensible judgment; retain without replacement."
+channels = ["author_warning", "author_distress", "reported_warning", "reported_distress"]
+attribution = "Author_warning requires author's own or clearly endorsed warning. Reported channels require visible description of actual contemporaneous other-person expression; do not equate reporting with endorsement or direct testimony. Preserve both when supported."
+asset_scope = ["cn_equity", "cn_fund", "foreign_equity", "crypto", "gold_fx", "credit_p2p", "multiple_financial_assets", "unspecified_financial_asset", "noninvestment", "unresolved"]
+timing = ["current_or_prospective", "historical_only", "generic", "unclear", "not_applicable"]
+timing_rule = "No explicit tomorrow forecast required; do not infer next-day horizon. Present requires current_or_prospective. Historical anecdotes and generic risk education remain separate."
+exit_mentions = ["self_intended", "self_completed", "advice_others", "reported_others"]
+exit_rule = "Optional list of explicitly described exposure reductions; reason preserves timing,side and motive. Past profit-taking or advice need not imply current fear. Absence of exit does not exclude distress."
+reason = "Concise source-based explanation; preserve negation,irony,quoted vs endorsed stance,asset and known motive. Missing holdings are not invented."
+evidence = "For present,save at least one exact visible substring supporting channel; quotation must be within same prefix, not external page."
+provisional = true
+annotator = "current_codex_session"
+previous_labels = "Keep all own-loss labels unchanged; independently judge this new target from visible source text. Cross-tab afterward only for interpretation,never to force agreement."
+
+[interpretation]
+fit = false
+financial_outcomes = false
+threshold_search = false
+historical_snapshot_export = false
+natural_prevalence = false
+fund_mapping = "Asset scope is descriptive only,not a verified fund relationship"
+next_decision = "Assess whether attribution and current market-risk meaning are representable before extending the source set. This30-row keyword-enriched single-forum pilot cannot establish broad-web prevalence or predictive efficacy."
