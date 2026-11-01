@@ -3,6 +3,8 @@
 load_samples 读取新目录的 freeze 与 preflight，用原 checked_bytes 核对每个文件，
 再检查固定 train.csv 和分折身份。main 复用 FileLock、write_exclusive 与既有硬时限，
 调用 attitude.evaluate_development；失败保留已完成候选，不重试、不导出模型。
+main 可接收显式 data_dir/loader/evaluator，使官方测试入口复用相同独占写入、时限
+与失败留存；默认参数仍执行原开发研究，运行目录不得复用已存在的拟合记录。
 无下载或 LLM，不接入基金预测、结算或收益评分；该语料没有日期，非时间验证。
 """
 
@@ -63,18 +65,21 @@ def load_samples():
     return samples, freeze
 
 
-def main():
-    with FileLock(str(DATA / "fit.lock"), timeout=0):
+def main(*, data_dir=None, loader=None, evaluator=None):
+    data = DATA if data_dir is None else Path(data_dir)
+    load = load_samples if loader is None else loader
+    evaluate = attitude.evaluate_development if evaluator is None else evaluator
+    with FileLock(str(data / "fit.lock"), timeout=0):
         prior.require(
             not any(
-                (DATA / name).exists()
+                (data / name).exists()
                 for name in ["fit-started.json", "fit-result.json", "fit-failure.json"]
             ),
             "已有分类拟合记录，拒绝重跑",
         )
-        samples, freeze = load_samples()
+        samples, freeze = load()
         prior.write_exclusive(
-            DATA / "fit-started.json",
+            data / "fit-started.json",
             {"at": datetime.now(timezone.utc).isoformat(), "method_id": freeze["method_id"]},
         )
         result = {
@@ -84,15 +89,15 @@ def main():
         started = time.monotonic()
         try:
             with shared.collection.hard_deadline(started + 1200):
-                result.update(attitude.evaluate_development(samples))
+                result.update(evaluate(samples))
             prior.require(result["status"] == "completed", "情绪分类候选未全部完成")
             result["elapsed_seconds"] = time.monotonic() - started
-            prior.write_exclusive(DATA / "fit-result.json", result)
+            prior.write_exclusive(data / "fit-result.json", result)
         except Exception as error:
             result.update(
                 status="failed", error=str(error), elapsed_seconds=time.monotonic() - started
             )
-            prior.write_exclusive(DATA / "fit-failure.json", result)
+            prior.write_exclusive(data / "fit-failure.json", result)
             raise
     return result
 

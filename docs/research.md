@@ -277,7 +277,7 @@
 
 ## 人工态度标签：普通文本分类器有增益，仍需语境判断
 
-从 [HikasaHana/eastmoney_guba_title](https://huggingface.co/datasets/HikasaHana/eastmoney_guba_title/tree/78db6595a14181fa6a8ab6c2902f2de719c61ca0) 固定修订取得发布者训练文件：8,516 条上证50ETF股吧标题，标签为看跌 2,529 条、看涨 2,406 条、中性 3,581 条。原文件没有日期、原帖链接或作者字段；作者也提示标注存在歧义。这里只检验标签识别，不将该文件映射成历史基金日频情绪。官方测试文件未下载或评分。
+从 [HikasaHana/eastmoney_guba_title](https://huggingface.co/datasets/HikasaHana/eastmoney_guba_title/tree/78db6595a14181fa6a8ab6c2902f2de719c61ca0) 固定修订取得发布者训练文件：8,516 条上证50ETF股吧标题，标签为看跌 2,529 条、看涨 2,406 条、中性 3,581 条。原文件没有日期、原帖链接或作者字段；作者也提示标注存在歧义。这里只检验标签识别，不将该文件映射成历史基金日频情绪。开发轮当时未下载或评分官方测试文件。
 
 按[固定协议](../config/attitude-research-protocol.toml)，使用 sklearn 三折 StratifiedGroupKFold，在各训练折内学习字符 TF-IDF 和逻辑回归；相同原文属于同组，全部记录保留。当前文件没有完全重复或空标题，没有筛除记录。该划分不是时间外验证，不能排除近似表达、同作者或市场阶段跨折。
 
@@ -291,3 +291,16 @@
 逐类选择最自信的两个错误和最不自信的两个正确案例，共12条做事后阅读。发现问句、期权语境、条件限定和截断标题会引入歧义；模型把退出空头判断为看跌，也把低概率的条件性上涨说法判断为看涨。正确但接近三类均匀概率的案例，不构成稳定理解的证据。项目 Skill 据此补充仓位方向和条件句检查，原标签、旧方法和本轮结果均未改写。[案例与选择规则](../data/research/attitude-classification/case-review-selection.json)
 
 全部输入哈希、8,516 条 OOF 身份和类别概率已核验，独立算术重算三项指标与混淆矩阵一致。核验脚本首次在基线没有预测的类别上遇到 precision 分母为零；另存失败说明后将该项报告为未知，没有重新拟合或修改结果。方法为 `df79061d005ad5a6e0962c491ad963681bcca706a6b5d3927fb54d18ef0a3a5a`，实验账本为 `ce988589-81ae-41a8-b5f7-d677547ac518`。[结果](../data/research/attitude-classification/fit-result.json) SHA256：`1cdfcb72d753f4ef21a1ab650207adea69374fb4335b2985405211b5c121a467`；[独立核验](../data/research/attitude-classification/fit-verification.json)。
+
+### 官方固定测试集：一次评分
+
+在读取 `test.csv` 前固定[测试协议](../config/attitude-test-protocol.toml)，沿用开发候选及全部参数；下载同一发布者修订的官方测试文件。2,130 条测试标题含看跌641、看涨618、中性871条，与8,516条训练标题无完全重叠，两个文件内部也没有完全重复。没有过滤记录、调参或改变标签；近似表达和同作者跨集合情况未知。
+
+| 候选 | Macro-F1 ↑ | 标签分类准确率 | 三分类 log loss ↓ |
+| --- | ---: | ---: | ---: |
+| 全部训练标签频率先验 | 0.193491 | 40.89% | 1.086359 |
+| 固定字符 TF-IDF + LogisticRegression | 0.666260 | 67.70% | 0.777113 |
+
+分类器的看跌、看涨、中性召回率分别为52.42%、65.21%、80.71%。固定测试结果支持它作为后续态度研究的辅助候选，但看跌类仍遗漏近半；不能将分类概率直接解释为恐慌程度、投资者人数或基金上涨概率。没有日期或作者信息，因此这只是发布者固定划分上的一次标签测试，不是时间外、跨作者、跨平台或基金收益验证。
+
+全部38个冻结文件、2,130条测试身份和概率通过核验；独立用 Python 算术重算F1、准确率、log loss及混淆矩阵一致，没有重拟合。方法为 `8fa4c40fc37a35bc1b67de3ab6ff5b3d9cbf632108ca88a5c4abdf2be54e3953`，实验为 `5b0c4c7d-45de-4b57-ab34-869701f98edc`。[结果](../data/research/attitude-official-test/fit-result.json) SHA256为 `83d7e43c72796f7f7c68d8c2acd67411a088ff33b4f44bf63532af623208c224`；[核验](../data/research/attitude-official-test/fit-verification.json)。此后该测试集按已见资料管理，后续修改需要新的验证数据。没有导出模型、自动采用或产生正式预测。

@@ -319,7 +319,11 @@ selection = select_holdings_snapshots(
 
 真实语料研究使用[固定协议](../config/attitude-research-protocol.toml)和 `uv run --locked python autoresearch/classic-261028-2237/run_attitude_research.py`。运行前本地目录须有来源、方法、preflight 和冻结记录。来源或折身份变化会拒绝执行，已有开始/完成/失败记录会拒绝重跑。`cross_val_predict` 无法返回失败候选已完成折的部分概率；该候选保持无 OOF，先前完成候选保留。
 
-当前语料来自 [HikasaHana/eastmoney_guba_title](https://huggingface.co/datasets/HikasaHana/eastmoney_guba_title/tree/78db6595a14181fa6a8ab6c2902f2de719c61ca0) 的发布者训练文件，只有标题与标签，没有日期。此入口检验与发布者人工标签的一致性，不能据此计算基金日频情绪、恐慌程度或预测涨跌效果。官方测试文件未使用；数据文件和运行产物留在本地忽略目录。
+当前语料来自 [HikasaHana/eastmoney_guba_title](https://huggingface.co/datasets/HikasaHana/eastmoney_guba_title/tree/78db6595a14181fa6a8ab6c2902f2de719c61ca0)，只有标题与标签，没有日期。此入口检验与发布者人工标签的一致性，不能据此计算基金日频情绪、恐慌程度或预测涨跌效果。数据文件和运行产物留在本地忽略目录。
+
+`attitude.evaluate_publisher_test(train, test)` 复用相同候选与评分，只在全部训练行上学习词表、IDF 和分类器，再对测试行计算概率。完全相同的标题跨集合出现时拒绝拟合，集合内部重复保留；测试集可以缺少类别，训练集仍须有三类。返回原行号、全部概率及指标，失败保留已完成候选。这个函数不判断调用者是否已看过测试结果。
+
+本轮官方测试用[独立协议](../config/attitude-test-protocol.toml)和 `uv run --locked python autoresearch/classic-261028-2237/run_attitude_test_research.py`。本地新目录须保存下载前协议、真实来源回执、preflight、方法和运行冻结；入口校验这些绑定，并复用开发运行器的锁、时限及防重跑记录。该轮已完成一次测试，后续修改不得把相同测试集再次称为未见验证。复现旧成绩使用当时方法快照或 Git 提交，不修改旧冻结以适配新代码。结果见[研究记录](research.md#官方固定测试集一次评分)；没有导出或启用模型。
 
 ## 使用已有词典计数
 

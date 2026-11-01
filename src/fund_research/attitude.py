@@ -5,6 +5,8 @@ validate_samples 保留每条 title/label，拒绝空文本、未知标签和缺
 build_candidate 返回现有 sklearn TF-IDF/LogisticRegression 或 DummyClassifier；
 evaluate_development 用 cross_val_predict 完成训练折内词表学习与三分类 OOF，
 metrics 使用 sklearn 的 macro-F1、accuracy、log_loss 和 confusion_matrix。
+evaluate_publisher_test 在全部发布者训练行上拟合，再对固定测试行评分；完全相同的
+跨集合标题会在拟合前拒绝，集合内部重复保留。测试集允许缺少类别，训练集须有三类。
 代码库关系：该纯计算能力与 sentiment.py 的 Codex 标注分开，不写标注账本、不
 导出模型。调用者冻结语料、参数与方法，再保存本函数返回值；没有网络或 LLM。
 输入输出与边界：只接受人工情绪标签 0/1/2，不从收益产生标签。无日期的数据只能
@@ -49,7 +51,7 @@ CLASSIFIER_PARAMETERS = {
 }
 
 
-def validate_samples(samples: pd.DataFrame) -> pd.DataFrame:
+def validate_samples(samples: pd.DataFrame, *, require_all_classes: bool = True) -> pd.DataFrame:
     if not isinstance(samples, pd.DataFrame) or samples.empty:
         raise ValueError("情绪分类样本必须是非空 DataFrame")
     if not samples.columns.is_unique or not {"title", "label"}.issubset(samples.columns):
@@ -63,7 +65,7 @@ def validate_samples(samples: pd.DataFrame) -> pd.DataFrame:
         lambda x: isinstance(x, Integral) and not isinstance(x, bool) and x in LABELS
     ).all():
         raise ValueError("label 必须为整数 0/1/2")
-    if set(frame.label) != set(LABELS):
+    if require_all_classes and set(frame.label) != set(LABELS):
         raise ValueError("开发样本必须包含全部三个情绪类别")
     return frame
 
@@ -188,6 +190,69 @@ def evaluate_development(samples: pd.DataFrame) -> dict:
                 candidate["fold_metrics"] = [
                     metrics(frame.iloc[v].label, probabilities[v]) for _, v in folds
                 ]
+                candidate["status"] = "completed"
+            except Exception as error:
+                candidate.update(status="failed", error_type=type(error).__name__, error=str(error))
+                result["status"] = "failed"
+                break
+        else:
+            result["status"] = "completed"
+    return json.loads(json.dumps(result, ensure_ascii=False, allow_nan=False))
+
+
+def evaluate_publisher_test(train: pd.DataFrame, test: pd.DataFrame) -> dict:
+    training = validate_samples(train)
+    testing = validate_samples(test, require_all_classes=False)
+    if not set(training.title).isdisjoint(testing.title):
+        raise ValueError("训练与测试标题完全重叠；保留原行并停止，不自动删重")
+    result = {
+        "status": "running",
+        "task": "publisher_attitude_label_classification",
+        "evaluation_mode": "publisher_fixed_test_once",
+        "independence_verified": False,
+        "chronological_validation": False,
+        "fund_return_prediction": False,
+        "probability_column_labels": LABELS.copy(),
+        "training_rows": len(training),
+        "test_rows": len(testing),
+        "rows_deleted": 0,
+        "exact_title_overlap": 0,
+        "input_sha256": {
+            name: sha256(frame.to_json(orient="records", force_ascii=False).encode()).hexdigest()
+            for name, frame in [("train", training), ("test", testing)]
+        },
+        "after_scoring": "seen_test; future changes require new validation data",
+        "auto_adoption": False,
+        "candidates": [],
+    }
+    with threadpool_limits(limits=1):
+        for name in CANDIDATES:
+            candidate = {
+                "name": name,
+                "status": "running",
+                "test_predictions": [],
+                "metrics": None,
+                "text_parameters": TEXT_PARAMETERS.copy()
+                if name == "char_tfidf_logistic"
+                else None,
+                "classifier_parameters": CLASSIFIER_PARAMETERS.copy()
+                if name == "char_tfidf_logistic"
+                else {"strategy": "prior"},
+            }
+            result["candidates"].append(candidate)
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", ConvergenceWarning)
+                    estimator = build_candidate(name)
+                    estimator.fit(training.title.to_numpy(), training.label.to_numpy())
+                    if list(estimator.classes_) != LABELS:
+                        raise ValueError("分类器概率列顺序改变")
+                    probabilities = estimator.predict_proba(testing.title.to_numpy())
+                candidate["test_predictions"] = [
+                    {"row_id": i, "label": int(testing.iloc[i].label), "probabilities": p.tolist()}
+                    for i, p in enumerate(probabilities)
+                ]
+                candidate["metrics"] = metrics(testing.label, probabilities)
                 candidate["status"] = "completed"
             except Exception as error:
                 candidate.update(status="failed", error_type=type(error).__name__, error=str(error))

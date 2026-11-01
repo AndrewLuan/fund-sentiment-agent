@@ -152,3 +152,9 @@ GDELT 要求在使用或再分发数据时注明来源并链接其网站；这�
 词典对应《经济学（季刊）》2021 年第 4 期的“媒体文本情绪与股票回报预测”，第 1323–1344 页；另一篇作者要求引用的来源为 Jiang, Lee, Martin and Zhou, “Manager Sentiment and Stock Returns”, *Journal of Financial Economics* 132(1), 2019, 126–149。仓库说明其构建结合翻译、通用词典筛选和 word2vec 扩充。本项目只读取已发布词表，不运行其构建模型。当前尚未核实构建语料截止期或研究期内的历史版本，不能把这份词典当作 2018 年已可用信息。
 
 接入检查只对既有固定抽样清单的前六条标题计数，未读取净值、训练或评分。现成 `cnsenti 0.0.7` 完成该批计算，输入、原行、包版本及时间均保存。后续若用它检验涨跌，须另存回顾性研究协议，保留相同日期的价格对照；此次读取和计数不构成预测有效性的证据。[检查协议](../data/research/lexicon-reuse/integration-smoke-protocol.json)、[计数结果](../data/research/lexicon-reuse/integration-smoke-result.json)
+
+## CN-Market-Corpus 的有限前缀检查
+
+对 [mulfsa/CN-Market-Corpus](https://huggingface.co/datasets/mulfsa/CN-Market-Corpus/tree/eda662d80d29adaac2d6c6229c2b46e244e9380f) 固定修订的 `d1.csv` 发出64 KiB范围请求，实际返回206与 `bytes 0-65535/13662010`，没有下载完整文件或 `d2.json`。首条完整CSV记录为2016-03-18的“南京雨润5亿元短融券正式违约”，来源字段为中国证券网，属于新闻材料。字段同时包含原始标题/内容、摘要、`GPT` 和极性列；读取已有字段没有触发模型调用，后几项也不能当作未经处理的投资者原话。
+
+截断字节恰好落在UTF-8字符中，首次按完整文本解码失败；随后复用标准增量解码器保留2个未完成字节，仅读取表头和首条完整记录。该失败不证明完整文件损坏，当前检查也不证明整个语料的内容类型或日期可靠性。[原始前缀、回执与判断](../data/research/investor-dataset-discovery/market-prefix/assessment.json)。没有将这些记录加入历史特征或训练。

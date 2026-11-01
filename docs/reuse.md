@@ -2,6 +2,8 @@
 
 2026-11-01 新增：人工态度标签的分类复用 sklearn `TfidfVectorizer`、`LogisticRegression`、`DummyClassifier`、`StratifiedGroupKFold` 和 `cross_val_predict`。现有基金实验接口要求净值日期和二元收益目标，不能拿来评估没有日期的三类人工文本标签；`attitude.py` 只补标签语义、原行引用、重复分组和结果交接。训练和交叉验证均由包完成，未使用预训练语言模型或 LLM API。[交叉验证接口](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.cross_val_predict.html)
 
+官方固定测试另用同一 sklearn Pipeline 的 `fit/predict_proba`，因为 `cross_val_predict` 不能表达发布者已有的训练/测试文件划分。新增适配只检查原文件、跨集合重叠、固定参数与测试结果交接；锁、时限、独占写入及失败保存复用原分类运行器。词表和 IDF 只在训练文件学习，遵循 sklearn 的[数据泄漏说明](https://scikit-learn.org/stable/common_pitfalls.html#data-leakage)，不增加训练框架或依赖。
+
 核验日期：2026-10-29。
 
 当前以 Codex 会话作为研究与推理宿主，用项目 Skills 组织能力，用数据脚本和本地非 LLM 模型完成计算。广域搜索、提出假设、解释结果和修改方法由 Codex 完成。当前不启动 DSH，不通过 SDK、HTTP、CLI 或第三方框架调用额外 LLM。

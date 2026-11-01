@@ -1,0 +1,50 @@
+# 在读取官方 test.csv 前固定；只检验人工态度标签，不检验基金收益。
+[source]
+repository = "HikasaHana/eastmoney_guba_title"
+revision = "78db6595a14181fa6a8ab6c2902f2de719c61ca0"
+train_path = "data/research/investor-dataset-discovery/guba-title/train.csv"
+train_sha256 = "77a0620866ac74014cb016aca311fce94dd1fb0962f7f3e8a131bb4268da33cb"
+test_path = "data/research/attitude-official-test/test.csv"
+test_filename = "test.csv"
+max_download_bytes = 2097152
+columns = ["title", "label"]
+data_redistributed = false
+
+[evaluation]
+task = "publisher_attitude_label_classification"
+mode = "publisher_fixed_test_once"
+primary_metric = "macro_f1"
+secondary_metrics = ["accuracy", "multiclass_log_loss"]
+exact_train_test_overlap = "abort_before_fit; preserve all source rows"
+duplicates_within_split = "retain"
+near_duplicate_filter = false
+chronological = false
+independence_verified = false
+fund_return_prediction = false
+after_scoring = "seen_test; future changes require new validation data"
+scope = "发布者固定划分，无日期/作者字段；不能证明时间外、跨作者或跨平台泛化。"
+
+[candidate]
+names = ["training_prior", "char_tfidf_logistic"]
+parameters = "unchanged from config/attitude-research-protocol.toml"
+analyzer = "char"
+ngram_range = [2, 4]
+min_df = 2
+max_features = 20000
+lowercase = false
+C = 1.0
+solver = "lbfgs"
+l1_ratio = 0.0
+max_iter = 2000
+random_state = 0
+class_weight = "none"
+fit = "all publisher train rows only"
+parameter_search = false
+
+[execution]
+directory = "data/research/attitude-official-test"
+max_seconds = 1200
+fit_once = true
+export_model = false
+auto_adoption = false
+additional_llm_calls = false
