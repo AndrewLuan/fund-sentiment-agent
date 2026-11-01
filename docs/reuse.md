@@ -76,6 +76,8 @@ realtime-news-etl 的 `news-cn` 使用 GDELT 事件 export，默认国家为 SA�
 
 原始客户端比上游可读文本输出更适合证据交接：列表格式化会截短正文，评论失败可能被省略，`get_post` 默认可触发浏览器补全文。上游 `strip_html` 还会把含 `alt/title` 的表情图片统一转成“图片”。项目新增 `evidence_text.extract_html_evidence`，仅用已有 BeautifulSoup 保留这些文字、原HTML、图片属性与链接；不重写采集器或推断图片情绪。真实调用、版本、失败和原文见本地 `data/research/xueqiu-reuse-audit/`，不把本次当前帖子探针称为历史语料或全网覆盖。
 
+对已成功读取正文的2019年帖子 `130094113` 另试匿名评论入口，要求第一页5条。`/statuses/comments.json` 的两次上游请求均返回HTTP 400、错误码 `10022`（用户未登录）；含初始化重定向共4次HTTP请求，上游计数为3。调用方没有再试，也未启动登录或浏览器。正文可读不等于评论可读，此结果不能记为0条评论。[实际响应与判断](../data/research/xueqiu-historical-comments/assessment.json)
+
 
 ### 研究队列价格上下文
 
