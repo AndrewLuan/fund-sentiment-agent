@@ -1,0 +1,63 @@
+# 后续日期的固定分类评价；两个既定训练集合共享新标注测试材料。
+[source]
+events = "data/research/v2ex-text/events.jsonl"
+events_sha256 = "d3f26f53ac5298b02d8e0dddd0b8a5e766f642dabacc0ab487236caeebcadfd2"
+selection_events = "data/research/v2ex-relevance/events.jsonl"
+selection_events_sha256 = "b98213e1ffb25064dcbe001c472d2e4a0f56fb3d7d5b8f9dce4229146ac0ec62"
+original_samples = "data/research/expression-pilot/samples.json"
+original_samples_sha256 = "e3a06eb8626e437e6a4fd5849a5d3aaebabe94303188a4256bde4f2a26ebaee1"
+original_annotations = "data/research/expression-pilot/annotations.json"
+original_annotations_sha256 = "03a62cabc0cbed81577cd13feca913812a2dc932ce20b92d0eef96aa3eed741a"
+expanded_samples = "data/research/expression-expanded/samples.json"
+expanded_samples_sha256 = "e1b5a355b68a5c647205dd76598e0d707ae79245e9d527db8af53da25c16465a"
+expanded_annotations = "data/research/expression-expanded/annotations.json"
+expanded_annotations_sha256 = "4df7d0bfb6e0e49302598ca5438e3d87606b9477ff431b067686605a90c70d6a"
+prior_qa = "data/research/v2ex-relevance/qa-selected-records.json"
+prior_qa_sha256 = "bb16c71347f4aea567e6020d6ca3b7d0bf9473c3c426dbfc759e584671c29049"
+text_scope = "Same first1000 Unicode codepoints of exact main title-newline-body; no image/link reading"
+temporal_integrity = "unverified_archive_assumption"
+deduplicate = false
+
+[sampling]
+unit = "main event only; exclude expanded120 IDs and known20 QA IDs (union138); no replacement"
+after_training_date = "2020-09-08"
+date = "assumed_source_available_at converted to Asia/Shanghai"
+selected_count = 48
+rejected_count = 12
+order = "Each stratum sorted by SHA256(expression-later-evaluation:topic_id), take fixed count"
+purpose = "Purposefully stratified annotation evaluation, not an estimate of natural forum prevalence"
+selection_signals = "No returns, provisional labels or classifier outputs"
+unknown_policy = "Keep unresolved and report coverage; never replace to reach desired positive support"
+
+[annotation]
+method = "Current Codex session provisional source-only labels; no external LLM or fund NAV input. Not independent human ground truth."
+labels = ["finance_other", "investor_expression", "nonfinancial"]
+investor_expression = "Visible author investment view,emotion,own completed action or intended allocation/trade in financial assets;includes uncertainty and past actions if attributed. Does not mean panic or next-day prediction."
+finance_other = "Finance-related access/tools/method education,neutral questions,reporting or dominant product/referral promotion without a qualifying author investor expression."
+nonfinancial = "Recruiting,employee compensation,consumer products/disputes or other non-investment purpose; incidental asset/fund words do not change purpose."
+unresolved = "If visible scope cannot support a category,use unresolved with reason;retain record but exclude from classifier fitting/scoring,report coverage;never replace sample."
+metadata = "Record speaker,asset_scope and concise reason; not model inputs. Author action is not automatically current attitude; promotion dominates when document is solicitation."
+returns_labels = false
+historical_snapshot_export = false
+
+
+
+[evaluation]
+training = "Original45 pre-boundary rows and expanded105 pre-boundary rows, including unresolved coverage; keep every prior label unchanged. Neither uses the original15 development-test labels."
+test = "Same newly fixed60 later-date rows for both training cohorts; freeze models/protocol before new labels and labels before any fitting"
+mode = "provisional_classification_research"
+prior_exposure = "The archive was used by historical raw-text return studies. New topic annotation evaluation is not new financial history, independent human truth or formal forward prediction."
+minimum_train_per_class = 3
+cross_split_duplicate_text_or_topic = "Fail without dropping or moving rows"
+candidates = ["training_prior", "char_tfidf_logistic"]
+parameters = "Unchanged attitude.build_candidate; class_weight=None,char2-4,min_df2,max_features20000,C1,lbfgs,max_iter2000"
+hypothesis = "Expanded training may distinguish investor expression better on more later-date contexts than original training. No fixed improvement presumed."
+primary_metric = "macro_f1"
+secondary_metrics = ["investor_expression_precision", "investor_expression_recall", "accuracy", "log_loss", "confusion_matrix"]
+parameter_search = false
+threshold_search = false
+fit_attempts_per_cohort = 1
+max_seconds_per_cohort = 1200
+model_export = false
+auto_adoption = false
+fund_return_prediction = false

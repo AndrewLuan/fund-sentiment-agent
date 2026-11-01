@@ -393,3 +393,5 @@ result = count_lexicon_texts(
 函数可显式传入 `class_weight="balanced"`。权重仅由排除 `unresolved` 后的训练标签计算，返回 `training_class_weights`；训练频率基线不加权，词表学习及默认 `None` 保持不变。运行器接收冻结清单中的 `variant_protocol` 和一致的 `expression_options`，核对变更协议引用的基础协议、样本、标签及先前结果后才传递选项；没有变更协议时拒绝覆写。当前仅支持[已见资料上的平衡权重比较](../config/expression-balanced-protocol.toml)，结果显式标为 `development_reuse`，位于 `data/research/expression-pilot/balanced/`。
 
 新标注集合使用 `main(data_dir=..., source_dir=..., protocol_path=...)`，分别指定运行目录、输入目录和冻结协议。`source_dir` 内仍须有 `samples.json/sample-freeze.json/annotations.json/preflight.json`；协议和代码都必须出现在运行冻结中。原参数缺省值不变。[扩充协议](../config/expression-expanded-protocol.toml)在标注前固定新增60条旧训练截止日之前的材料；原45条训练、15条测试及全部原标签保留，仅重建合并行号并保存原行号引用。输入与结果位于 `data/research/expression-expanded/`，新增批次在 `new-labels/`。冻结清单显式声明 `evaluation_status="development_reuse"`，无权重模型的结果也保留此状态。
+
+[后续日期评价协议](../config/expression-later-protocol.toml)沿用同一入口，分别以 `data/research/expression-later/original` 和 `expanded` 作为输入及运行目录，两次都传入该协议。两个既定训练集合共享同一批新标注测试材料，旧15条测试不会加入训练；两套采样冻结均在新标注前保存，运行冻结均在任何拟合前保存。对比结果在 `data/research/expression-later/comparison.json`。这是暂定文本类别评价，分层抽样不能代表自然舆情比例；模型当前漏掉全部19条投资表达，不应用来排除舆情材料。
