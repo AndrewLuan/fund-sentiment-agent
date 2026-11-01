@@ -1,0 +1,101 @@
+"""固定人工态度分类研究入口：核对来源、代码及折行号后仅运行一次。
+
+load_samples 读取新目录的 freeze 与 preflight，用原 checked_bytes 核对每个文件，
+再检查固定 train.csv 和分折身份。main 复用 FileLock、write_exclusive 与既有硬时限，
+调用 attitude.evaluate_development；失败保留已完成候选，不重试、不导出模型。
+无下载或 LLM，不接入基金预测、结算或收益评分；该语料没有日期，非时间验证。
+"""
+
+import json
+import time
+import tomllib
+from datetime import datetime, timezone
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+
+import pandas as pd
+import run_recent_prior_research as prior
+import run_text_baseline_research as shared
+from filelock import FileLock
+
+from fund_research import attitude
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT / "data/research/attitude-classification"
+SOURCE = Path("data/research/investor-dataset-discovery/guba-title/train.csv")
+
+
+def load_samples():
+    freeze = prior.strict_json((DATA / "run-freeze.json").read_bytes())
+    snapshots = {
+        name: prior.checked_bytes(ROOT / name, digest) for name, digest in freeze["files"].items()
+    }
+    for required in [
+        SOURCE,
+        Path("src/fund_research/attitude.py"),
+        Path("config/attitude-research-protocol.toml"),
+        (DATA / "preflight.json").relative_to(ROOT),
+    ]:
+        prior.require(str(required) in freeze["files"], "缺少分类输入冻结绑定")
+    preflight = prior.strict_json((DATA / "preflight.json").read_bytes())
+    protocol = tomllib.loads(snapshots["config/attitude-research-protocol.toml"].decode())
+    prior.require(
+        protocol["source"]["path"] == str(SOURCE)
+        and sha256(snapshots[str(SOURCE)]).hexdigest() == protocol["source"]["sha256"],
+        "语料与协议来源不一致",
+    )
+    prior.require(
+        preflight["text_parameters"] == json.loads(json.dumps(attitude.TEXT_PARAMETERS))
+        and preflight["classifier_parameters"] == attitude.CLASSIFIER_PARAMETERS,
+        "分类参数改变",
+    )
+    samples = pd.read_csv(BytesIO(snapshots[str(SOURCE)]), keep_default_na=False)
+    prior.require(
+        list(samples.columns) == ["title", "label"] and len(samples) == 8516, "语料范围改变"
+    )
+    samples = attitude.validate_samples(samples)
+    folds = [
+        {"train_rows": t.tolist(), "validation_rows": v.tolist()}
+        for t, v in attitude.make_folds(samples)
+    ]
+    prior.require(folds == preflight["folds"], "分类折身份改变")
+    return samples, freeze
+
+
+def main():
+    with FileLock(str(DATA / "fit.lock"), timeout=0):
+        prior.require(
+            not any(
+                (DATA / name).exists()
+                for name in ["fit-started.json", "fit-result.json", "fit-failure.json"]
+            ),
+            "已有分类拟合记录，拒绝重跑",
+        )
+        samples, freeze = load_samples()
+        prior.write_exclusive(
+            DATA / "fit-started.json",
+            {"at": datetime.now(timezone.utc).isoformat(), "method_id": freeze["method_id"]},
+        )
+        result = {
+            "task": "publisher_attitude_label_classification",
+            "method_id": freeze["method_id"],
+        }
+        started = time.monotonic()
+        try:
+            with shared.collection.hard_deadline(started + 1200):
+                result.update(attitude.evaluate_development(samples))
+            prior.require(result["status"] == "completed", "情绪分类候选未全部完成")
+            result["elapsed_seconds"] = time.monotonic() - started
+            prior.write_exclusive(DATA / "fit-result.json", result)
+        except Exception as error:
+            result.update(
+                status="failed", error=str(error), elapsed_seconds=time.monotonic() - started
+            )
+            prior.write_exclusive(DATA / "fit-failure.json", result)
+            raise
+    return result
+
+
+if __name__ == "__main__":
+    print(json.dumps({c["name"]: c["metrics"] for c in main()["candidates"]}, ensure_ascii=False))

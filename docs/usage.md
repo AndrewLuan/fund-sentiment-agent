@@ -313,6 +313,14 @@ selection = select_holdings_snapshots(
 
 首次真实交接检查使用已核对的一季报和完整五文件子集，查询 2018-04-23 至 2018-06-30 的 69 个自然日，得到 1,367 个原始标题行引用，包含两个零标题日。逐日文本、数量和引用与独立筛选一致。该检查没有读取 NAV、生成预测或训练；这些自然日也不代表基金交易日。[输入、范围与结果](../data/research/fund-title-subset-smoke/manifest.json)
 
+## 研究人工态度标签
+
+`fund_research.attitude.evaluate_development(frame)` 接受 `title` 原文和整数 `label`：0 看跌、1 看涨、2 中性。它用固定三折、原文分组的 sklearn 交叉验证比较训练频率先验与字符 TF-IDF 逻辑回归。重复行保留，同一原文不跨训练/验证折；没有作者、时间或近似文本隔离保证。输出每行原序号、三类概率、混淆矩阵、macro-F1、准确率和 log loss，不导出模型，不写 Codex 语义标注。
+
+真实语料研究使用[固定协议](../config/attitude-research-protocol.toml)和 `uv run --locked python autoresearch/classic-261028-2237/run_attitude_research.py`。运行前本地目录须有来源、方法、preflight 和冻结记录。来源或折身份变化会拒绝执行，已有开始/完成/失败记录会拒绝重跑。`cross_val_predict` 无法返回失败候选已完成折的部分概率；该候选保持无 OOF，先前完成候选保留。
+
+当前语料来自 [HikasaHana/eastmoney_guba_title](https://huggingface.co/datasets/HikasaHana/eastmoney_guba_title/tree/78db6595a14181fa6a8ab6c2902f2de719c61ca0) 的发布者训练文件，只有标题与标签，没有日期。此入口检验与发布者人工标签的一致性，不能据此计算基金日频情绪、恐慌程度或预测涨跌效果。官方测试文件未使用；数据文件和运行产物留在本地忽略目录。
+
 ## 使用已有词典计数
 
 `fund_research.lexicon.count_lexicon_texts` 复用 `cnsenti 0.0.7` 的 `sentiment_count` 和 `jieba 0.42.1`。输入为字符串列表及明确的正、负词条列表；输出顺序不变的 `counts`、包版本和输入哈希。文本重复保留，自定义词典替代内置情绪词典。每批在独立 Python 子进程中运行，避免 jieba 的全局用户词典在多次调用间累积。

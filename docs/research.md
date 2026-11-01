@@ -274,3 +274,20 @@
 三个候选一次运行完成，全部 531 条验证案例与前轮身份一致。独立逐例重算总分和分折分数通过，冻结文件未变，没有再拟合或评分留出。方法为 `4709e7e03d10a77c72d291c630e7d985a3f5033a2a703d8d47d50af46b86a8bc`，实验账本为 `77a910cd-6a40-471c-a4d7-d348cdc75b83`；[结果](../data/research/lexicon-tree/fit-result.json) SHA256 为 `db9d059144042ea08487c6ebb152033577356805e9073ba5fd634343522d5321`。[独立核验](../data/research/lexicon-tree/fit-verification.json)
 
 本轮继续使用已反复观察的开发资料，不构成独立测试或前向收益证据。没有导出或启用模型，没有使用 2026 年净值。下一步优先补足可用的投资者表达语料，不在同批词典数据上继续搜索树参数。
+
+## 人工态度标签：普通文本分类器有增益，仍需语境判断
+
+从 [HikasaHana/eastmoney_guba_title](https://huggingface.co/datasets/HikasaHana/eastmoney_guba_title/tree/78db6595a14181fa6a8ab6c2902f2de719c61ca0) 固定修订取得发布者训练文件：8,516 条上证50ETF股吧标题，标签为看跌 2,529 条、看涨 2,406 条、中性 3,581 条。原文件没有日期、原帖链接或作者字段；作者也提示标注存在歧义。这里只检验标签识别，不将该文件映射成历史基金日频情绪。官方测试文件未下载或评分。
+
+按[固定协议](../config/attitude-research-protocol.toml)，使用 sklearn 三折 StratifiedGroupKFold，在各训练折内学习字符 TF-IDF 和逻辑回归；相同原文属于同组，全部记录保留。当前文件没有完全重复或空标题，没有筛除记录。该划分不是时间外验证，不能排除近似表达、同作者或市场阶段跨折。
+
+| 候选 | Macro-F1 ↑ | 标签分类准确率 | 三分类 log loss ↓ |
+| --- | ---: | ---: | ---: |
+| 训练标签频率先验 | 0.197349 | 42.05% | 1.081951 |
+| 字符 TF-IDF + LogisticRegression | 0.630884 | 64.80% | 0.814834 |
+
+三类召回率分别为看跌 48.24%、看涨 59.89%、中性 79.78%。虽然优于频率基线，看跌表达仍有较多遗漏；这不是基金涨跌准确率，也不证明能识别恐慌或跨平台泛化。当前保留为辅助方法候选，没有导出或启用模型。
+
+逐类选择最自信的两个错误和最不自信的两个正确案例，共12条做事后阅读。发现问句、期权语境、条件限定和截断标题会引入歧义；模型把退出空头判断为看跌，也把低概率的条件性上涨说法判断为看涨。正确但接近三类均匀概率的案例，不构成稳定理解的证据。项目 Skill 据此补充仓位方向和条件句检查，原标签、旧方法和本轮结果均未改写。[案例与选择规则](../data/research/attitude-classification/case-review-selection.json)
+
+全部输入哈希、8,516 条 OOF 身份和类别概率已核验，独立算术重算三项指标与混淆矩阵一致。核验脚本首次在基线没有预测的类别上遇到 precision 分母为零；另存失败说明后将该项报告为未知，没有重新拟合或修改结果。方法为 `df79061d005ad5a6e0962c491ad963681bcca706a6b5d3927fb54d18ef0a3a5a`，实验账本为 `ce988589-81ae-41a8-b5f7-d677547ac518`。[结果](../data/research/attitude-classification/fit-result.json) SHA256：`1cdfcb72d753f4ef21a1ab650207adea69374fb4335b2985405211b5c121a467`；[独立核验](../data/research/attitude-classification/fit-verification.json)。
