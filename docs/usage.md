@@ -417,3 +417,5 @@ result = count_lexicon_texts(
 `autoresearch/classic-261028-2237/run_expression_financial.py` 分两阶段复用现有独占运行器：`prepare(data_dir)` 先准备特征，`main(data_dir)` 再读取已冻结的特征结果、净值与折身份，调用原数值评估器。两阶段各使用新目录和冻结清单；失败不重跑。`text_baseline.make_folds/evaluate_development` 可显式传入 `validation_dates`，对应 sklearn `TimeSeriesSplit.test_size`；默认None保持旧切分，gap和目标purge不变。额外数值列支持明确的 `expression_` 前缀。
 
 [固定协议](../config/expression-financial-protocol.toml)与实际结果位于 `data/research/expression-financial/`。本轮267个共有日期、两个各60日验证窗口，共480个四基金验证案例；未优于相同日期的价格对照，因此不采用。来源时间仍是假设，结果只属开发回测。
+
+词频诊断可给 `count_lexicon_texts(..., include_matches=True)`，额外取得与各条计数同顺序的 `matched_terms`，每行包含 `pos`、`neg` 命中词列表。重复命中保留，正负重叠仍按显式 `positive_first` 处理；列表条数必须与上游计数一致。默认False保持原返回结构及输入哈希。追踪用于核对“哪些词贡献了计数”，不解释否定、说话者或恐慌，也不改变原评分。

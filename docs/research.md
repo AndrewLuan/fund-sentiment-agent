@@ -536,3 +536,15 @@
 逐帖来源、文本前缀、全部聚合和既有58条后续分类概率均已核验；后者与此前模型输出完全一致。金融阶段核对25个冻结文件、全部样本/折身份、原净值目标及各折/基金评分，核验未重新拟合。特征方法 `ebc455883991a66025956cf8d6f0fcda717163d116aa007a255bb7c55ba0c7a8`，实验 `a0c8cf54-4547-4ebc-bed1-2e4d22913f0a`；[特征结果](../data/research/expression-financial/features/fit-result.json) SHA256 `460ad1d3db935374960cae3ce4729fe1d74a2461d073edd9696fcca0c7b9caa3`。收益方法 `c7f41e353b2329b1dcb5b93b55c170f7929673410a5222d03e2fe005793a1d81`，实验 `c82d566e-4824-4d85-8795-ddf153d54ba4`；[收益结果](../data/research/expression-financial/financial/fit-result.json) SHA256 `af3e86c7aeb49861cc69c2799a3a25180efea9ed321495138244413b855db8ce`，[核验](../data/research/expression-financial/financial/fit-verification.json)。发布前仅移除驱动的未使用 `json` 导入，原拟合源码与哈希另存于[清理记录](../data/research/expression-financial/postrun-lint-cleanup.json)，未修改旧冻结或重跑。
 
 论坛历史版本可用性未经认证，分类器选择参考过后续暂定标签，金融日期也已用于开发；这些是档案假设下的开发成绩，不能当成独立或真实前向收益。没有读取2026年净值、导出/采用模型或启用监控。
+
+## 表达强度失败复盘：先区分当前亏损焦虑与其他表达
+
+按“表达＋数量”相对价格模型的日期等权Brier变化，事前固定取改善最大、恶化最大各三个日期，并读取这些日期全部10条原文前1,000字符。该抽样由已知误差决定，仅用于开发诊断。另比较“表达＋数量”与“仅数量”的增量，六例改善/恶化方向相同；这些是重新拟合模型之间的对照，不是某个特征的因果贡献。
+
+材料揭示了当前类别的局限：亏损后考虑清仓、盈利后止盈都能得到较高的投资表达概率；外汇交易意向不等于中国基金情绪，员工股权争议与公益捐款也混入同日材料。两个改善日期各只有一条招聘帖，不能将这类偶合解释成情绪信号。2022-04-13与2022-04-26的恶化案例包含真实亏损焦虑和卖出/持有求助，但不能从按误差选出的案例推导反向收益规律。[固定选样](../data/research/expression-financial/case-review/selection.json)、[原文](../data/research/expression-financial/case-review/selected-materials.json)、[语境判断](../data/research/expression-financial/case-review/assessment.json)。
+
+进一步复用既有金融词典、cnsenti和jieba，检查同10条材料；没有修改词典、重新标注或拟合。词典将基金亏损求助中的“大佬、建议”计为正词，“跌”计为负词，得到正向余额；另一条清仓犹豫仅命中正词“确实”和负词“浮亏”。招聘帖分别出现28和27个正词，很多来自“开发、熟悉、优先”；“不犹豫”中的“犹豫”仍按字面负词计数。这些具体偏差说明，直接把这套词频余额命名为恐慌指标缺乏依据。它不证明任何词典在所有语料上无效。
+
+为使判断可核对，补充可选命中词追踪，仍由原包计算总数，追踪返回词项并核对条数。新增追踪前后的10条计数完全一致，默认计数行为与输入哈希保持不变。[命中明细](../data/research/expression-financial/case-review/trace/summary.json)、[核验](../data/research/expression-financial/case-review/trace/verification.json)，方法 `f2844e12a8e3f9204963be5169332f47296b2b0110b0c09310debc208ded32ce`。
+
+本轮不把词典余额接入收益模型，也不根据这些已见结果删除词条。下一步仅在原训练截止前材料中区分“作者当前亏损焦虑”和退出行为的时态/动机，先检查暂定标签与类别数量，再决定是否有条件训练小模型。原标签、基金回测和逐例预测均保留。

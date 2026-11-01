@@ -3,8 +3,10 @@
 真实子进程检查负面自定义词生效、重复文本保留、空白分母、冲突词显式处理，
 以及不同词典调用之间不共享 jieba 用户词状态。其余测试在启动前阻断未知输入，
 或模拟子进程超时/失败/损坏结果，确认不能把失败变为零值；不联网、不训练。
+可选命中追踪不得改变原计数或默认输入哈希，重复与正优先冲突保持可核对。
 """
 
+import hashlib
 import json
 import subprocess
 
@@ -71,6 +73,9 @@ def test_overlap_requires_explicit_choice():
         {"timeout": float("inf")},
         {"timeout": float("nan")},
         {"timeout": True},
+        {"include_matches": 1},
+        {"include_matches": None},
+        {"include_matches": "true"},
     ],
 )
 def test_invalid_inputs_fail_before_worker(monkeypatch, overrides):
@@ -112,3 +117,51 @@ def test_incomplete_or_invalid_worker_counts_fail(monkeypatch, rows):
     )
     with pytest.raises(ValueError, match="无效的计数"):
         lexicon.count_lexicon_texts(["上涨"], positive=["上涨"], negative=["下跌"])
+
+
+def test_optional_matches_preserve_counts_repetition_and_default_identity():
+    payload = {
+        "texts": ["上涨 下跌 上涨 冲突", ""],
+        "positive": ["上涨", "冲突"],
+        "negative": ["下跌", "冲突"],
+    }
+    plain = lexicon.count_lexicon_texts(**payload, overlap_policy="positive_first")
+    traced = lexicon.count_lexicon_texts(
+        **payload, overlap_policy="positive_first", include_matches=True
+    )
+    assert traced["counts"] == plain["counts"]
+    assert "matched_terms" not in plain
+    assert (
+        plain["provenance"]["input_sha256"] == hashlib.sha256(lexicon._encode(payload)).hexdigest()
+    )
+    assert traced["provenance"]["input_sha256"] != plain["provenance"]["input_sha256"]
+    assert traced["matched_terms"] == [
+        {"pos": ["上涨", "上涨", "冲突"], "neg": ["下跌"]},
+        {"pos": [], "neg": []},
+    ]
+
+
+@pytest.mark.parametrize(
+    "matches",
+    [
+        None,
+        [],
+        [{"pos": [], "neg": []}],
+        [{"pos": ["未知"], "neg": []}],
+        [{"pos": ["上涨"], "neg": [], "extra": []}],
+    ],
+)
+def test_invalid_match_trace_rejected(monkeypatch, matches):
+    output = {
+        "counts": [{"words": 1, "sentences": 1, "pos": 1, "neg": 0}],
+        "matched_terms": matches,
+    }
+    monkeypatch.setattr(
+        lexicon.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess([], 0, json.dumps(output)),
+    )
+    with pytest.raises(ValueError, match="命中词"):
+        lexicon.count_lexicon_texts(
+            ["上涨"], positive=["上涨"], negative=["下跌"], include_matches=True
+        )
