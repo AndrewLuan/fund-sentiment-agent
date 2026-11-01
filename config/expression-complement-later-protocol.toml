@@ -1,0 +1,35 @@
+# 固定ComplementNB的后续日期开发评价；旧样本、标签和参数不变。
+base_protocol_sha256 = "3b893bd906bc12d82cb64adbe75bebdd173f43cacf4b83ff740b955fe5d91296"
+
+[source]
+samples_sha256 = "8bef0756849512a7e570c24f0b829f0eca68b6ede19b4aa0bcd0f12161b94cfb"
+annotations_sha256 = "43463b7f9b41aa7a2705cb9f36da87a7e0af818b6d3081bb9cdb6e308f99e6e2"
+previous_result = "data/research/expression-later/expanded/fit-result.json"
+previous_result_sha256 = "f62cfd766ee7f7e5d39628b681e49f38e0f9937560213732fde05baeaba6f97a"
+training_diagnostic = "data/research/expression-complement/fit-result.json"
+training_diagnostic_sha256 = "6bd58aab34f4cea5eaff4d97715aebb261428ef89caa29e6a4fef9d33a38b428"
+scope = "Unchanged105 training rows (101 resolved) and60 later rows (58 resolved); no old15 evaluation rows, no relabeling or resampling"
+chronology = "unverified_archive_assumption"
+labels = "Provisional Codex labels, not independent human ground truth"
+deduplicate = false
+
+[classifier]
+candidate_set = "include_complement"
+
+[evaluation]
+mode = "development_reuse"
+hypothesis = "Fixed ComplementNB improvement in training-date folds may persist on the existing later-date development cohort; no improvement presumed"
+changed_parameter = "Only classifier replacement relative to original char2-4 pipeline; alpha1,force_alphaTrue,fit_priorTrue,class_priorNone,normFalse"
+candidates = ["training_prior", "char_tfidf_logistic", "char_tfidf_complement"]
+primary_metric = "macro_f1"
+secondary_metrics = ["investor_expression_precision", "investor_expression_recall", "accuracy", "log_loss", "confusion_matrix"]
+development_criterion = "MacroF1 must exceed same-row original logistic and expression recall must be nonzero; permits further analysis only, not adoption"
+prior_exposure = "Later60 labels and earlier logistic results were used in development. This is neither independent classifier validation nor a new financial holdout."
+threshold_search = false
+parameter_search = false
+label_revision = false
+fit_attempts = 1
+max_seconds = 1200
+fund_return_prediction = false
+model_export = false
+auto_adoption = false

@@ -2,6 +2,7 @@
 
 不读取真实标题或价格，不改变分类器参数；计算入口仅在失败留存测试中替换。
 新任务复用入口时，计算前异常的失败文件也须保留调用方声明的任务名。
+投资表达变更协议覆盖独立balanced和ComplementNB选项，混用或清单不符须拒绝。
 """
 
 import json
@@ -64,7 +65,9 @@ def test_injected_task_identity_survives_evaluator_exception(sandbox):
 
 
 @pytest.mark.parametrize("mismatch", [False, True])
-@pytest.mark.parametrize("variant", [None, "balanced", "unbound"])
+@pytest.mark.parametrize(
+    "variant", [None, "balanced", "unbound", "complement", "mixed", "option_mismatch"]
+)
 def test_expression_array_files_and_annotation_identity(tmp_path, monkeypatch, mismatch, variant):
     """实际读取冻结的数组文件；身份不符仍在拟合前拒绝。"""
     data = tmp_path / "data"
@@ -126,14 +129,18 @@ def test_expression_array_files_and_annotation_identity(tmp_path, monkeypatch, m
     extra = {}
     if variant is not None:
         extra["expression_options"] = {"class_weight": "balanced"}
-    if variant == "balanced":
+    if variant in ("complement", "mixed", "option_mismatch"):
+        extra["expression_options"] = {"candidate_set": "include_complement"}
+    if variant == "mixed":
+        extra["expression_options"]["class_weight"] = "balanced"
+    if variant not in (None, "unbound"):
         extra["variant_protocol"] = "config/variant.toml"
         snapshots["data/old-result.json"] = "{}"
         snapshots[extra["variant_protocol"]] = "\n".join(
             [
                 f'base_protocol_sha256 = "{sha256(snapshots[expression_driver.PROTOCOL].encode()).hexdigest()}"',
                 "[classifier]",
-                'class_weight = "balanced"',
+                *[f'{key} = "{value}"' for key, value in extra["expression_options"].items()],
                 "[source]",
                 f'samples_sha256 = "{sha256(snapshots["data/samples.json"].encode()).hexdigest()}"',
                 f'annotations_sha256 = "{sha256(snapshots["data/annotations.json"].encode()).hexdigest()}"',
@@ -141,6 +148,8 @@ def test_expression_array_files_and_annotation_identity(tmp_path, monkeypatch, m
                 f'previous_result_sha256 = "{sha256(b"{}").hexdigest()}"',
             ]
         )
+    if variant == "option_mismatch":
+        extra["expression_options"] = {"class_weight": "balanced"}
     for name, value in snapshots.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -158,6 +167,9 @@ def test_expression_array_files_and_annotation_identity(tmp_path, monkeypatch, m
     )
     if variant == "unbound":
         with pytest.raises(ValueError, match="未声明变更协议"):
+            expression_driver.load_samples()
+    elif variant in ("mixed", "option_mismatch"):
+        with pytest.raises(ValueError, match="分类选项不符"):
             expression_driver.load_samples()
     elif mismatch:
         with pytest.raises(ValueError, match="身份不符"):

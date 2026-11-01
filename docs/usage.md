@@ -407,3 +407,5 @@ result = count_lexicon_texts(
 `evaluate_training(frame, candidate_set="include_unigrams")` 在原两项候选之外增加 `char_1_4_tfidf_logistic`，仅将字符范围从2–4改为1–4，默认仍为原集合。运行器支持独立 `data_dir/protocol_path`；运行冻结的 `evaluation_options` 必须与协议相同，未声明时使用默认候选。[单字对照协议](../config/expression-unigrams-protocol.toml)及结果位于 `data/research/expression-unigrams/`。加入单字也会影响TF-IDF归一化，不能把效果单独归因于“我”等某个字符。
 
 `evaluate_training(frame, candidate_set="include_complement")` 保留原2–4字TF-IDF，增加固定 `ComplementNB` 对照，复用同一运行器、时间折和评分。[协议](../config/expression-complement-protocol.toml)与实际结果位于 `data/research/expression-complement/`；该选项不包含单字变更。训练期开发判据通过只允许进一步评价，不能直接导出或采用模型。
+
+后续日期评价可调用 `expression.evaluate_expression_split(train, test, candidate_set="include_complement")`，继续使用同一来源加载与分类评分。此选项不能与 `class_weight="balanced"` 组合；独立变更协议须声明 `classifier.candidate_set`，运行清单必须一致。[后续评价协议](../config/expression-complement-later-protocol.toml)复用原105条训练和60条后续材料，结果在 `data/research/expression-complement-later/`。ComplementNB构造移至共享 `attitude.build_candidate`，原发布者态度研究的默认候选不变。

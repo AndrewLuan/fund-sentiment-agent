@@ -3,6 +3,7 @@
 验证日期/原文泄漏拒绝、未知标签覆盖、重复保留、稀少类别拒绝、测试标签不影响
 已拟合概率，以及模型失败时保留先完成基线。复用真实 sklearn 小型流水线；不联网。
 类别平衡仅消费确定训练标签，测试标签变化不改变概率，频率基线保持原训练比例。
+固定ComplementNB与原模型共享词表，测试标签不影响其概率，拒绝混用权重或未知选项。
 """
 
 import numpy as np
@@ -83,13 +84,15 @@ def test_sparse_class_not_replaced_with_unknown_or_other_label(samples):
         expression.evaluate_expression_split(train, test)
 
 
-@pytest.mark.parametrize("class_weight", [None, "balanced"])
-def test_test_labels_do_not_change_vocabulary_or_predictions(samples, class_weight):
+@pytest.mark.parametrize(
+    "options", [{}, {"class_weight": "balanced"}, {"candidate_set": "include_complement"}]
+)
+def test_test_labels_do_not_change_vocabulary_or_predictions(samples, options):
     train, test = samples
-    before = expression.evaluate_expression_split(train, test, class_weight=class_weight)
+    before = expression.evaluate_expression_split(train, test, **options)
     changed = test.copy()
     changed.label = changed.label.tolist()[1:] + changed.label.tolist()[:1]
-    after = expression.evaluate_expression_split(train, changed, class_weight=class_weight)
+    after = expression.evaluate_expression_split(train, changed, **options)
     assert before["test_sha256"] != after["test_sha256"]
     assert (
         before["candidates"][1]["vocabulary_sha256"] == after["candidates"][1]["vocabulary_sha256"]
@@ -156,3 +159,30 @@ def test_invalid_fields_and_old_taxonomy_rejected(samples, column, value):
     train.loc[0, column] = value
     with pytest.raises(ValueError):
         expression.evaluate_expression_split(train, test)
+
+
+def test_complement_preserves_references_and_training_vocabulary(samples):
+    plain = expression.evaluate_expression_split(*samples)
+    result = expression.evaluate_expression_split(*samples, candidate_set="include_complement")
+    assert result["status"] == "completed"
+    assert result["candidates"][:2] == plain["candidates"]
+    original, complement = result["candidates"][1:]
+    assert complement["name"] == "char_tfidf_complement"
+    assert complement["vocabulary_sha256"] == original["vocabulary_sha256"]
+    assert complement["vocabulary_size"] == original["vocabulary_size"]
+    for row in complement["predictions"]:
+        assert sum(row["probabilities"]) == pytest.approx(1)
+        assert all(0 <= p <= 1 for p in row["probabilities"])
+
+
+@pytest.mark.parametrize("candidate_set", [None, True, "include_unigrams"])
+def test_unsupported_candidate_set_rejected(samples, candidate_set):
+    with pytest.raises(ValueError, match="候选集合"):
+        expression.evaluate_expression_split(*samples, candidate_set=candidate_set)
+
+
+def test_complement_cannot_silently_combine_balanced_weights(samples):
+    with pytest.raises(ValueError, match="同时改变"):
+        expression.evaluate_expression_split(
+            *samples, candidate_set="include_complement", class_weight="balanced"
+        )

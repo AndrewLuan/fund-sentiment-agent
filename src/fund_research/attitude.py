@@ -3,6 +3,8 @@
 validate_samples 保留每条 title/label，拒绝空文本、未知标签和缺少类别；make_folds
 复用 sklearn StratifiedGroupKFold，让相同原文的重复行留在同一折，不删除重复。
 build_candidate 返回现有 sklearn TF-IDF/LogisticRegression 或 DummyClassifier；
+显式 char_tfidf_complement 则复用相同向量器、替换为固定 ComplementNB，供投资表达
+诊断与后续评价共用。默认 CANDIDATES 不变，发布者态度评价不隐式加入该候选。
 evaluate_development 用 cross_val_predict 完成训练折内词表学习与三分类 OOF，
 metrics 使用 sklearn 的 macro-F1、accuracy、log_loss 和 confusion_matrix。
 evaluate_publisher_test 在全部发布者训练行上拟合，再对固定测试行评分；完全相同的
@@ -30,6 +32,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, log_loss
 from sklearn.model_selection import StratifiedGroupKFold, cross_val_predict
+from sklearn.naive_bayes import ComplementNB
 from sklearn.pipeline import Pipeline
 from threadpoolctl import threadpool_limits
 
@@ -91,6 +94,12 @@ def build_candidate(name: str):
                 ("text", TfidfVectorizer(**TEXT_PARAMETERS)),
                 ("classifier", LogisticRegression(**CLASSIFIER_PARAMETERS)),
             ]
+        )
+    if name == "char_tfidf_complement":
+        return build_candidate("char_tfidf_logistic").set_params(
+            classifier=ComplementNB(
+                alpha=1.0, force_alpha=True, fit_prior=True, class_prior=None, norm=False
+            )
         )
     raise ValueError("未知情绪分类候选")
 

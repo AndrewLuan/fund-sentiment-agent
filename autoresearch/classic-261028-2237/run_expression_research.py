@@ -5,7 +5,8 @@ load_samples 核对冻结文件、采样前协议、逐条原文/标签身份及
 身份不作特征。main 将该加载器及 expression.evaluate_expression_split 交给
 run_attitude_research.main，复用独占记录、文件锁、硬时限和失败保存。
 不下载、重选样本、补标注、读取净值或调用 LLM；真实材料和标注留在忽略目录。
-可由冻结清单引用独立 variant_protocol 声明 balanced 权重；核对基础协议、
+可由冻结清单引用独立 variant_protocol 声明 balanced 权重或固定ComplementNB候选；
+两种变更不能组合，均复用原评分入口。核对基础协议、
 样本/标签和旧结果后才传递冻结选项，不改写基础协议或默认分类设置。
 source_dir/protocol_path 可显式选择新标注集合；运行目录与输入目录分别指定，
 每个集合仍以自己的采样前冻结、标注哈希和预检身份校验，默认保持原试验。
@@ -75,9 +76,10 @@ def load_samples(freeze_path=None, *, source_dir=None, protocol_path=PROTOCOL):
         variant = tomllib.loads(files[variant_name].decode())
         prior.require(
             variant["base_protocol_sha256"] == before["protocol_sha256"]
-            and variant["classifier"] == {"class_weight": "balanced"}
+            and variant["classifier"]
+            in ({"class_weight": "balanced"}, {"candidate_set": "include_complement"})
             and freeze.get("expression_options") == variant["classifier"],
-            "变更协议或权重选项不符",
+            "变更协议或分类选项不符",
         )
         for name, digest in [
             (f"{prefix}/samples.json", variant["source"]["samples_sha256"]),

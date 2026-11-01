@@ -10,6 +10,8 @@
 
 单字特征对照仅调用原 Pipeline 的 `set_params(text__ngram_range=(1, 4))`，保留原2–4字范围，不新增分词、特征学习或分类算法。该固定比较未通过关键类别判据。下一候选已检查本地 sklearn 1.9.1 的 `ComplementNB` 构造及 Pipeline 替换兼容性，无需新依赖。现已通过原 Pipeline 的 `set_params(classifier=ComplementNB(...))` 完成固定训练时间折对照，仅新增候选选择，不复制算法或训练循环。[官方说明](https://scikit-learn.org/stable/modules/generated/sklearn.naive_bayes.ComplementNB.html)将其作为适合不平衡数据的文本分类方法；这只支持进行对照试验，不能证明本项目会改善。[算法说明](https://scikit-learn.org/stable/modules/naive_bayes.html#complement-naive-bayes)
 
+固定ComplementNB的后续日期评价仍使用 `expression.evaluate_expression_split`，仅增加显式候选选项和词表记录。其构造移至 `attitude.build_candidate`，时间折诊断与后续评价共用一个实现；默认候选保持不变。独立变更协议继续复用现有来源哈希和加载器，不复制训练、概率或评分代码。
+
 2026-11-01 新增：人工态度标签的分类复用 sklearn `TfidfVectorizer`、`LogisticRegression`、`DummyClassifier`、`StratifiedGroupKFold` 和 `cross_val_predict`。现有基金实验接口要求净值日期和二元收益目标，不能拿来评估没有日期的三类人工文本标签；`attitude.py` 只补标签语义、原行引用、重复分组和结果交接。训练和交叉验证均由包完成，未使用预训练语言模型或 LLM API。[交叉验证接口](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.cross_val_predict.html)
 
 官方固定测试另用同一 sklearn Pipeline 的 `fit/predict_proba`，因为 `cross_val_predict` 不能表达发布者已有的训练/测试文件划分。新增适配只检查原文件、跨集合重叠、固定参数与测试结果交接；锁、时限、独占写入及失败保存复用原分类运行器。词表和 IDF 只在训练文件学习，遵循 sklearn 的[数据泄漏说明](https://scikit-learn.org/stable/common_pitfalls.html#data-leakage)，不增加训练框架或依赖。

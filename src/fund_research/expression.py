@@ -8,6 +8,8 @@ unresolved 保留在覆盖统计中，不当作负类；训练各类至少三条
 评分复用 sklearn，词表/IDF/分类器只在训练资料拟合，理由与来源元数据不入模。
 可显式选择 balanced 类别权重；只按确定训练标签计算，由 sklearn 负责加权拟合，
 训练频率基线不加权，结果记录该选项与实际训练权重以区分方法。
+candidate_set="include_complement" 可追加共享的固定ComplementNB，保留原两个
+对照与词表记录；该比较不允许同时启用balanced，以免隐式叠加方法变化。
 返回候选分数、逐例分类与哈希；候选失败保留先前结果，不自动换参数或重跑。
 没有网络、模型导出或文件写入；调用者冻结来源/试标注/方法并保存返回值。
 这些是可见文本的暂定类别，不是人工真值、恐慌强度、基金收益或历史舆情快照。
@@ -79,11 +81,22 @@ def _hash(frame: pd.DataFrame) -> str:
 
 
 def evaluate_expression_split(
-    train: pd.DataFrame, test: pd.DataFrame, *, class_weight: Literal["balanced"] | None = None
+    train: pd.DataFrame,
+    test: pd.DataFrame,
+    *,
+    class_weight: Literal["balanced"] | None = None,
+    candidate_set: str = "default",
 ) -> dict:
     """消费固定日期划分，只评价暂定分类标签；没有基金收益或前向推理入口。"""
     if class_weight is not None and class_weight != "balanced":
         raise ValueError("类别权重仅允许 None 或 balanced")
+    if candidate_set not in ("default", "include_complement"):
+        raise ValueError("未知的投资表达候选集合")
+    if candidate_set == "include_complement" and class_weight is not None:
+        raise ValueError("ComplementNB对照不能同时改变类别权重")
+    candidates = CANDIDATES + (
+        ("char_tfidf_complement",) if candidate_set == "include_complement" else ()
+    )
     train, test = _frame(train), _frame(test)
     if train.source_date.max() >= test.source_date.min():
         raise ValueError("训练与测试日期必须严格分开，同日不能跨集合")
@@ -107,6 +120,7 @@ def evaluate_expression_split(
         "auto_adoption": False,
         "labels": LABELS.copy(),
         "classifier_class_weight": class_weight,
+        "candidate_set": candidate_set,
         "training_class_weights": dict(zip(LABELS, weights.tolist(), strict=True)),
         "train_sha256": _hash(train),
         "test_sha256": _hash(test),
@@ -125,7 +139,7 @@ def evaluate_expression_split(
         "candidates": [],
     }
     with threadpool_limits(limits=1):
-        for name in CANDIDATES:
+        for name in candidates:
             candidate = {
                 "name": name,
                 "status": "running",
@@ -180,7 +194,7 @@ def evaluate_expression_split(
                         scoring.itertuples(), predicted, probabilities, strict=True
                     )
                 ]
-                if name == "char_tfidf_logistic":
+                if name in ("char_tfidf_logistic", "char_tfidf_complement"):
                     vectorizer = estimator.named_steps["text"]
                     candidate["vocabulary_size"] = len(vectorizer.vocabulary_)
                     candidate["vocabulary_sha256"] = sha256(

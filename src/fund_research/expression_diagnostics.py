@@ -12,6 +12,7 @@ build_diagnostic_candidate 可在原Pipeline上仅将字符范围改为1–4；e
 通过显式 candidate_set="include_unigrams" 增加该固定对照，默认候选保持原样。
 此变更同时影响TF-IDF归一化后的权重，不能将比较结果直接归因于某个单字。
 include_complement 则保留原2–4字TF-IDF，只将分类器替换为现成ComplementNB；
+该估计器由共享 attitude.build_candidate 创建，避免与后续评价重复定义。
 它与单字变更分别比较，不将两个变化隐式叠加，也不使用重采样或自定义概率公式。
 """
 
@@ -25,7 +26,6 @@ import pandas as pd
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.metrics import accuracy_score, f1_score, log_loss, make_scorer, recall_score
 from sklearn.model_selection import TimeSeriesSplit, cross_validate
-from sklearn.naive_bayes import ComplementNB
 from threadpoolctl import threadpool_limits
 
 from .attitude import CANDIDATES, build_candidate
@@ -46,12 +46,6 @@ SCORING = {
 def build_diagnostic_candidate(name):
     if name == "char_1_4_tfidf_logistic":
         return build_candidate("char_tfidf_logistic").set_params(text__ngram_range=(1, 4))
-    if name == "char_tfidf_complement":
-        return build_candidate("char_tfidf_logistic").set_params(
-            classifier=ComplementNB(
-                alpha=1.0, force_alpha=True, fit_prior=True, class_prior=None, norm=False
-            )
-        )
     return build_candidate(name)
 
 
