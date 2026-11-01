@@ -7,6 +7,8 @@ run_attitude_research.main，复用独占记录、文件锁、硬时限和失败
 不下载、重选样本、补标注、读取净值或调用 LLM；真实材料和标注留在忽略目录。
 可由冻结清单引用独立 variant_protocol 声明 balanced 权重；核对基础协议、
 样本/标签和旧结果后才传递冻结选项，不改写基础协议或默认分类设置。
+source_dir/protocol_path 可显式选择新标注集合；运行目录与输入目录分别指定，
+每个集合仍以自己的采样前冻结、标注哈希和预检身份校验，默认保持原试验。
 """
 
 import json
@@ -26,15 +28,16 @@ DATA = ROOT / "data/research/expression-pilot"
 PROTOCOL = "config/expression-pilot-protocol.toml"
 
 
-def load_samples(freeze_path=None):
-    freeze_path = DATA / "run-freeze.json" if freeze_path is None else Path(freeze_path)
+def load_samples(freeze_path=None, *, source_dir=None, protocol_path=PROTOCOL):
+    source = DATA if source_dir is None else Path(source_dir)
+    freeze_path = source / "run-freeze.json" if freeze_path is None else Path(freeze_path)
     freeze = prior.strict_json(freeze_path.read_bytes())
     files = {
         name: prior.checked_bytes(ROOT / name, digest) for name, digest in freeze["files"].items()
     }
-    prefix = str(DATA.relative_to(ROOT))
+    prefix = str(source.resolve().relative_to(ROOT))
     required = {
-        PROTOCOL,
+        protocol_path,
         "src/fund_research/expression.py",
         "src/fund_research/attitude.py",
         "autoresearch/classic-261028-2237/run_expression_research.py",
@@ -48,10 +51,10 @@ def load_samples(freeze_path=None):
         ),
     }
     prior.require(required <= files.keys(), "缺少试标注分类冻结绑定")
-    protocol = tomllib.loads(files[PROTOCOL].decode())
+    protocol = tomllib.loads(files[protocol_path].decode())
     before = prior.strict_json(files[f"{prefix}/sample-freeze.json"])
     prior.require(
-        before["protocol_sha256"] == sha256(files[PROTOCOL]).hexdigest(), "采样前协议改变"
+        before["protocol_sha256"] == sha256(files[protocol_path]).hexdigest(), "采样前协议改变"
     )
     prior.require(
         before["samples_sha256"] == sha256(files[f"{prefix}/samples.json"]).hexdigest(),
@@ -118,18 +121,22 @@ def load_samples(freeze_path=None):
     return (train, test), freeze
 
 
-def main(data_dir=None):
+def main(data_dir=None, *, source_dir=None, protocol_path=PROTOCOL):
     data = DATA if data_dir is None else Path(data_dir)
     options = {}
+    provenance = {}
 
     def load():
-        frames, freeze = load_samples(data / "run-freeze.json")
+        frames, freeze = load_samples(
+            data / "run-freeze.json", source_dir=source_dir, protocol_path=protocol_path
+        )
         options.update(freeze.get("expression_options", {}))
+        provenance["development_reuse"] = freeze.get("evaluation_status") == "development_reuse"
         return frames, freeze
 
     def evaluate(frames):
         result = expression.evaluate_expression_split(*frames, **options)
-        if options:
+        if options or provenance.get("development_reuse"):
             result["evaluation_status"] = "development_reuse"
         return result
 

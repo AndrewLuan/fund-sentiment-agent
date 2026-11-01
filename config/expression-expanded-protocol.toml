@@ -1,0 +1,53 @@
+# 扩充训练语境；抽样先于新标注，沿用原可见范围、类别和已见测试集合。
+[source]
+events = "data/research/v2ex-text/events.jsonl"
+events_sha256 = "d3f26f53ac5298b02d8e0dddd0b8a5e766f642dabacc0ab487236caeebcadfd2"
+selection_events = "data/research/v2ex-relevance/events.jsonl"
+selection_events_sha256 = "b98213e1ffb25064dcbe001c472d2e4a0f56fb3d7d5b8f9dce4229146ac0ec62"
+original_samples = "data/research/expression-pilot/samples.json"
+original_samples_sha256 = "e3a06eb8626e437e6a4fd5849a5d3aaebabe94303188a4256bde4f2a26ebaee1"
+original_annotations = "data/research/expression-pilot/annotations.json"
+original_annotations_sha256 = "03a62cabc0cbed81577cd13feca913812a2dc932ce20b92d0eef96aa3eed741a"
+text_scope = "First1000 Unicode codepoints of exact main title-newline-body for annotation and classifier; images and links not read."
+temporal_integrity = "unverified_archive_assumption"
+deduplicate = false
+
+[sampling]
+unit = "main event; exclude all60 original pilot topic IDs, not repeated text"
+last_training_date = "2020-09-08"
+date = "assumed_source_available_at converted to Asia/Shanghai"
+selected_count = 48
+rejected_count = 12
+order = "Each stratum sorted by SHA256(expression-expansion:topic_id), then take fixed count"
+prior_read_qa = "Retain and report overlap with prior20 topic QA; training material need not be unseen"
+selection_signals = "No returns, classifier scores, labels or predicted success"
+unknown_policy = "Keep unresolved; no replacement or relabeling based on fit"
+
+[annotation]
+method = "Current Codex session provisional source-only labels; no external LLM or fund NAV input. Not independent human ground truth."
+labels = ["finance_other", "investor_expression", "nonfinancial"]
+investor_expression = "Visible author investment view,emotion,own completed action or intended allocation/trade in financial assets;includes uncertainty and past actions if attributed. Does not mean panic or next-day prediction."
+finance_other = "Finance-related access/tools/method education,neutral questions,reporting or dominant product/referral promotion without a qualifying author investor expression."
+nonfinancial = "Recruiting,employee compensation,consumer products/disputes or other non-investment purpose; incidental asset/fund words do not change purpose."
+unresolved = "If visible scope cannot support a category,use unresolved with reason;retain record but exclude from classifier fitting/scoring,report coverage;never replace sample."
+metadata = "Record speaker,asset_scope and concise reason; not model inputs. Author action is not automatically current attitude; promotion dominates when document is solicitation."
+returns_labels = false
+historical_snapshot_export = false
+
+
+[evaluation]
+split = "Original45 training plus60 newly selected pre-boundary rows; original15 test unchanged. All same date stays in original date region."
+mode = "development_reuse_provisional_classification"
+minimum_train_per_class = 3
+cross_split_duplicate_text_or_topic = "fail without silently dropping or moving rows"
+candidates = ["training_prior", "char_tfidf_logistic"]
+parameters = "Original fixed attitude.build_candidate; class_weight=None, char2-4,min_df2,max_features20000,C1,lbfgs,max_iter2000. No balanced weighting or threshold tuning."
+hypothesis = "More pre-boundary finance-context training labels may improve recognition on identical already-seen test rows; not an independent validation."
+references = ["new_training_frequency", "saved_original_unweighted_model_on_same_test"]
+primary_metric = "macro_f1"
+secondary_metrics = ["investor_expression_precision", "investor_expression_recall", "accuracy", "log_loss", "confusion_matrix"]
+max_seconds = 1200
+parameter_search = false
+model_export = false
+auto_adoption = false
+fund_return_prediction = false

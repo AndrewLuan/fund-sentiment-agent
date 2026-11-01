@@ -168,3 +168,14 @@ def test_expression_array_files_and_annotation_identity(tmp_path, monkeypatch, m
         assert test.topic_id.tolist() == [2]
         assert freeze["method_id"] == "synthetic"
         assert freeze.get("expression_options", {}) == extra.get("expression_options", {})
+        # 明确的新来源不能意外读取默认旧集合；协议也必须在冻结清单中。
+        monkeypatch.setattr(expression_driver, "DATA", tmp_path / "unrelated-default")
+        (alternate_train, alternate_test), _ = expression_driver.load_samples(
+            data / "run-freeze.json", source_dir=data, protocol_path=expression_driver.PROTOCOL
+        )
+        assert alternate_train.equals(train)
+        assert alternate_test.equals(test)
+        with pytest.raises(ValueError, match="缺少试标注分类冻结绑定"):
+            expression_driver.load_samples(
+                data / "run-freeze.json", source_dir=data, protocol_path="unfrozen.toml"
+            )
