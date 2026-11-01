@@ -106,3 +106,7 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 离线扫描复用标准 `gzip/json/hashlib`，候选计数复核使用pandas。现有CSV档案入口不能表示主题正文、嵌套补充和各自时间，因此新增 `forum_archive`，用Pydantic校验这些字段，再用pandas聚合，不重写下载器或JSON解析器。`run_forum_text_research.py` 只补固定来源和共同日期交接，实际训练、时间折、TF-IDF及评分调用原有 `run_text_baseline_research.evaluate`。[来源范围与局限](historical-sentiment.md#v2ex-原始主题归档)和[调用边界](usage.md#研究原始论坛归档)分别记录，原始文件保持在忽略目录。
 
 标题范围研究继续使用该适配器，只增加显式字段、节点及标准库 `re` 标题筛选。不同候选范围通过协议路径交给同一入口；分折参数传入原有 sklearn `TimeSeriesSplit` 封装，不复制训练循环或新增分折实现。规则变化和分折变化分别留存协议，默认行为保持原配置。
+
+### 投资表达概率的日频接入
+
+`expression_features` 直接调用共享 ComplementNB、`predict_proba`、原论坛日频聚合与 pandas均值，不重写分类或数量统计。新增约束是分类训练截止、同样的文本前缀、主帖范围与逐条来源概率交接；它不补全网情绪或删除低分材料。收益评估仍调用 `text_baseline.evaluate_development`，只增加显式 `expression_` 数值列和 sklearn原生 `test_size` 参数传递。旧词典运行器硬编码708个样本和特定词典列，无法接收本轮新日期，因此新增来源/冻结薄适配；文件锁、1200秒时限和独占结果保存复用 `run_attitude_research.main`。三组价格模型及评分均为已有实现。

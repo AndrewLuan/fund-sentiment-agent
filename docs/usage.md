@@ -409,3 +409,11 @@ result = count_lexicon_texts(
 `evaluate_training(frame, candidate_set="include_complement")` 保留原2–4字TF-IDF，增加固定 `ComplementNB` 对照，复用同一运行器、时间折和评分。[协议](../config/expression-complement-protocol.toml)与实际结果位于 `data/research/expression-complement/`；该选项不包含单字变更。训练期开发判据通过只允许进一步评价，不能直接导出或采用模型。
 
 后续日期评价可调用 `expression.evaluate_expression_split(train, test, candidate_set="include_complement")`，继续使用同一来源加载与分类评分。此选项不能与 `class_weight="balanced"` 组合；独立变更协议须声明 `classifier.candidate_set`，运行清单必须一致。[后续评价协议](../config/expression-complement-later-protocol.toml)复用原105条训练和60条后续材料，结果在 `data/research/expression-complement-later/`。ComplementNB构造移至共享 `attitude.build_candidate`，原发布者态度研究的默认候选不变。
+
+## 投资表达特征与基金回测
+
+`expression_features.prepare_daily(train, events)` 复用固定 ComplementNB 和 `daily_forum_text`，仅处理晚于分类训练截止的main原文前1,000字符。返回逐帖概率、原文引用和按日的 `expression_log_posts`、`expression_probability_mean`，保留重复，不填无记录日。分类器输出不是看空或恐慌评分。
+
+`autoresearch/classic-261028-2237/run_expression_financial.py` 分两阶段复用现有独占运行器：`prepare(data_dir)` 先准备特征，`main(data_dir)` 再读取已冻结的特征结果、净值与折身份，调用原数值评估器。两阶段各使用新目录和冻结清单；失败不重跑。`text_baseline.make_folds/evaluate_development` 可显式传入 `validation_dates`，对应 sklearn `TimeSeriesSplit.test_size`；默认None保持旧切分，gap和目标purge不变。额外数值列支持明确的 `expression_` 前缀。
+
+[固定协议](../config/expression-financial-protocol.toml)与实际结果位于 `data/research/expression-financial/`。本轮267个共有日期、两个各60日验证窗口，共480个四基金验证案例；未优于相同日期的价格对照，因此不采用。来源时间仍是假设，结果只属开发回测。

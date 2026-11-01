@@ -3,13 +3,16 @@
 不读取真实标题或价格，不改变分类器参数；计算入口仅在失败留存测试中替换。
 新任务复用入口时，计算前异常的失败文件也须保留调用方声明的任务名。
 投资表达变更协议覆盖独立balanced和ComplementNB选项，混用或清单不符须拒绝。
+收益薄适配用合成净值检查来源日期、晚到拒绝和无记录日不补齐，失败保留已完成候选。
 """
 
 import json
 from hashlib import sha256
 
+import pandas as pd
 import pytest
 import run_attitude_research as driver
+import run_expression_financial as financial_driver
 import run_expression_research as expression_driver
 
 
@@ -191,3 +194,79 @@ def test_expression_array_files_and_annotation_identity(tmp_path, monkeypatch, m
             expression_driver.load_samples(
                 data / "run-freeze.json", source_dir=data, protocol_path="unfrozen.toml"
             )
+
+
+@pytest.fixture
+def financial_inputs():
+    nav = pd.DataFrame(
+        [
+            {"fund_code": code, "nav_date": day, "unit_nav": 1 + i / 100}
+            for code in ("000001", "000002")
+            for i, day in enumerate(pd.date_range("2020-01-01", periods=20))
+        ]
+    )
+    daily = pd.DataFrame(
+        [
+            {
+                "source_date": "2020-01-10",
+                "base_nav_date": "2020-01-11",
+                "assumed_available_at": "2020-01-11T12:00:00+08:00",
+                "event_count": 2,
+                "daily_text": "原文重复 原文重复",
+                "source_row_present": True,
+                "expression_log_posts": 1.0986122886681098,
+                "expression_probability_mean": 0.4,
+            }
+        ]
+    )
+    protocol = {
+        "cohort": {
+            "fund_codes": ["000001", "000002"],
+            "reserved_from": "2021-01-01",
+            "last_target_date": "2020-01-20",
+        },
+        "source": {"last_training_date": "2020-01-01"},
+    }
+    return nav, daily, protocol
+
+
+def test_expression_financial_exact_date_join(financial_inputs):
+    samples = financial_driver.build_samples(*financial_inputs)
+    assert len(samples) == 2
+    assert samples.base_nav_date.dt.strftime("%Y-%m-%d").tolist() == ["2020-01-11"] * 2
+    assert samples.target_nav_date.dt.strftime("%Y-%m-%d").tolist() == ["2020-01-12"] * 2
+    assert samples.expression_probability_mean.eq(0.4).all()
+
+
+@pytest.mark.parametrize("change", ["late", "training", "next_day", "zero", "reserved"])
+def test_expression_financial_invalid_scope_rejected(financial_inputs, change):
+    nav, daily, protocol = financial_inputs
+    if change == "late":
+        daily["assumed_available_at"] = "2020-01-12T00:00:00+08:00"
+    elif change == "training":
+        protocol["source"]["last_training_date"] = "2020-01-10"
+    elif change == "next_day":
+        daily["base_nav_date"] = "2020-01-12"
+    elif change == "zero":
+        daily["event_count"] = 0
+    else:
+        protocol["cohort"]["reserved_from"] = "2020-01-15"
+    with pytest.raises(ValueError):
+        financial_driver.build_samples(nav, daily, protocol)
+
+
+def test_expression_financial_failure_retains_completed_candidates(monkeypatch):
+    outputs = iter(
+        [
+            {"status": "completed", "oof_predictions": [{"fund_code": "synthetic"}]},
+            {"status": "partial", "oof_predictions": [{"fund_code": "partial"}]},
+        ]
+    )
+    monkeypatch.setattr(
+        financial_driver.baseline, "evaluate_development", lambda *args, **kwargs: next(outputs)
+    )
+    result = financial_driver.evaluate_financial(object())
+    assert result["status"] == "failed"
+    assert len(result["candidates"]) == 2
+    assert result["candidates"][0]["oof_predictions"][0]["fund_code"] == "synthetic"
+    assert result["candidates"][1]["oof_predictions"][0]["fund_code"] == "partial"

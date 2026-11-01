@@ -1,13 +1,14 @@
 """功能概述：原始日频文本与价格的内存研究原型，仅用合成数据验证接口。
 
-数值扩展：extra_numeric_columns 显式保留 lex_ 前缀特征，只用于 include_text=False；
+数值扩展：extra_numeric_columns 显式保留 lex_ 或 expression_ 前缀特征，只用于 include_text=False；
 允许 NaN 留给训练折内 imputer，拒绝无穷值和元数据列。默认文本路径保持原行为。
 estimator 可显式选择现有固定参数 HGB，仅用于数值输入；结果保存估计器与参数，
 各折仍新建同一 Pipeline。默认 logistic 与旧文本研究兼容，不支持文本转稠密后喂树。
 主要职责：build_pipeline 组合现有价格预处理与 sklearn 字符 TF-IDF；
 validate_samples 校验每日原文、来源行、基金日期及原价格标签，不补缺失或去重；
 make_folds 沿用 base_nav_date 分组 TimeSeriesSplit(gap=1) 和训练标签 purge，
-只处理调用者提供的开发样本，不创建新留出；evaluate_development 为每折新建
+validation_dates 可显式传给 sklearn 的 test_size，默认None保持原切分；最少训练
+日期与目标purge不变。只处理调用者提供的开发样本，不创建新留出；evaluate_development 为每折新建
 Pipeline，训练折拟合全部预处理，保存 OOF、来源输入哈希和训练词表/IDF指纹。
 ConvergenceWarning 或其他拟合错误保留为失败；此前完成折的案例保留，部分成功
 不计算完整验证分数。_text_diagnostics 只在成功拟合后记录词表及验证零向量比例。
@@ -112,12 +113,14 @@ def validate_samples(
     if (
         not isinstance(extra_numeric_columns, tuple)
         or any(
-            not isinstance(name, str) or not name.startswith("lex_") or name in REQUIRED
+            not isinstance(name, str)
+            or not name.startswith(("lex_", "expression_"))
+            or name in REQUIRED
             for name in extra_numeric_columns
         )
         or len(set(extra_numeric_columns)) != len(extra_numeric_columns)
     ):
-        raise ValueError("额外数值特征须为不重复的 lex_ 列名元组")
+        raise ValueError("额外数值特征须为不重复的 lex_ 或 expression_ 列名元组")
     missing = set(REQUIRED + list(extra_numeric_columns)) - set(samples.columns)
     if missing:
         raise ValueError(f"开发样本缺少字段: {sorted(missing)}")
@@ -171,6 +174,7 @@ def make_folds(
     *,
     n_splits: int = 3,
     min_train_dates: int = 20,
+    validation_dates: int | None = None,
     extra_numeric_columns: tuple[str, ...] = (),
 ) -> list[tuple[pd.DataFrame, pd.DataFrame]]:
     """复用现有日期分组与 purge 规则；传入集合全部为开发资料，不重做80/20。"""
@@ -179,8 +183,10 @@ def make_folds(
         raise ValueError("n_splits 必须为不小于2的整数")
     if type(min_train_dates) is not int or min_train_dates < 1:
         raise ValueError("min_train_dates 必须为正整数")
+    if validation_dates is not None and (type(validation_dates) is not int or validation_dates < 1):
+        raise ValueError("validation_dates 必须为正整数或None")
     dates = np.sort(frame["base_nav_date"].unique())
-    splitter = TimeSeriesSplit(n_splits=n_splits, gap=1)
+    splitter = TimeSeriesSplit(n_splits=n_splits, gap=1, test_size=validation_dates)
     folds = []
     for train_indices, validation_indices in splitter.split(dates):
         validation_start = pd.Timestamp(dates[validation_indices[0]])
@@ -219,6 +225,7 @@ def evaluate_development(
     *,
     n_splits: int = 3,
     min_train_dates: int = 20,
+    validation_dates: int | None = None,
     include_text: bool = True,
     extra_numeric_columns: tuple[str, ...] = (),
     estimator: str = "logistic",
@@ -232,6 +239,7 @@ def evaluate_development(
         frame,
         n_splits=n_splits,
         min_train_dates=min_train_dates,
+        validation_dates=validation_dates,
         extra_numeric_columns=extra_numeric_columns,
     )
     input_columns = (
@@ -261,6 +269,7 @@ def evaluate_development(
             "group_by": "base_nav_date",
             "gap": 1,
             "n_splits": n_splits,
+            "validation_dates": validation_dates,
             "purge_rule": "train.target_nav_date < validation.first_base_nav_date",
             "new_holdout_created": False,
         },

@@ -4,6 +4,7 @@
 跨界标签 purge，检查训练折词表/IDF 与价格缩放不读验证折，验证同样本价格对照、
 概率类别映射、收敛警告及空词表的失败记录。词表审计通过 sklearn 原方法采样，
 不会改参数或按合成结果选择候选。断言关注泄漏与失败保留，不验证真实预测能力。
+固定验证窗口与expression_列复用同一时间切分，检查同日四基金不分开和purge。
 数值 HGB 扩展沿用相同训练折检查，并核对原固定树参数与文本/未知估计器拒绝。
 代码库关系：importlib 仅载入相邻 text_baseline.py；所有拟合使用本文件合成数据，
 价格特征和评分复用 experiment，测试不读取真实 NAV、语料、冻结或历史结果。
@@ -456,3 +457,39 @@ def test_tree_reuses_existing_pipeline_parameters():
         pipeline.named_steps["classifier"].get_params()
         == experiment._pipeline("hist_gradient_boosting").named_steps["classifier"].get_params()
     )
+
+
+def test_fixed_validation_windows_and_expression_columns(synthetic):
+    synthetic["expression_probability_mean"] = np.linspace(0.1, 0.9, len(synthetic))
+    columns = ("expression_probability_mean",)
+    folds = driver.make_folds(
+        synthetic,
+        n_splits=2,
+        min_train_dates=100,
+        validation_dates=30,
+        extra_numeric_columns=columns,
+    )
+    for train, validation in folds:
+        assert validation.base_nav_date.nunique() == 30
+        assert validation.groupby("base_nav_date").size().eq(4).all()
+        assert train.target_nav_date.max() < validation.base_nav_date.min()
+        assert train.base_nav_date.nunique() >= 100
+    result = driver.evaluate_development(
+        synthetic,
+        n_splits=2,
+        min_train_dates=100,
+        validation_dates=30,
+        include_text=False,
+        extra_numeric_columns=columns,
+    )
+    assert result["status"] == "completed"
+    assert len(result["oof_predictions"]) == 240
+    assert result["split"]["validation_dates"] == 30
+    with pytest.raises(ValueError, match="训练日期不足"):
+        driver.make_folds(synthetic, n_splits=2, min_train_dates=160, validation_dates=30)
+
+
+@pytest.mark.parametrize("value", [True, 0, -1, 3.5, "30"])
+def test_invalid_validation_window_rejected(synthetic, value):
+    with pytest.raises(ValueError, match="validation_dates"):
+        driver.make_folds(synthetic, validation_dates=value)

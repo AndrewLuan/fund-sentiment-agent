@@ -1,0 +1,54 @@
+# 投资表达数值特征的固定档案开发回测；分类和金融结果分别记录。
+[source]
+training = "data/research/expression-training-diagnostics/train.json"
+training_sha256 = "b4ccad76926b7b48ca42f2410dc27b52bc66037f6c95b17bd4ce452c16420f24"
+events = "data/research/v2ex-text/events.jsonl"
+events_sha256 = "d3f26f53ac5298b02d8e0dddd0b8a5e766f642dabacc0ab487236caeebcadfd2"
+assessment = "data/research/v2ex-topic-archive/assessment.json"
+assessment_sha256 = "43cf6a50c9c30acc6bdd26f0bd0fd4b79fc076f44503579c47db9710b7b1ad9f"
+last_training_date = "2020-09-08"
+post_cutoff_main_rows = 1290
+training_scope = "105 original rows,101 resolved; no later60 or old15 evaluation labels"
+classifier = "Fixed shared char2-4 TF-IDF ComplementNB alpha1,force_alphaTrue,fit_priorTrue,class_priorNone,normFalse"
+text_scope = "First1000 Unicode codepoints of each original main event; same scope as classifier labels"
+selection = "All existing broad-rule main events strictly after classifier training cutoff; no threshold, relabel, or dedup"
+chronology = "unverified_archive_assumption"
+prior_exposure = "Archive and financial dates are development data; classifier was chosen using later provisional labels. No independent validation."
+
+[features]
+activity = "log1p(number of main records); repeated records retained"
+expression = "Arithmetic mean of raw classifier p(investor_expression); uncalibrated score, not panic or bearishness"
+aggregation = "Original main text prefixes retained per source date; no supplement, empty-date fill, forward-fill or hard classifier filter"
+base_date = "Exact next natural day after Asia/Shanghai source version date"
+availability = "Assume noon on base date, cutoff23h; no assertion that historical version was actually available"
+
+[cohort]
+nav = "data/research/initial-cohort/nav.csv"
+nav_sha256 = "09f2c4ff8997e4e200b844bf1c346b6139fbe35ccf1f9236c66a4463278099e1"
+fund_codes = ["000001", "000051", "110022", "161725"]
+last_target_date = "2022-10-24"
+reserved_from = "2026-01-01"
+expected_common_dates = 267
+expected_cases = 1068
+mapping = "Shared general forum feature across four funds, not holdings-linked or independent opinions"
+target = "Existing next official unit NAV return>0; no dividend-adjusted total return"
+
+[evaluation]
+mode = "development_only"
+folds = { n_splits = 2, min_train_dates = 120, validation_dates = 60 }
+candidates = { price_only = [], price_plus_activity = ["expression_log_posts"], price_plus_activity_and_expression = ["expression_log_posts", "expression_probability_mean"] }
+gap_dates = 1
+purge = "train.target_nav_date < validation.first_base_nav_date"
+expected_oof_cases = 480
+expected_oof_dates = 120
+estimator = "Existing fixed numeric Pipeline: train-fold imputation,scaling,LogisticRegression C1,lbfgs,max_iter2000; no new trainer"
+hypothesis = "Expression intensity may add information beyond price and discussion quantity; no assumed return sign"
+primary_metric = "Brier score, date grouped; lower is better"
+secondary_metrics = ["direction_accuracy", "per_fund", "per_fold", "probability_diagnostics"]
+development_criterion = "Expression candidate Brier must be below same-date frequency,price-only,and price-plus-activity references; otherwise no benefit established. No automatic adoption even if improved."
+threshold = 0.5
+parameter_search = false
+threshold_search = false
+max_seconds_per_stage = 1200
+model_export = false
+auto_adoption = false
