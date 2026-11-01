@@ -423,3 +423,5 @@ result = count_lexicon_texts(
 ### 当前亏损焦虑的源文本预检
 
 [标注协议](../config/loss-distress-annotation-protocol.toml)为原105条训练材料新增独立字段 `loss_distress`（present/absent/unresolved）和 `exit_state`，不替换原分类标签。`data/research/loss-distress-training/` 保存事前冻结、七批原行号标注、合并标签与数量预检；每行绑定原文SHA256，并保留理由。此集合目前只有2条正例，两个时间训练折均不满足每类至少3条，不能送入分类或收益拟合。新增材料须另存抽样协议；当前标签不得回填为历史舆情快照。
+
+另行冻结并完成的90条分层补样及30条早期候选分别位于 `data/research/loss-distress-expansion/`、`data/research/loss-distress-early-census/`。后者的 `combined-annotations.json` 保存全部225条及原集合/行号，`preflight.json` 保存新日期折和类别数。独立投影的 `data/research/loss-distress-diagnostics/train.json` 保留225条、其中215条确定标签；对应[诊断协议](../config/loss-distress-diagnostics-protocol.toml)已固定，拟合实现和结果尚未完成。旧105条不足的预检结果不覆盖。

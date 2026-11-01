@@ -1,0 +1,31 @@
+# 完整读取早期尚未标注的关键词候选，不按标签补齐人数。
+[source]
+events = "data/research/v2ex-text/events.jsonl"
+events_sha256 = "d3f26f53ac5298b02d8e0dddd0b8a5e766f642dabacc0ab487236caeebcadfd2"
+original = "data/research/expression-training-diagnostics/train.json"
+original_sha256 = "b4ccad76926b7b48ca42f2410dc27b52bc66037f6c95b17bd4ce452c16420f24"
+expansion = "data/research/loss-distress-expansion/samples.json"
+expansion_sha256 = "fedfbfa0e015c9345366335fc9088b7f30262926a29c3ed03ea8f63b1d9ffc49"
+annotation_protocol = "config/loss-distress-annotation-protocol.toml"
+annotation_protocol_sha256 = "dacb778515435a67b444bbec9ae60751125cfdb30f29f9e2910353d0c048014c"
+parent_sampling_protocol = "config/loss-distress-expansion-protocol.toml"
+parent_sampling_protocol_sha256 = "028277cba14ecdd7a743789280e89b16fe014f941f08bcd14c934bd8c42cebfe"
+temporal_integrity = "unverified_archive_assumption"
+deduplicate = false
+
+[selection]
+unit = "All main events through2016-05-03 Asia/Shanghai source date, excluding already selected105+90 topic IDs"
+keyword_regex = "熊|亏|套牢|爆仓|割肉|清仓|跑路|暴跌|崩盘|回本|止损|快跑|恐慌"
+text_scope = "Same first1000 Unicode codepoints; no links or images"
+count = "All remaining matches; expected30 from prior source census, no truncation or replacement"
+order = "source_date then topic_id then original event index"
+selection_signals = "Source fields only; no labels, model scores or financial returns"
+
+[assessment]
+annotation = "Same frozen loss_distress and exit_state definitions; do not broaden labels to meet class counts"
+fit = false
+financial_outcomes = false
+minimum_per_training_class = 3
+temporal_check = "Recompute two date folds including unknown rows on full combined inputs, same TimeSeriesSplit2 gap1; report any boundaries changed by extra dates"
+stop_condition = "If either train fold still lacks3 positives, stop fitting this narrow classifier on this corpus; use the labels as qualitative cases and consider a different source. Do not keep changing this keyword rule or temporal split to pass."
+scope = "Own-loss distress is an auxiliary narrow hypothesis; failure cannot reject broader exit warnings or contrarian sentiment hypothesis"

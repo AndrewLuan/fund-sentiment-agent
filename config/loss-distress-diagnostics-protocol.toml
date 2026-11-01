@@ -1,0 +1,41 @@
+# 仅评价暂定亏损焦虑标签的可学习性，拟合前再冻结实际实现。
+[source]
+path = "data/research/loss-distress-diagnostics/train.json"
+sha256 = "083e62b18a47eb4a0c6ac62d82a924302db888abada044386655447e101404ca"
+rows = 225
+resolved_rows = 215
+last_training_date = "2020-09-08"
+labels = ["absent", "present"]
+unresolved = "Retain10 rows in date partition and coverage; exclude only from fitting and scoring"
+annotation_path = "data/research/loss-distress-early-census/combined-annotations.json"
+annotation_sha256 = "9e0881e00adeee311708e95e68f25706f15607fa89d2b2e1dae737596e3de9ba"
+text_scope = "Exact previously annotated first1000 Unicode codepoints"
+source_chronology = "unverified_archive_assumption"
+sampling = "Existing105 plus stratified90 plus complete remaining early keyword30; enriched development sample, not natural prevalence"
+label_status = "Current Codex provisional source interpretations, not independent human ground truth"
+deduplicate = false
+
+[diagnostic]
+n_splits = 2
+gap_dates = 1
+minimum_train_per_class = 3
+partition = "TimeSeriesSplit on all201 unique dates including unresolved; all same-date rows stay together"
+cross_fold_overlap = "Reject same topic or exact text across train and validation; do not silently drop rows"
+candidates = ["training_prior", "char_tfidf_logistic", "char_tfidf_complement"]
+implementation = "Reuse attitude.build_candidate and sklearn cross_validate; fit TF-IDF only within training fold"
+text_parameters = "Existing char2-4,min_df2,max_features20000,lowercaseFalse"
+logistic_parameters = "Existing C1,lbfgs,l1_ratio0,max_iter2000,random_state0,class_weightNone"
+complement_parameters = "Existing alpha1,force_alphaTrue,fit_priorTrue,class_priorNone,normFalse"
+prediction_rule = "Argmax across ordered labels absent,present; no threshold search"
+primary_metric = "Mean fold macro_f1"
+secondary_metrics = ["present_precision", "present_recall", "accuracy", "log_loss", "confusion_matrix"]
+continue_condition = "Mean fold macro_f1 greater than training_prior AND at least one true present prediction in each validation fold; this only allows further research, not adoption"
+full_training = "Optional separate resubstitution diagnostics, never validation"
+max_seconds = 1200
+parameter_search = false
+financial_outcomes = false
+later_evaluation_labels = false
+model_export = false
+auto_adoption = false
+failure_policy = "Preserve completed candidates and failure; no retry or parameter changes within this run"
+run_freeze = "Before fitting bind actual code, protocol, prepared input, source annotation hashes and exact fold identities in a new method/run record"
