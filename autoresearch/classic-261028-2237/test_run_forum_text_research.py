@@ -83,7 +83,7 @@ def test_prior_run_prevents_training(tmp_path, monkeypatch):
 
 def test_exception_preserves_partial_cases(tmp_path, monkeypatch):
     (tmp_path / "run-freeze.json").write_text("{}")
-    monkeypatch.setattr(driver, "load_contract", lambda *a: (object(), {}))
+    monkeypatch.setattr(driver, "load_contract", lambda *a, **k: (object(), {}))
 
     def fail(*args, result_state, **kwargs):
         result_state.update(status="failed", candidates=[{"oof_predictions": [{"p_up": 0.4}]}])

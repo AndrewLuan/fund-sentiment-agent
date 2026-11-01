@@ -376,4 +376,8 @@ result = count_lexicon_texts(
 
 正文与补充分开。正文取源端 `last_modified`；补充取自身创建和父正文修改的较晚时间，防止依据后来正文选择更早补充。标题仅随正文加入，`last_touched` 不参与时间判断。补充没有编辑时间；标题、节点历史版本也未独立核实，因此这些仍是档案假设。`daily_forum_text` 按北京时间聚合，每个有事件日期的文本在下一自然日12点假定可用；无事件日期没有空行，也不前填。重复与原行顺序保留。
 
-[固定论坛协议](../config/v2ex-text-research-protocol.toml)使用原四基金的共同日期。研究入口 `autoresearch/classic-261028-2237/run_forum_text_research.py` 消费已准备的 `data/research/v2ex-text/daily.jsonl`、来源判断和 `run-freeze.json`，重建样本并核对代码、产物、方法及三折身份后，复用现有 TF-IDF、训练和评分。入口不负责下载或自行冻结；已有开始、成功或失败记录时拒绝重跑。研究文件继续留在忽略目录，复现需取得相同来源及对应方法快照，不修改旧冻结哈希来适配新代码。
+[固定论坛协议](../config/v2ex-text-research-protocol.toml)使用原四基金的共同日期。研究入口 `autoresearch/classic-261028-2237/run_forum_text_research.py` 消费已准备的 `data/research/v2ex-text/daily.jsonl`、来源判断和 `run-freeze.json`，重建样本并核对代码、产物、方法及分折身份后，复用现有 TF-IDF、训练和评分。入口不负责下载或自行冻结；已有开始、成功或失败记录时拒绝重跑。研究文件继续留在忽略目录，复现需取得相同来源及对应方法快照，不修改旧冻结哈希来适配新代码。
+
+筛选范围可用 `candidate_fields=("title",)`、`excluded_nodes=(...)`、`excluded_title_pattern=...` 显式调整；默认仍为原标题/正文发现规则。排除正则只看标题，补充不会反过来选择更早的正文；入选主题的原文及重复仍完整保留。返回审计保存实际筛选参数。节点和字面规则不是基金情绪认证，宜同时检查入选及排除的材料。
+
+新实验复用同一 `main(data=Path(...), protocol_path="config/...toml")`，冻结清单须绑定该协议及当前代码。分折数与最少训练日期由协议传入同一个 `make_folds`/`evaluate_development`，默认保持3折/120日。此次[标题范围预检](../config/v2ex-relevance-research-protocol.toml)因首折只有118个训练日而未拟合，另存[两折协议](../config/v2ex-relevance-twofold-protocol.toml)，保留120日门槛、gap与标签purge，未改写旧结果。

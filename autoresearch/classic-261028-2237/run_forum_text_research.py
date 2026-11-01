@@ -3,10 +3,13 @@
 build_samples 从已准备的 daily.jsonl 和固定净值重建同日四基金样本；只用显式
 开发日期和已有 build_features，不补空舆情日。load_contract 验证协议、源准备
 结果、代码和模型样本/日期折哈希，检查真实来源判断仍为 unverified。
+分折数和最少训练日期从冻结协议读取，计划与既有评估入口使用同一参数。
 main 复用 filelock、hard_deadline、evaluate 与独占结果写入，保存失败及部分 OOF。
 调用前需在独立数据目录保存 run-freeze.json；本入口不下载、不自行冻结、筛选
 候选或改变模型参数。原归档由 forum_archive 完整审计后准备，原文不进入 Git。
 没有网络、LLM、正式预测或模型导出，既有历史资料只形成 development_reuse 结果。
+protocol_path 可显式指定新的冻结协议，默认保留原文本协议；新目录和新协议须一起
+传入，协议路径也必须在冻结清单中，避免为新的候选范围复制整个训练入口。
 """
 
 import json
@@ -50,10 +53,10 @@ def build_samples(data: Path, protocol: dict) -> pd.DataFrame:
     return shared.prototype.validate_samples(joined.loc[complete])
 
 
-def load_contract(data: Path = DATA):
+def load_contract(data: Path = DATA, *, protocol_path: str = PROTOCOL):
     contract = json.loads((data / "run-freeze.json").read_text())
     required = {
-        PROTOCOL,
+        protocol_path,
         str(Path(__file__).resolve().relative_to(ROOT)),
         "src/fund_research/forum_archive.py",
         "src/fund_research/experiment.py",
@@ -79,7 +82,7 @@ def load_contract(data: Path = DATA):
         shared.require(
             sha256((ROOT / name).read_bytes()).hexdigest() == expected, f"冻结输入改变: {name}"
         )
-    protocol = tomllib.loads((ROOT / PROTOCOL).read_text())
+    protocol = tomllib.loads((ROOT / protocol_path).read_text())
     # 既有汇总器的保留边界字段别名；值取新协议，未沿用旧新闻实验的日期。
     protocol["cohort"]["existing_reserved_first_base_date"] = protocol["cohort"]["reserved_from"]
     shared.require(protocol == contract["protocol"], "协议与冻结不一致")
@@ -99,7 +102,11 @@ def load_contract(data: Path = DATA):
     shared.require(
         shared.experiment._frame_hash(samples) == contract["model_samples_sha256"], "模型样本改变"
     )
-    folds = shared.prototype.make_folds(samples, n_splits=3, min_train_dates=120)
+    folds = shared.prototype.make_folds(
+        samples,
+        n_splits=protocol["evaluation"]["n_splits"],
+        min_train_dates=protocol["evaluation"]["min_train_dates"],
+    )
     for (train, val), expected in zip(folds, contract["preflight"]["folds"], strict=True):
         for key, frame in (("train", train), ("validation", val)):
             shared.require(
@@ -108,14 +115,14 @@ def load_contract(data: Path = DATA):
     return samples, contract
 
 
-def main(data: Path = DATA):
+def main(data: Path = DATA, *, protocol_path: str = PROTOCOL):
     result = {}
     with FileLock(str(data / "run.lock"), timeout=0):
         shared.require(
             not any((data / p).exists() for p in ("started.json", "result.json", "failure.json")),
             "已有运行记录",
         )
-        samples, contract = load_contract(data)
+        samples, contract = load_contract(data, protocol_path=protocol_path)
         began = time.monotonic()
         shared.prior.write_exclusive(
             data / "started.json",

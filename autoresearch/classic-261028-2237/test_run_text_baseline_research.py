@@ -2,8 +2,9 @@
 
 主要职责：fixture生成价格、来源、审计、方法和冻结；验证身份漂移、完整来源、
 时间守卫、同样本配对、预算失败保留及独占运行。所有文本和价格均现场构造。
+另验证显式两折配置传入两个候选，仍满足120日训练要求及训练标签purge。
 代码库关系：动态载入相邻driver，复用项目特征/指标及已有原型；不读真实NAV、
-语料或实验结果，不运行真实fit，不改生产/冻结文件，不调用网络或模型API。
+语料或实验结果，仅拟合合成资料，不改生产/冻结文件，不调用网络或模型API。
 输入输出与副作用：仅pytest tmp_path持久化；同步FileLock与假时钟测试不启动线程。
 合成中存在2021年额外行仅用于证明先裁剪再build_features，不是解封真实留出。
 """
@@ -450,6 +451,28 @@ def test_deadline_after_returned_candidate_stops_next_fit_and_keeps_cases(frozen
     assert result["error"]["error_type"] == "TimeoutError"
     assert len(result["candidates"][0]["oof_predictions"]) == 1596
     assert result["comparison"] is None
+
+
+def test_explicit_two_folds_used_by_both_candidates_with_label_purge(frozen):
+    project, _, prices = frozen
+    contract = driver.load_frozen_contract(project)
+    contract["protocol"]["evaluation"].update(n_splits=2, min_train_dates=120)
+    daily = {
+        day.date().isoformat(): "合成文字" for day in prices.base_nav_date - np.timedelta64(1, "D")
+    }
+    samples = driver.attach_text(prices, daily, contract["provenance"])
+    expected = driver.prototype.make_folds(samples, n_splits=2, min_train_dates=120)
+    result = driver.evaluate(samples, contract, time.monotonic() + 60)
+    assert result["status"] == "completed"
+    assert len(result["validation_folds"]) == 2
+    for candidate in result["candidates"]:
+        assert len(candidate["folds"]) == 2
+        assert len(candidate["oof_predictions"]) == sum(len(val) for _, val in expected)
+        for fold, (train, val) in zip(candidate["folds"], expected, strict=True):
+            assert fold["train"] == experiment._range(train)
+            assert fold["validation"] == experiment._range(val)
+            assert train.target_nav_date.max() < val.base_nav_date.min()
+            assert train.base_nav_date.nunique() >= 120
 
 
 def test_missing_freeze_and_preexisting_lock_never_fit(tmp_path, monkeypatch):

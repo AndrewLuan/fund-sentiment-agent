@@ -3,6 +3,8 @@
 topic 构造合成原帖，read 写入临时压缩文件并调用真实完整读取入口。重点验证
 补充不能反选早期正文、父正文后改必须推迟候选补充、重复保留、北京时间跨日，
 以及损坏/被质疑/哈希错/超预算档案不能返回可训练集合。无网络和真实收益拟合。
+显式标题过滤另外检查正文偶然提及不入选、投资节点仍可入选、排除规则只作用于
+主题标题/节点而不删除补充，以及过滤后的真实整文件读取仍验证坏行。
 """
 
 import gzip
@@ -161,3 +163,47 @@ def test_naive_event_timestamp_rejected(tmp_path):
     events["assumed_source_available_at"] = events.assumed_source_available_at.dt.tz_localize(None)
     with pytest.raises(ValueError, match="时区"):
         daily_forum_text(events)
+
+
+def test_title_selection_ignores_body_only_keyword_and_keeps_invest_node():
+    row = topic() | {"title": "职业回顾", "content": "公司期权兑换股票基金"}
+    assert topic_events(row, **RULES)
+    assert topic_events(row, **RULES, candidate_fields=("title",)) == []
+    row["node"] = {"name": "invest"}
+    assert len(topic_events(row, **RULES, candidate_fields=("title",))) == 2
+
+
+def test_excluded_node_wins_over_positive_title():
+    row = topic() | {"node": {"name": "jobs"}}
+    assert topic_events(row, **RULES, excluded_nodes=("jobs",)) == []
+
+
+@pytest.mark.parametrize("title", ["基金招聘", "股票 API 数据", "股票api数据"])
+def test_title_exclusion_with_ascii_token_boundary(title):
+    row = topic() | {"title": title, "node": {"name": "invest"}}
+    assert (
+        topic_events(row, **RULES, excluded_title_pattern=r"(?i)招聘|(?<![a-z])api(?![a-z])") == []
+    )
+
+
+def test_exclusion_does_not_remove_matching_words_in_body_or_supplement():
+    row = topic() | {"title": "基金 Capital", "content": "行业招聘变化"}
+    row["supplements"][0]["content"] = "接口的说明"
+    events = topic_events(
+        row, **RULES, excluded_title_pattern=r"(?i)招聘|接口|(?<![a-z])api(?![a-z])"
+    )
+    assert [x["text"] for x in events] == ["基金 Capital\n行业招聘变化", "接口的说明"]
+
+
+@pytest.mark.parametrize("fields", [(), ("supplements",), ("title", "created")])
+def test_future_or_metadata_selection_fields_rejected(fields):
+    with pytest.raises(ValueError, match="候选字段"):
+        topic_events(topic(), **RULES, candidate_fields=fields)
+
+
+def test_reader_applies_and_records_explicit_selection(tmp_path):
+    rows = [topic() | {"title": "招聘基金岗位"}, topic()]
+    events, audit = read(tmp_path, rows, candidate_fields=("title",), excluded_title_pattern="招聘")
+    assert events.line.tolist() == [2, 2]
+    assert audit["selection"]["candidate_fields"] == ["title"]
+    assert audit["source_rows"] == 2 and audit["selected_topics"] == 1

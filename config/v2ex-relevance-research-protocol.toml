@@ -1,0 +1,68 @@
+# 固定标题/投资节点候选与价格的对照；受前轮相关性诊断启发，属于开发改进而非新测试。
+[source]
+repository = "https://huggingface.co/datasets/Dialogue-Model-Research-Group/v2ex"
+revision = "c5e68a003bc53738988b3b44a2134da6e35ce271"
+path = "data/research/v2ex-topic-archive/files/v2ex_topic.jsonl.gz"
+sha256 = "665ce579219d99bec322d2bc0b879b613b1f4b09630410c4c2b8403a239ec1d3"
+expected_rows = 534494
+archive_at = "2022-11-15T23:59:59+00:00"
+archive_at_precision = "repository modification date; end-of-day upper bound, not original collection time"
+retrieved_at = "2026-11-01T17:14:41.501889+00:00"
+temporal_integrity = "unverified"
+candidate_nodes = ["invest"]
+candidate_terms = ["基金", "股票", "白酒", "161725", "008026"]
+candidate_fields = ["title"]
+excluded_nodes = ["jobs", "all4all"]
+excluded_title_pattern = '(?i)招聘|招人|内推|岗位|工程师|接口|基金会|(?<![A-Za-z])API(?![A-Za-z])'
+selection = "Investment node OR fixed keyword in title; reject jobs/marketplace nodes and specified promotional/non-investment title patterns. Body-only hits do not select a topic. Supplements inherit the delayed parent selection. Not certified sentiment or complete recall."
+prior_experiment = "23568e93-6681-4922-ae85-beb8676d412e"
+qa_selection = "Before returns evaluation, read title and first600characters for ten selected and ten rejected prior-candidate topics ordered by SHA256 of relevance-audit:topic_id. Excerpts only, not a precision benchmark."
+deduplicate = false
+missing_days = "No text sample; no zero filling or forward filling; price comparison uses exactly the same remaining dates."
+raw_redistribution = false
+
+[availability]
+mode = "archive_assumption"
+main = "max(created,last_modified); title and node metadata assumed no later than body modification, not independently verified"
+supplement = "max(supplement.created,parent.last_modified); inherit parent selection only after that version is available"
+aggregation = "Join each event text with newline in raw line and part order; retain repetition; main title occurs only in main event."
+source_date = "Asia/Shanghai date of assumed event availability"
+base_date = "exact next natural day, available at 12:00 Asia/Shanghai; evening cutoff 23:00"
+supplement_edits = "No supplement modification timestamp; treating supplement creation as version time is an unverified assumption"
+
+[cohort]
+nav = "data/research/initial-cohort/nav.csv"
+nav_sha256 = "09f2c4ff8997e4e200b844bf1c346b6139fbe35ccf1f9236c66a4463278099e1"
+fund_codes = ["000001", "000051", "110022", "161725"]
+first_base_date = "2015-01-01"
+last_base_date = "2022-10-23"
+last_target_date = "2022-10-24"
+reserved_from = "2026-01-01"
+join = "Crop NAV to last_target_date before existing build_features. Inner-join exact daily base date. Retain only dates with all four fixed funds."
+fund_mapping = "Shared general forum document, not fund-specific or holdings-weighted; repeated across four cases, not four independent opinions."
+
+[candidate]
+hypothesis = "Reducing incidental body-keyword and promotional-topic matches may yield a more useful discussion representation; compare fixed text model against newly matched price and probability baselines. No presumed improvement or contrarian sign."
+names = ["price_only", "price_plus_char_tfidf"]
+implementation = "Reuse text_baseline.evaluate_development; fixed existing TF-IDF char 2-4, min_df 0.01, max_features 5000 and LogisticRegression C=1, lbfgs, max_iter=2000."
+preprocessing = "All vocabulary, IDF and numeric preprocessing fitted only within each training fold."
+truncate_text = false
+parameter_search = false
+
+[evaluation]
+mode = "development_only"
+role = "development_reuse"
+n_splits = 3
+gap = 1
+min_train_dates = 120
+purge = "train.target_nav_date < validation.first_base_nav_date"
+primary_metric = "brier_score"
+weighting = "equal_target_dates"
+references = ["training_up_frequency", "constant_half"]
+threshold = 0.5
+max_seconds = 1800
+threadpool_limit = 1
+new_test_split = false
+promote_automatically = false
+model_export = false
+failure = "Preserve partial output and source/protocol identity; no truncation, sample substitution, parameter change or automatic retry."

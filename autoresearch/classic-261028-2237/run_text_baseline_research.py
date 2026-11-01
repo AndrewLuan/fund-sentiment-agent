@@ -9,6 +9,8 @@
 时间边界：先裁NAV再构造特征，原文按前一自然日严格连接，缺任一来源失败；重复
 保留、不截断。预算覆盖预检和两个候选；原型吞入失败记录的超时也阻止后续拟合。
 来源结构完整和 unverified 时间判断仅允许 archive_assumption/development_reuse。
+evaluate 从显式协议读取 n_splits/min_train_dates，缺省保持3折/120日；计划与实际
+两个候选使用相同参数，日期分组、gap和purge仍由原 text_baseline.make_folds 实现。
 """
 
 from __future__ import annotations
@@ -536,7 +538,9 @@ def evaluate(
 ) -> dict:
     """两个候选使用同样本；外层可持有共享结果，以保留返回前异常时的OOF。"""
     protocol = contract["protocol"]
-    folds = prototype.make_folds(samples, n_splits=3, min_train_dates=120)
+    n_splits = protocol["evaluation"].get("n_splits", 3)
+    min_train_dates = protocol["evaluation"].get("min_train_dates", 120)
+    folds = prototype.make_folds(samples, n_splits=n_splits, min_train_dates=min_train_dates)
     planned = [
         {
             "train": experiment._range(train),
@@ -594,7 +598,10 @@ def evaluate(
         for include_text in (False, True):
             collection.check_time(deadline)
             output = prototype.evaluate_development(
-                samples, n_splits=3, min_train_dates=120, include_text=include_text
+                samples,
+                n_splits=n_splits,
+                min_train_dates=min_train_dates,
+                include_text=include_text,
             )
             complete = output["status"] == "completed"
             candidate = {
