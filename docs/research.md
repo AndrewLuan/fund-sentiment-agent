@@ -218,3 +218,9 @@
 标题候选的 Brier 比同样本价格模型高 0.004228，也未优于频率或恒定概率参照，因此不采用。逐例重算确认指标一致，输入哈希和时间边界通过；没有重训、搜索参数或评分留出期，也没有使用 2026 年净值。该结论只针对这组部分覆盖、历史发布时间未认证的档案开发实验，不能推广为舆情没有预测价值。
 
 研究入口为 [run_holdings_text_research.py](../autoresearch/classic-261028-2237/run_holdings_text_research.py)，使用独占运行记录、防重跑和部分失败留存。结果与来源留在本地 `data/research/cmin-holdings-subset24/`，账本实验为 `ccfe53c0-0bf2-4cb3-a65e-440fba8c390f`，方法为 `8d17f753b9b4b83f173c1f7ce12926dd482ca9b29d5746c276e46da013e0c6fd`。原 25 文件质疑见[历史资料](historical-sentiment.md#季度标题集合的实体归属疑点)。
+
+### 词典特征准备完成
+
+沿用持仓标题子集的 708 个开发日期，固定使用 cnsenti 0.0.7 和已核验金融词典，保留文本及词条重复。四个特征为标题量、token 量、命中词正负平衡及命中率；词典两类重叠词显式采用 `positive_first`。计数约耗时 29.74 秒，2 个日期无标题，6 个日期无极性命中。方向未知保留为缺失值，后续只允许训练折内填补。[准备协议](../data/research/lexicon-holdings/protocol.json)、[准备结果](../data/research/lexicon-holdings/preparation.json)
+
+此步骤没有训练、评分或使用新增净值。下一轮将比较同日期的价格、价格加文本量、价格加文本量及极性；代码已支持复用原有逐折评估。金融词典的历史版本和构建语料截止期尚未核实，该对照仅作回顾性开发研究。

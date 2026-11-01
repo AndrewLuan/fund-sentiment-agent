@@ -1,5 +1,7 @@
 """功能概述：原始日频文本与价格的内存研究原型，仅用合成数据验证接口。
 
+数值扩展：extra_numeric_columns 显式保留 lex_ 前缀特征，只用于 include_text=False；
+允许 NaN 留给训练折内 imputer，拒绝无穷值和元数据列。默认文本路径保持原行为。
 主要职责：build_pipeline 组合现有价格预处理与 sklearn 字符 TF-IDF；
 validate_samples 校验每日原文、来源行、基金日期及原价格标签，不补缺失或去重；
 make_folds 沿用 base_nav_date 分组 TimeSeriesSplit(gap=1) 和训练标签 purge，
@@ -89,14 +91,25 @@ def build_pipeline(*, include_text: bool = True) -> Pipeline:
     return Pipeline([("features", columns), ("classifier", classifier)])
 
 
-def validate_samples(samples: pd.DataFrame) -> pd.DataFrame:
+def validate_samples(
+    samples: pd.DataFrame, *, extra_numeric_columns: tuple[str, ...] = ()
+) -> pd.DataFrame:
     """只接收有显式来源行的原文字符串；空原文可保留，缺来源不能替换成空原文。"""
     if not isinstance(samples, pd.DataFrame) or samples.empty:
         raise ValueError("开发样本必须是非空 DataFrame")
-    missing = set(REQUIRED) - set(samples.columns)
+    if (
+        not isinstance(extra_numeric_columns, tuple)
+        or any(
+            not isinstance(name, str) or not name.startswith("lex_") or name in REQUIRED
+            for name in extra_numeric_columns
+        )
+        or len(set(extra_numeric_columns)) != len(extra_numeric_columns)
+    ):
+        raise ValueError("额外数值特征须为不重复的 lex_ 列名元组")
+    missing = set(REQUIRED + list(extra_numeric_columns)) - set(samples.columns)
     if missing:
         raise ValueError(f"开发样本缺少字段: {sorted(missing)}")
-    frame = samples[REQUIRED].copy(deep=True)
+    frame = samples[REQUIRED + list(extra_numeric_columns)].copy(deep=True)
     if not frame["fund_code"].map(lambda x: isinstance(x, str) and bool(x.strip())).all():
         raise ValueError("fund_code 必须是非空字符串")
     for column in ("base_nav_date", "target_nav_date"):
@@ -134,14 +147,22 @@ def validate_samples(samples: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("y_up 必须为整数0或1")
     if not (frame["y_up"].to_numpy() == (frame["target_return"] > 0).astype(int).to_numpy()).all():
         raise ValueError("y_up 与原单位净值涨跌目标不一致")
+    for column in extra_numeric_columns:
+        frame[column] = pd.to_numeric(frame[column], errors="raise").astype(float)
+        if np.isinf(frame[column]).any():
+            raise ValueError(f"{column} 不能含无穷值")
     return frame.sort_values(["base_nav_date", "fund_code"]).reset_index(drop=True)
 
 
 def make_folds(
-    samples: pd.DataFrame, *, n_splits: int = 3, min_train_dates: int = 20
+    samples: pd.DataFrame,
+    *,
+    n_splits: int = 3,
+    min_train_dates: int = 20,
+    extra_numeric_columns: tuple[str, ...] = (),
 ) -> list[tuple[pd.DataFrame, pd.DataFrame]]:
     """复用现有日期分组与 purge 规则；传入集合全部为开发资料，不重做80/20。"""
-    frame = validate_samples(samples)
+    frame = validate_samples(samples, extra_numeric_columns=extra_numeric_columns)
     if type(n_splits) is not int or n_splits < 2:
         raise ValueError("n_splits 必须为不小于2的整数")
     if type(min_train_dates) is not int or min_train_dates < 1:
@@ -187,11 +208,23 @@ def evaluate_development(
     n_splits: int = 3,
     min_train_dates: int = 20,
     include_text: bool = True,
+    extra_numeric_columns: tuple[str, ...] = (),
 ) -> dict:
     """只运行内存原型；失败保留已完成OOF且整体评分为None，不返回或保存模型。"""
-    frame = validate_samples(samples)
-    folds = make_folds(frame, n_splits=n_splits, min_train_dates=min_train_dates)
-    input_columns = experiment.PRICE_FEATURES + ([TEXT_COLUMN] if include_text else [])
+    if type(include_text) is not bool or (include_text and extra_numeric_columns):
+        raise ValueError("额外数值特征仅允许 include_text=False")
+    frame = validate_samples(samples, extra_numeric_columns=extra_numeric_columns)
+    folds = make_folds(
+        frame,
+        n_splits=n_splits,
+        min_train_dates=min_train_dates,
+        extra_numeric_columns=extra_numeric_columns,
+    )
+    input_columns = (
+        experiment.PRICE_FEATURES
+        + ([TEXT_COLUMN] if include_text else [])
+        + list(extra_numeric_columns)
+    )
     result = {
         "status": "running",
         "evaluation_mode": "development_only",
@@ -199,7 +232,12 @@ def evaluate_development(
         "usage_restriction": "prototype_not_validated_for_real_data",
         "promotion": "no_auto_promotion",
         "input_sha256": experiment._frame_hash(frame),
-        "candidate": "price_plus_char_tfidf" if include_text else "price_only",
+        "candidate": "price_plus_char_tfidf"
+        if include_text
+        else "price_plus_numeric"
+        if extra_numeric_columns
+        else "price_only",
+        "extra_numeric_columns": list(extra_numeric_columns),
         "text_parameters": deepcopy(TEXT_PARAMETERS) if include_text else None,
         "split": {
             "group_by": "base_nav_date",

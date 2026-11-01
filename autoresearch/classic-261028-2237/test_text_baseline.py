@@ -382,3 +382,47 @@ def test_serialization_failure_keeps_cases_and_removes_invalid_scores(synthetic,
     )
     assert all(fold["metrics"] is None for fold in result["folds"])
     json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("column", ["y_up", "target_return", "daily_text", "fund_code"])
+def test_numeric_extension_rejects_metadata(synthetic, column):
+    with pytest.raises(ValueError, match="lex_"):
+        driver.evaluate_development(synthetic, include_text=False, extra_numeric_columns=(column,))
+
+
+def test_numeric_extension_retains_alignment_and_training_only_imputation(synthetic, monkeypatch):
+    from sklearn.impute import SimpleImputer
+
+    synthetic["lex_signal"] = np.arange(len(synthetic), dtype=float)
+    synthetic.loc[::7, "lex_signal"] = np.nan
+    shuffled = synthetic.sample(frac=1, random_state=0)
+    expected = driver.validate_samples(shuffled, extra_numeric_columns=("lex_signal",))
+    folds = driver.make_folds(expected, extra_numeric_columns=("lex_signal",))
+    fitted = []
+    original = SimpleImputer.fit
+
+    def capture(self, X, y=None):
+        fitted.append(X.copy())
+        return original(self, X, y)
+
+    monkeypatch.setattr(SimpleImputer, "fit", capture)
+    result = driver.evaluate_development(
+        shuffled, include_text=False, extra_numeric_columns=("lex_signal",)
+    )
+    assert result["status"] == "completed"
+    assert len(fitted) == 3
+    for actual, (train, validation) in zip(fitted, folds, strict=True):
+        pd.testing.assert_frame_equal(actual, train[experiment.PRICE_FEATURES + ["lex_signal"]])
+        assert train.target_nav_date.max() < validation.base_nav_date.min()
+    assert result["extra_numeric_columns"] == ["lex_signal"]
+    assert len(result["oof_predictions"]) == sum(len(v) for t, v in folds)
+
+
+def test_numeric_extension_rejects_infinite_and_text_combination(synthetic):
+    synthetic["lex_signal"] = np.inf
+    with pytest.raises(ValueError, match="无穷"):
+        driver.evaluate_development(
+            synthetic, include_text=False, extra_numeric_columns=("lex_signal",)
+        )
+    with pytest.raises(ValueError, match="include_text=False"):
+        driver.evaluate_development(synthetic, extra_numeric_columns=("lex_signal",))
