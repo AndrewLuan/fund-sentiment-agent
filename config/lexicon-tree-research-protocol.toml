@@ -1,0 +1,50 @@
+# 固定非线性对照：复用旧词典输入和现有 sklearn HGB，不重新分配留出数据。
+[hypothesis]
+statement = "词频与下一条单位净值涨跌的关系可能随近期价格及文本量变化；固定小树可能利用线性模型遗漏的交互。"
+scope = "词典档案开发研究；不把词频等同投资者恐慌，不用原帖试采样本训练。"
+primary_metric = "brier_score"
+secondary_metric = "direction_accuracy"
+comparison = "同样本 HGB：价格、价格加文本量、价格加文本量和极性；同时报告训练频率与恒定 0.5。"
+
+[cohort]
+base_samples = "data/research/cmin-holdings-subset24/samples.json"
+features = "data/research/lexicon-holdings/features.json"
+original_preflight = "data/research/lexicon-holdings/evaluation-preflight.json"
+fund_code = "000001"
+first_base_date = "2018-04-23"
+last_target_date = "2021-03-17"
+samples = 708
+oof_cases = 531
+model_samples_sha256 = "130dbeff5ff6d7e136079a6678047e308410ebbd9ab55782cb2ee84e2b11d4f4"
+folds = 3
+min_train_dates = 120
+gap = 1
+purge = "train.target_nav_date < validation.first_base_nav_date"
+new_holdout = false
+
+[estimator]
+name = "hist_gradient_boosting"
+reuse = "fund_research.experiment._pipeline and TREE_PARAMETERS"
+max_iter = 100
+max_leaf_nodes = 7
+min_samples_leaf = 50
+l2_regularization = 1
+learning_rate = 0.05
+early_stopping = false
+random_state = 0
+preprocessing = "每训练折拟合现有 median imputer，含缺失指示；不增加标准化或自动特征筛选。"
+
+[execution]
+directory = "data/research/lexicon-tree"
+runner = "autoresearch/classic-261028-2237/run_lexicon_research.py:main(data_dir=...)"
+max_seconds = 1200
+max_candidates = 3
+parameter_search = false
+fit_once = true
+evaluation_mode = "development_only"
+evaluation_status = "development_reuse"
+point_in_time = "词典构建语料截止、历史版本和标题档案当时可用性未验证。"
+export_model = false
+auto_adoption = false
+score_heldout = false
+use_2026_nav = false

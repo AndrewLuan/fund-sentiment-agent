@@ -4,6 +4,7 @@
 跨界标签 purge，检查训练折词表/IDF 与价格缩放不读验证折，验证同样本价格对照、
 概率类别映射、收敛警告及空词表的失败记录。词表审计通过 sklearn 原方法采样，
 不会改参数或按合成结果选择候选。断言关注泄漏与失败保留，不验证真实预测能力。
+数值 HGB 扩展沿用相同训练折检查，并核对原固定树参数与文本/未知估计器拒绝。
 代码库关系：importlib 仅载入相邻 text_baseline.py；所有拟合使用本文件合成数据，
 价格特征和评分复用 experiment，测试不读取真实 NAV、语料、冻结或历史结果。
 输入输出与副作用：无网络、模型 API、磁盘数据或正式模型写入；monkeypatch 仅在
@@ -390,7 +391,10 @@ def test_numeric_extension_rejects_metadata(synthetic, column):
         driver.evaluate_development(synthetic, include_text=False, extra_numeric_columns=(column,))
 
 
-def test_numeric_extension_retains_alignment_and_training_only_imputation(synthetic, monkeypatch):
+@pytest.mark.parametrize("estimator", ["logistic", "hist_gradient_boosting"])
+def test_numeric_extension_retains_alignment_and_training_only_imputation(
+    synthetic, monkeypatch, estimator
+):
     from sklearn.impute import SimpleImputer
 
     synthetic["lex_signal"] = np.arange(len(synthetic), dtype=float)
@@ -407,7 +411,7 @@ def test_numeric_extension_retains_alignment_and_training_only_imputation(synthe
 
     monkeypatch.setattr(SimpleImputer, "fit", capture)
     result = driver.evaluate_development(
-        shuffled, include_text=False, extra_numeric_columns=("lex_signal",)
+        shuffled, include_text=False, extra_numeric_columns=("lex_signal",), estimator=estimator
     )
     assert result["status"] == "completed"
     assert len(fitted) == 3
@@ -415,6 +419,9 @@ def test_numeric_extension_retains_alignment_and_training_only_imputation(synthe
         pd.testing.assert_frame_equal(actual, train[experiment.PRICE_FEATURES + ["lex_signal"]])
         assert train.target_nav_date.max() < validation.base_nav_date.min()
     assert result["extra_numeric_columns"] == ["lex_signal"]
+    assert result["estimator"] == estimator
+    if estimator == "hist_gradient_boosting":
+        assert result["classifier_parameters"] == experiment.TREE_PARAMETERS
     assert len(result["oof_predictions"]) == sum(len(v) for t, v in folds)
 
 
@@ -426,3 +433,26 @@ def test_numeric_extension_rejects_infinite_and_text_combination(synthetic):
         )
     with pytest.raises(ValueError, match="include_text=False"):
         driver.evaluate_development(synthetic, extra_numeric_columns=("lex_signal",))
+
+
+@pytest.mark.parametrize(
+    "estimator,include_text", [("unknown", False), ("hist_gradient_boosting", True)]
+)
+def test_invalid_estimator_configuration_rejected_before_fit(
+    synthetic, monkeypatch, estimator, include_text
+):
+    monkeypatch.setattr(driver, "build_pipeline", lambda **kw: pytest.fail("unexpected fit"))
+    with pytest.raises(ValueError, match="estimator|include_text=False"):
+        driver.evaluate_development(synthetic, estimator=estimator, include_text=include_text)
+
+
+def test_tree_reuses_existing_pipeline_parameters():
+    from sklearn.ensemble import HistGradientBoostingClassifier
+
+    pipeline = driver.build_pipeline(include_text=False, estimator="hist_gradient_boosting")
+    assert isinstance(pipeline.named_steps["classifier"], HistGradientBoostingClassifier)
+    assert list(pipeline.named_steps) == ["imputer", "classifier"]
+    assert (
+        pipeline.named_steps["classifier"].get_params()
+        == experiment._pipeline("hist_gradient_boosting").named_steps["classifier"].get_params()
+    )

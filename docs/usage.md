@@ -338,3 +338,5 @@ result = count_lexicon_texts(
 研究原型 `text_baseline.evaluate_development` 新增 `extra_numeric_columns=("lex_...", ...)`，仅允许与 `include_text=False` 一起使用。它沿用原来的日期切分、逐折 Pipeline、概率评分和失败案例记录，不再划分一份测试集。额外列随原行一起排序；缺失值由每个训练折的 imputer 处理，禁止无穷值及将标签、日期列作为显式特征。默认 TF-IDF 接口保持原有行为。真实拟合仍需独立协议和运行冻结；旧协议记录不随代码修改回写。
 
 固定词典研究入口为 `autoresearch/classic-261028-2237/run_lexicon_research.py`。它消费本地 `data/research/lexicon-holdings/run-freeze.json`，核对原样本及三折身份，再调用已有 `evaluate_development`。任何已有拟合开始、完成或失败记录都会阻止重跑。真实研究数据和运行记录继续留在忽略目录；仓库只托管入口与合成测试。复现旧结果应使用对应方法快照或 Git 提交，不能修改旧冻结哈希来适配新代码。
+
+新的固定树对照复用同一入口，调用 `main(data_dir=Path("data/research/lexicon-tree"))`。新目录须有独立 `run-freeze.json` 和 `evaluation-preflight.json`，二者声明同一 `estimator="hist_gradient_boosting"`，preflight 的 `classifier` 必须等于现有 `TREE_PARAMETERS`。`features_path` 可引用已冻结的旧特征文件；特征、原样本及本次 preflight 都须绑定哈希。三候选、708 样本和531验证案例仍固定；该入口不是任意数据集的训练 CLI。参见[本轮协议](../config/lexicon-tree-research-protocol.toml)。

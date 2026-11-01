@@ -2,6 +2,8 @@
 
 数值扩展：extra_numeric_columns 显式保留 lex_ 前缀特征，只用于 include_text=False；
 允许 NaN 留给训练折内 imputer，拒绝无穷值和元数据列。默认文本路径保持原行为。
+estimator 可显式选择现有固定参数 HGB，仅用于数值输入；结果保存估计器与参数，
+各折仍新建同一 Pipeline。默认 logistic 与旧文本研究兼容，不支持文本转稠密后喂树。
 主要职责：build_pipeline 组合现有价格预处理与 sklearn 字符 TF-IDF；
 validate_samples 校验每日原文、来源行、基金日期及原价格标签，不补缺失或去重；
 make_folds 沿用 base_nav_date 分组 TimeSeriesSplit(gap=1) 和训练标签 purge，
@@ -72,11 +74,21 @@ REQUIRED = [
 ]
 
 
-def build_pipeline(*, include_text: bool = True) -> Pipeline:
-    """创建未拟合的固定候选；数值支路保持原价格标准化，不中心化合并后的稀疏矩阵。"""
+def _check_estimator(estimator: str, include_text: bool) -> None:
+    if estimator not in ("logistic", "hist_gradient_boosting"):
+        raise ValueError("estimator 必须为 logistic 或 hist_gradient_boosting")
+    if include_text and estimator != "logistic":
+        raise ValueError("树模型仅允许 include_text=False")
+
+
+def build_pipeline(*, include_text: bool = True, estimator: str = "logistic") -> Pipeline:
+    """创建固定候选；logistic 保持原标准化，HGB 使用既有填补器且不读取文本。"""
     if type(include_text) is not bool:
         raise ValueError("include_text 必须是布尔值")
-    price = experiment._pipeline("logistic")
+    _check_estimator(estimator, include_text)
+    price = experiment._pipeline(estimator)
+    if estimator == "hist_gradient_boosting":
+        return price
     classifier = clone(price.named_steps["classifier"]).set_params(solver="lbfgs", l1_ratio=0.0)
     if not include_text:
         return Pipeline([*price.steps[:-1], ("classifier", classifier)])
@@ -209,10 +221,12 @@ def evaluate_development(
     min_train_dates: int = 20,
     include_text: bool = True,
     extra_numeric_columns: tuple[str, ...] = (),
+    estimator: str = "logistic",
 ) -> dict:
     """只运行内存原型；失败保留已完成OOF且整体评分为None，不返回或保存模型。"""
     if type(include_text) is not bool or (include_text and extra_numeric_columns):
         raise ValueError("额外数值特征仅允许 include_text=False")
+    _check_estimator(estimator, include_text)
     frame = validate_samples(samples, extra_numeric_columns=extra_numeric_columns)
     folds = make_folds(
         frame,
@@ -238,6 +252,10 @@ def evaluate_development(
         if extra_numeric_columns
         else "price_only",
         "extra_numeric_columns": list(extra_numeric_columns),
+        "estimator": estimator,
+        "classifier_parameters": deepcopy(experiment.TREE_PARAMETERS)
+        if estimator == "hist_gradient_boosting"
+        else {"C": 1.0, "max_iter": 2000, "random_state": 0, "solver": "lbfgs", "l1_ratio": 0.0},
         "text_parameters": deepcopy(TEXT_PARAMETERS) if include_text else None,
         "split": {
             "group_by": "base_nav_date",
@@ -268,7 +286,7 @@ def evaluate_development(
             }
             result["folds"].append(record)
             try:
-                pipeline = build_pipeline(include_text=include_text)
+                pipeline = build_pipeline(include_text=include_text, estimator=estimator)
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", ConvergenceWarning)
                     pipeline.fit(train[input_columns], train["y_up"])
