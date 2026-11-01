@@ -1,0 +1,32 @@
+# 固定增加单字特征的训练日期内比较；原2–4字片段保留。
+[source]
+path = "data/research/expression-unigrams/train.json"
+sha256 = "b4ccad76926b7b48ca42f2410dc27b52bc66037f6c95b17bd4ce452c16420f24"
+rows = 105
+resolved_rows = 101
+last_training_date = "2020-09-08"
+labels = "Existing provisional Codex labels, unchanged"
+chronology = "unverified_archive_assumption"
+deduplicate = false
+
+[diagnostic]
+n_splits = 2
+gap_dates = 1
+minimum_train_per_class = 3
+reuse = "Same sklearn TimeSeriesSplit/cross_validate and attitude.build_candidate; only new candidate set_params(text__ngram_range=(1,4))"
+candidates = ["training_prior", "char_tfidf_logistic", "char_1_4_tfidf_logistic"]
+changed_parameter = "Only ngram_range=(2,4) to(1,4); min_df2,max_features20000,C1,class_weightNone and all remaining parameters unchanged"
+hypothesis = "Adding single characters may expose attribution cues that transfer across topics; TF-IDF normalization also changes, so any difference cannot identify one character as causal"
+primary_metric = "mean_of_two_validation_macro_f1"
+secondary_metrics = ["pooled_expression_recall", "per_fold_macro_f1", "accuracy", "log_loss", "training_resubstitution"]
+development_criterion = "Mean validation macroF1 must exceed the original character model and pooled expression recall must be nonzero; this is not adoption or independent validation"
+selection_scope = "Training-date folds only; do not load old15 or new60 later evaluation labels for this comparison"
+parameter_search = false
+threshold_search = false
+max_seconds = 1200
+model_export = false
+auto_adoption = false
+fund_return_prediction = false
+
+[evaluation_options]
+candidate_set = "include_unigrams"

@@ -5,6 +5,8 @@ load_training 核对运行清单、纯训练JSON、协议、固定参数及两�
 main 复用 run_attitude_research.main 的文件锁、独占记录、硬时限和失败留存；
 输入仅为事先投影的训练资料，原始来源哈希在准备清单中留存，不加载后续标签。
 没有下载、LLM、模型导出、阈值选择或正式基金预测。
+data_dir/protocol_path 支持独立的冻结比较运行；evaluation_options 必须与协议一致，
+且仅允许增加固定的单字对照。旧协议默认仍运行原两项候选。
 """
 
 import json
@@ -23,14 +25,15 @@ DATA = ROOT / "data/research/expression-training-diagnostics"
 PROTOCOL = "config/expression-training-diagnostics-protocol.toml"
 
 
-def load_training():
-    freeze = prior.strict_json((DATA / "run-freeze.json").read_bytes())
+def load_training(data_dir=None, protocol_path=PROTOCOL):
+    data = DATA if data_dir is None else Path(data_dir).resolve()
+    freeze = prior.strict_json((data / "run-freeze.json").read_bytes())
     files = {
         name: prior.checked_bytes(ROOT / name, digest) for name, digest in freeze["files"].items()
     }
-    prefix = str(DATA.relative_to(ROOT))
+    prefix = str(data.relative_to(ROOT))
     required = {
-        PROTOCOL,
+        protocol_path,
         f"{prefix}/train.json",
         f"{prefix}/preflight.json",
         "src/fund_research/expression_diagnostics.py",
@@ -43,7 +46,13 @@ def load_training():
         "autoresearch/classic-261028-2237/zenodo-collection-plan/driver.py",
     }
     prior.require(required <= files.keys(), "诊断冻结缺少必要文件")
-    protocol = tomllib.loads(files[PROTOCOL].decode())
+    protocol = tomllib.loads(files[protocol_path].decode())
+    options = protocol.get("evaluation_options", {})
+    prior.require(
+        options in ({}, {"candidate_set": "include_unigrams"})
+        and freeze.get("evaluation_options", {}) == options,
+        "诊断候选选项与协议不符",
+    )
     source = protocol["source"]
     diagnostic = protocol["diagnostic"]
     prior.require(
@@ -78,11 +87,19 @@ def load_training():
     return frame, freeze
 
 
-def main():
+def main(data_dir=None, protocol_path=PROTOCOL):
+    data = DATA if data_dir is None else Path(data_dir).resolve()
+    options = {}
+
+    def load():
+        frame, freeze = load_training(data, protocol_path)
+        options.update(freeze.get("evaluation_options", {}))
+        return frame, freeze
+
     return runner.main(
-        data_dir=DATA,
-        loader=load_training,
-        evaluator=expression_diagnostics.evaluate_training,
+        data_dir=data,
+        loader=load,
+        evaluator=lambda frame: expression_diagnostics.evaluate_training(frame, **options),
         task_name="provisional_expression_training_diagnostics",
     )
 

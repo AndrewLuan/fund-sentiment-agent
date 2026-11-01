@@ -8,6 +8,9 @@ evaluate_training 复用 attitude.build_candidate 和 sklearn.cross_validate，�
 所有词表和IDF由各自训练折学习；没有调参、后续标签、模型导出、网络或写文件。
 交叉验证由包整体执行，失败时不能取得其尚未返回的折结果；保留此前完成候选，
 标记失败而不自动重试。调用方负责冻结来源、硬时限和独占结果保存。
+build_diagnostic_candidate 可在原Pipeline上仅将字符范围改为1–4；evaluate_training
+通过显式 candidate_set="include_unigrams" 增加该固定对照，默认候选保持原样。
+此变更同时影响TF-IDF归一化后的权重，不能将比较结果直接归因于某个单字。
 """
 
 from __future__ import annotations
@@ -35,6 +38,12 @@ SCORING = {
         recall_score, labels=["investor_expression"], average="macro", zero_division=0
     ),
 }
+
+
+def build_diagnostic_candidate(name):
+    if name == "char_1_4_tfidf_logistic":
+        return build_candidate("char_tfidf_logistic").set_params(text__ngram_range=(1, 4))
+    return build_candidate(name)
 
 
 def prepare_training(samples: pd.DataFrame):
@@ -99,7 +108,12 @@ def _scores(values):
     }
 
 
-def evaluate_training(samples: pd.DataFrame) -> dict:
+def evaluate_training(samples: pd.DataFrame, *, candidate_set="default") -> dict:
+    if candidate_set not in ("default", "include_unigrams"):
+        raise ValueError("未知的训练诊断候选集合")
+    candidates = CANDIDATES + (
+        ("char_1_4_tfidf_logistic",) if candidate_set == "include_unigrams" else ()
+    )
     frame = _frame(samples)
     resolved, folds, audit = prepare_training(frame)
     result = {
@@ -119,17 +133,18 @@ def evaluate_training(samples: pd.DataFrame) -> dict:
         "fund_return_prediction": False,
         "independent_human_validation": False,
         "parameter_search": False,
+        "candidate_set": candidate_set,
         "source_chronology": "unverified_archive_assumption",
     }
     with threadpool_limits(limits=1):
-        for name in CANDIDATES:
+        for name in candidates:
             candidate = {"name": name, "status": "running", "cv": [], "full_training": None}
             result["candidates"].append(candidate)
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", ConvergenceWarning)
                     cv = cross_validate(
-                        build_candidate(name),
+                        build_diagnostic_candidate(name),
                         resolved.text,
                         resolved.label,
                         cv=folds,
@@ -155,7 +170,7 @@ def evaluate_training(samples: pd.DataFrame) -> dict:
                                 ),
                             }
                         )
-                    estimator = build_candidate(name).fit(resolved.text, resolved.label)
+                    estimator = build_diagnostic_candidate(name).fit(resolved.text, resolved.label)
                     candidate["full_training"] = {
                         "role": "resubstitution_not_validation",
                         "metrics": _scores(
