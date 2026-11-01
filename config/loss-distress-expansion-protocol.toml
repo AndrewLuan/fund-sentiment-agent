@@ -1,0 +1,35 @@
+# 补充源文本，先固定抽样，再判断语义；不读取收益或拟合。
+[source]
+events = "data/research/v2ex-text/events.jsonl"
+events_sha256 = "d3f26f53ac5298b02d8e0dddd0b8a5e766f642dabacc0ab487236caeebcadfd2"
+existing_samples = "data/research/expression-training-diagnostics/train.json"
+existing_samples_sha256 = "b4ccad76926b7b48ca42f2410dc27b52bc66037f6c95b17bd4ce452c16420f24"
+annotation_protocol = "config/loss-distress-annotation-protocol.toml"
+annotation_protocol_sha256 = "dacb778515435a67b444bbec9ae60751125cfdb30f29f9e2910353d0c048014c"
+text_scope = "Exact main event first1000 Unicode codepoints; no images or links"
+date = "assumed_source_available_at converted to Asia/Shanghai"
+temporal_integrity = "unverified_archive_assumption"
+deduplicate = false
+
+[sampling]
+unit = "Main events; exclude already annotated105 topic IDs, preserve repeated text and other event identities"
+period_ends = ["2016-05-03", "2019-02-15", "2020-09-08"]
+periods = "First period includes all prior dates; each subsequent period starts strictly after previous end"
+keyword_regex = "熊|亏|套牢|爆仓|割肉|清仓|跑路|暴跌|崩盘|回本|止损|快跑|恐慌"
+keyword_scope = "Only same first1000-character visible prefix"
+strata = "Within each of3 periods, keyword match and nonmatch separately"
+count_per_stratum = 15
+rank = "Ascending SHA256(loss-distress-expansion:topic_id:line:part_index), tie by original event line index"
+shortfall = "Keep all available, record shortfall, no replacement or expanded keywords"
+output_order = "source_date then topic_id then original event line index"
+unknown_policy = "Retain unresolved and all absent; no replacements after reading"
+selection_signals = "Source dates and fixed literal keywords only; no labels, model scores or returns"
+
+[interpretation]
+annotation = "Same frozen current-own-loss-distress and exit-state definitions; current Codex provisional judgments"
+sampling_bias = "Keyword-enriched training research; neither natural distress prevalence nor independent financial validation"
+fit = false
+financial_outcomes = false
+later_evaluation_labels = false
+historical_snapshot_export = false
+future_fit = "Separate protocol required; retain class minimum3, date separation and unknown coverage"

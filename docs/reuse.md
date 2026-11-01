@@ -112,3 +112,5 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 `expression_features` 直接调用共享 ComplementNB、`predict_proba`、原论坛日频聚合与 pandas均值，不重写分类或数量统计。新增约束是分类训练截止、同样的文本前缀、主帖范围与逐条来源概率交接；它不补全网情绪或删除低分材料。收益评估仍调用 `text_baseline.evaluate_development`，只增加显式 `expression_` 数值列和 sklearn原生 `test_size` 参数传递。旧词典运行器硬编码708个样本和特定词典列，无法接收本轮新日期，因此新增来源/冻结薄适配；文件锁、1200秒时限和独占结果保存复用 `run_attitude_research.main`。三组价格模型及评分均为已有实现。
 
 词频命中追踪复用同一隔离子进程中的 `jieba.lcut` 与 `cnsenti.Sentiment` 已加载的词表，仅附逐词归属并核对上游计数。原 `sentiment_count` 不返回具体命中，因此补可选 `include_matches`，默认入口保持原行为；未重写分词器或情绪算法，也未对失败案例修改词表。
+
+当前亏损焦虑的首批源文本标注仅使用现有Pydantic校验、标准库哈希/计数及sklearn `TimeSeriesSplit` 做数量预检；没有新增训练器。旧分类标签不能表达当前亏损情绪和退出时态，因此另存字段及协议。预检发现正例不足后未调用现有拟合入口。

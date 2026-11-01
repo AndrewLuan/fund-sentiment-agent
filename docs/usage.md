@@ -419,3 +419,7 @@ result = count_lexicon_texts(
 [固定协议](../config/expression-financial-protocol.toml)与实际结果位于 `data/research/expression-financial/`。本轮267个共有日期、两个各60日验证窗口，共480个四基金验证案例；未优于相同日期的价格对照，因此不采用。来源时间仍是假设，结果只属开发回测。
 
 词频诊断可给 `count_lexicon_texts(..., include_matches=True)`，额外取得与各条计数同顺序的 `matched_terms`，每行包含 `pos`、`neg` 命中词列表。重复命中保留，正负重叠仍按显式 `positive_first` 处理；列表条数必须与上游计数一致。默认False保持原返回结构及输入哈希。追踪用于核对“哪些词贡献了计数”，不解释否定、说话者或恐慌，也不改变原评分。
+
+### 当前亏损焦虑的源文本预检
+
+[标注协议](../config/loss-distress-annotation-protocol.toml)为原105条训练材料新增独立字段 `loss_distress`（present/absent/unresolved）和 `exit_state`，不替换原分类标签。`data/research/loss-distress-training/` 保存事前冻结、七批原行号标注、合并标签与数量预检；每行绑定原文SHA256，并保留理由。此集合目前只有2条正例，两个时间训练折均不满足每类至少3条，不能送入分类或收益拟合。新增材料须另存抽样协议；当前标签不得回填为历史舆情快照。

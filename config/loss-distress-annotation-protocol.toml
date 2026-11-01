@@ -1,0 +1,32 @@
+# 源文本标注与数量预检，不拟合分类器或收益模型。
+[source]
+path = "data/research/expression-training-diagnostics/train.json"
+sha256 = "b4ccad76926b7b48ca42f2410dc27b52bc66037f6c95b17bd4ce452c16420f24"
+rows = 105
+last_date = "2020-09-08"
+text_scope = "Same existing first1000 Unicode codepoints; read all105 in original order, no links or images"
+prior_labels = "Retain original investor-expression labels; do not rename, replace or inherit them as new labels"
+source_chronology = "unverified_archive_assumption"
+deduplicate = false
+
+[annotation]
+annotator = "current_codex_session"
+provisional = true
+primary_field = "loss_distress"
+labels = ["present", "absent", "unresolved"]
+present = "Visible author currently expresses negative affect, anxiety, frustration or psychological pressure linked to own financial-asset losses or feared losses. A clear self-related distressed question may qualify without a next-day forecast or definite sale."
+absent = "Visible material does not express this target: non-investment purpose, tools,promotion,neutral factual loss,ordinary asset view,calm valuation/cash-allocation decisions,unattributed other-person distress,or past loss contrasted with current profit/relief. Absence is about visible text only."
+unresolved = "Attribution,current-versus-past status,investment nature or missing visible context prevents a defensible present/absent judgment; retain with reason, do not replace."
+exit_state = ["none", "considering", "intended", "completed", "conditional", "unresolved"]
+exit_rule = "Record author's own reduction or closing of financial-asset exposure separately: questioning sell/hold=considering, clear planned sale=intended, described sale=completed, explicit trigger=conditional. Do not infer exit from distress. Mention tense,position direction and known motive in reason; no expressed self-exit=none."
+reason = "Brief source-based explanation covering present affect,attribution and exit tense/motive where relevant; no future return references."
+fund_mapping = "General source interpretation only; do not assign any monitored fund or export historical sentiment snapshots"
+
+[preflight]
+fit = false
+financial_outcomes = false
+later_evaluation_labels = false
+threshold_search = false
+label_revision_from_scores = false
+minimum_resolved_per_class_for_future_fit = 3
+future_temporal_check = "If considered for fitting, inspect the existing2 date folds including unknown rows in date partition; minimum3 present and3 absent per training fold, unchanged. Do not lower the threshold or relabel to pass."
