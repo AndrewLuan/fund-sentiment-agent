@@ -67,3 +67,11 @@ GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-A
 realtime-news-etl 的 `news-cn` 使用 GDELT 事件 export，默认国家为 SA；地理筛选不等于中文筛选。历史日期用于选归档文件，正文仍在运行时重新抓取，不能恢复历史网页版本。部分路径强制去重，daily 模式还排除 `AvgTone` 在 −10 至 10 之外的记录，因此不适合直接研究原始重复和极端语气。README 声称 MIT，但核验时未见 LICENSE 正文或包许可声明；不引入该框架。[配置](https://github.com/tabaqatdev/realtime-news-etl/blob/main/src/news_cn/config.py)、[流程](https://github.com/tabaqatdev/realtime-news-etl/blob/main/src/news_cn/pipeline_cli.py)
 
 第三方包 API 依据：[Pydantic](https://docs.pydantic.dev/latest/concepts/models/)、[Typer](https://typer.tiangolo.com/)、[jsonlines](https://jsonlines.readthedocs.io/en/latest/)、[filelock](https://py-filelock.readthedocs.io/en/latest/)、[sklearn Brier 指标](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.brier_score_loss.html)。依赖完整解析由 `uv.lock` 保存；没有将现成模型、通用文件解析或 Agent 框架重写进项目。WealthAgent、GEPA 和 RD-Agent 尚未安装或集成；若后续整合 WealthAgent 源码，需按实际用法处理 GPL-3.0 要求。
+
+### 雪球原始数据客户端的复用核验
+
+检查并在隔离研究环境安装 [CNQQC/xueqiu-mcp](https://github.com/CNQQC/xueqiu-mcp/tree/9a605a26608ad3dca3571bb98dfd983fd30e3de0) 固定提交，许可为 MIT。实际只调用 `XueqiuClient.get`，复用上游 HTTPX 客户端、匿名令牌获取和有限重试；未启动 MCP 服务、浏览器或登录流程。已读该调用路径的 `__init__/client/auth/cache` 源码并核对安装字节，没有额外模型调用；这不等于审核了整包所有工具。研究环境位于 `cache/xueqiu-probe-env`，项目依赖和 Codex MCP 配置未改。
+
+构造函数传空 Cookie 仍会查环境和保存的凭证，因此探针独立进程清空 `XUEQIU_COOKIE`，将 `XUEQIU_COOKIE_FILE` 指向研究目录中不存在的文件，并断言没有用户 Cookie。调用关闭缓存、并发为1，总预算90秒、每请求15秒。HTTPX [事件 hooks](https://www.python-httpx.org/advanced/event-hooks/)保存每个实际请求与响应正文，不保存凭证头；正文是 HTTPX 解压后的字节。一个逻辑搜索实际有匿名初始化、重定向和数据请求，共3次HTTP请求，上游统计计为2次。初始化、重试与重定向不能混称为帖子查询次数。
+
+原始客户端比上游可读文本输出更适合证据交接：列表格式化会截短正文，评论失败可能被省略，`get_post` 默认可触发浏览器补全文。上游 `strip_html` 还会把含 `alt/title` 的表情图片统一转成“图片”。项目新增 `evidence_text.extract_html_evidence`，仅用已有 BeautifulSoup 保留这些文字、原HTML、图片属性与链接；不重写采集器或推断图片情绪。真实调用、版本、失败和原文见本地 `data/research/xueqiu-reuse-audit/`，不把本次当前帖子探针称为历史语料或全网覆盖。
