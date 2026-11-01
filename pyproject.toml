@@ -47,6 +47,7 @@ testpaths = [
   "autoresearch/classic-261028-2237/test_run_text_baseline_research.py",
   "autoresearch/classic-261028-2237/test_run_cmin_text_research.py",
   "autoresearch/classic-261028-2237/test_run_holdings_text_research.py",
+  "autoresearch/classic-261028-2237/test_run_forum_text_research.py",
   "autoresearch/classic-261028-2237/test_run_lexicon_research.py",
   "autoresearch/classic-261028-2237/test_run_attitude_research.py",
   "autoresearch/classic-261028-2237/test_run_attitude_test_research.py",

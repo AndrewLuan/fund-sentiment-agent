@@ -86,3 +86,9 @@ realtime-news-etl 的 `news-cn` 使用 GDELT 事件 export，默认国家为 SA�
 ### 研究队列价格上下文
 
 `cohort_context.py` 复用已有收益计算和 pandas `merge_asof(direction="backward")` 关联日历快照，再用现成均值、比例和标准差计算四个数值特征。现有入口缺少“同一固定队列、相同最新来源日期、最大日龄”的交接约束，因此只新增该适配及来源审计；训练、时间折、缺失填补与评分仍调用 `experiment.run_experiment`，没有新建训练框架。这是价格对照能力，不是舆情模型。[接口](usage.md#构造研究队列的滞后价格上下文)；[pandas时间关联文档](https://pandas.pydata.org/docs/reference/api/pandas.merge_asof.html)。
+
+### 原始论坛归档的复用
+
+V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 `hf_xet 1.5.0`，显式指定数据集类型、固定commit和 `token=False`，关闭隐式凭证；没有加载模型或执行远程数据集脚本。标准HTTP失败后才另存方案启用SDK的Xet传输，保留旧失败；SDK内部请求数未逐个审计，不把一次文件下载写成一次HTTP请求。[官方单文件下载接口](https://huggingface.co/docs/huggingface_hub/en/guides/download)
+
+离线扫描复用标准 `gzip/json/hashlib`，候选计数复核使用pandas。现有CSV档案入口不能表示主题正文、嵌套补充和各自时间，因此新增 `forum_archive`，用Pydantic校验这些字段，再用pandas聚合，不重写下载器或JSON解析器。`run_forum_text_research.py` 只补固定来源和共同日期交接，实际训练、时间折、TF-IDF及评分调用原有 `run_text_baseline_research.evaluate`。[来源范围与局限](historical-sentiment.md#v2ex-原始主题归档)和[调用边界](usage.md#研究原始论坛归档)分别记录，原始文件保持在忽略目录。

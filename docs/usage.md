@@ -369,3 +369,11 @@ result = count_lexicon_texts(
 返回的 `source_date` 是派生日历快照日，`base_nav_date` 为下一自然日，假定可用时间为该日北京时间12时、截止23时。这是当前研究适配器的固定档案约定；真实获取时间应由调用者放入来源清单，不能改成历史获取时间。来源审计不作为数值特征传入训练器。
 
 数值表可交给既有 `experiment.run_experiment(..., sentiment_time_mode="archive_assumption", evaluation_mode="development_only", sentiment_provenance=...)`；内部候选名 `price_plus_sentiment` 是通用数值入口名，本次内容只有价格。运行前固定基金、日期、假设与方法，按[协议](../config/cohort-context-research-protocol.toml)绑定输入哈希。该函数不负责检索、训练、登记或采用模型，也不改变监控配置。[本轮结果](research.md#滞后四基金价格状态未改善概率预测)
+
+### 研究原始论坛归档
+
+`fund_research.forum_archive.read_v2ex_events` 接收固定 gzip 路径、预期 SHA256/行数、带时区的归档上限、候选节点/字面词元组及显式 `temporal_integrity="unverified"`。它完整验证每行，包括非候选；损坏、时间倒置、版本晚到、超预算或来源身份不符均报错，不返回部分训练集合。返回候选事件表和来源摘要，原行号与哈希可追溯原始文件。
+
+正文与补充分开。正文取源端 `last_modified`；补充取自身创建和父正文修改的较晚时间，防止依据后来正文选择更早补充。标题仅随正文加入，`last_touched` 不参与时间判断。补充没有编辑时间；标题、节点历史版本也未独立核实，因此这些仍是档案假设。`daily_forum_text` 按北京时间聚合，每个有事件日期的文本在下一自然日12点假定可用；无事件日期没有空行，也不前填。重复与原行顺序保留。
+
+[固定论坛协议](../config/v2ex-text-research-protocol.toml)使用原四基金的共同日期。研究入口 `autoresearch/classic-261028-2237/run_forum_text_research.py` 消费已准备的 `data/research/v2ex-text/daily.jsonl`、来源判断和 `run-freeze.json`，重建样本并核对代码、产物、方法及三折身份后，复用现有 TF-IDF、训练和评分。入口不负责下载或自行冻结；已有开始、成功或失败记录时拒绝重跑。研究文件继续留在忽略目录，复现需取得相同来源及对应方法快照，不修改旧冻结哈希来适配新代码。

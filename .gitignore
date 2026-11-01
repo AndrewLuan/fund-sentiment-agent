@@ -50,3 +50,5 @@ __pycache__/
 !/autoresearch/classic-261028-2237/test_run_attitude_research.py
 !/autoresearch/classic-261028-2237/run_attitude_test_research.py
 !/autoresearch/classic-261028-2237/test_run_attitude_test_research.py
+!/autoresearch/classic-261028-2237/run_forum_text_research.py
+!/autoresearch/classic-261028-2237/test_run_forum_text_research.py
