@@ -434,4 +434,6 @@ result = count_lexicon_texts(
 
 `discussion_html.extract_jisilu_page(raw_html, source_url=...)` 接收已下载并正确解码的集思录问题页，返回 `posts`。主帖、各回复分别保留ID、正文、引用区域、原始日期文字和DOM序列化片段；回复作者取发布者位置，主帖作者目前未知。`source_times.role` 区分明确的发表/修改标记，未说明性质的回复时间为 `unspecified`；不补时区或创建日期。引用仍在正文内，附加的 `quoted_regions` 不能再计为独立帖子。
 
-页面问题ID与URL不符或主结构不唯一时拒绝解析；坏回复保留片段和 `errors`，整体返回 `partial`。重复回复不删除，重复ID另列。`parsed` 仅表示当前HTML结构已读，不证明完整讨论、原始发表版本或历史可用性。HTTP原字节与实际获取时间由调用方另存，不能用DOM序列化哈希替代原始响应哈希。本轮真实来源与独立结构核验见 `data/research/market-risk-cross-source/`，尚未转为标签或基金特征。
+页面问题ID与URL不符或主结构不唯一时拒绝解析；坏回复保留片段和 `errors`，整体返回 `partial`。重复回复不删除，重复ID另列。`parsed` 仅表示当前HTML结构已读，不证明完整讨论、原始发表版本或历史可用性。HTTP原字节与实际获取时间由调用方另存，不能用DOM序列化哈希替代原始响应哈希。真实来源与独立结构核验见 `data/research/market-risk-cross-source/`；解析本身不赋予标签或生成基金特征。
+
+其后按[独立抽样协议](../config/market-risk-cross-source-annotation.toml)完成42条源文本标注，保存在 `data/research/market-risk-cross-source/annotation/`。每行绑定来源页、原块序号、帖子ID、显示日期与正文哈希，包含风险渠道、资产说明、时态和退出方向；旧标签不覆盖。它们是开发语义材料，未成为历史快照或基金特征。`transfer-feasibility.json` 只记录跨社区分类的数量和复用方案，尚不是可执行训练协议。

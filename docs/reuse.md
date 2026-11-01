@@ -120,3 +120,5 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 广义风险表达试标注仍只用Pydantic、哈希和计数，没有新建分类器。扩展来源继续使用Codex搜索、已有 `search-run` 及已核验的雪球原始客户端；原帖详情探针直接复用旧入口，仅另设协议和独占输出目录。HTML正文交接调用现有 `extract_post_evidence`，未重写采集、重试、解析或模型框架。取得正文不代表通过历史日期核验，当前原帖因后续编辑时间而暂不进入训练。
 
 集思录讨论页的薄适配 `discussion_html.extract_jisilu_page` 继续使用已安装的BeautifulSoup与 `extract_html_evidence`。原入口无法区分整页中的主帖、回复、点赞者与各自日期，因此只补页面结构选择和身份交接；没有新建爬虫、时间推断器或情绪模型。真实页面通过curl有界读取，lxml独立核对回复ID、顺序、作者及日期原文。来源URL仍由广域搜索发现，这一适配不限制研究只使用该论坛。
+
+42条跨社区标注的选择复用标准库SHA256和日期解析，字段约束用Pydantic，另用pandas复核排序与候选日期；没有新增标注平台或训练器。下一项分类迁移诊断拟复用 `expression.evaluate_expression_split` 的固定切分引擎，仅补独立二分类标签和任务身份；当前仅完成可行性检查，尚未实现或拟合。
