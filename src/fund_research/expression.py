@@ -2,7 +2,9 @@
 
 _Sample/_frame 用 Pydantic 验证ID、可见原文、ISO日期及独立的语义标签；内部可传
 sample_type 复用字段验证，loss_distress 使用独立二分类子类，缺省三分类不变。不把
-原 attitude 模块的看涨/看跌标签重新命名。evaluate_expression_split 接收事先
+原 attitude 模块的看涨/看跌标签重新命名。market_risk 复用内部 _prepare_split 和
+_evaluate_split，传入独立二分类Schema、类别与任务名；旧公开入口保持原默认值。
+evaluate_expression_split 接收事先
 固定的训练和测试集合，检查日期严格分开、原文/主题不跨集合；集合内重复保留。
 unresolved 保留在覆盖统计中，不当作负类；训练各类至少三条，测试须有可评分行。
 模型直接调用 attitude.build_candidate，概率列按 classes_ 映射到 LABELS；
@@ -98,20 +100,38 @@ def evaluate_expression_split(
     candidates = CANDIDATES + (
         ("char_tfidf_complement",) if candidate_set == "include_complement" else ()
     )
-    train, test = _frame(train), _frame(test)
+    return _evaluate_split(
+        _frame(train),
+        _frame(test),
+        labels=LABELS,
+        class_weight=class_weight,
+        candidate_set=candidate_set,
+        candidates=candidates,
+        task="provisional_investor_expression_classification",
+    )
+
+
+def _prepare_split(train, test, labels):
+    """校验已做Schema检查的固定集合；未知标签仍参与泄漏检查。"""
     if train.source_date.max() >= test.source_date.min():
         raise ValueError("训练与测试日期必须严格分开，同日不能跨集合")
     if set(train.topic_id) & set(test.topic_id) or set(train.text) & set(test.text):
         raise ValueError("主题或完全相同原文跨训练/测试集合")
     fitting = train.loc[train.label != "unresolved"]
     scoring = test.loc[test.label != "unresolved"]
-    if any(int((fitting.label == label).sum()) < 3 for label in LABELS):
+    if any(int((fitting.label == label).sum()) < 3 for label in labels):
         raise ValueError("训练每个类别至少三条，不能自动换样本或标签")
     if scoring.empty:
         raise ValueError("测试没有可评分标签")
-    weights = compute_class_weight(class_weight, classes=np.array(LABELS), y=fitting.label)
+    return fitting, scoring
+
+
+def _evaluate_split(train, test, *, labels, class_weight, candidate_set, candidates, task):
+    """共享固定切分训练与评分；调用方负责独立标签Schema和任务名称。"""
+    fitting, scoring = _prepare_split(train, test, labels)
+    weights = compute_class_weight(class_weight, classes=np.array(labels), y=fitting.label)
     result = {
-        "task": "provisional_investor_expression_classification",
+        "task": task,
         "status": "running",
         "evaluation_mode": "provisional_label_classification",
         "independent_human_validation": False,
@@ -119,10 +139,10 @@ def evaluate_expression_split(
         "source_chronology": "unverified_archive_assumption",
         "model_exported": False,
         "auto_adoption": False,
-        "labels": LABELS.copy(),
+        "labels": labels.copy(),
         "classifier_class_weight": class_weight,
         "candidate_set": candidate_set,
-        "training_class_weights": dict(zip(LABELS, weights.tolist(), strict=True)),
+        "training_class_weights": dict(zip(labels, weights.tolist(), strict=True)),
         "train_sha256": _hash(train),
         "test_sha256": _hash(test),
         "date_boundary": {
@@ -157,30 +177,30 @@ def evaluate_expression_split(
                     warnings.simplefilter("error", ConvergenceWarning)
                     estimator.fit(fitting.text, fitting.label)
                 classes = list(estimator.classes_)
-                if set(classes) != set(LABELS):
+                if set(classes) != set(labels):
                     raise ValueError("拟合类别与声明不符")
                 probabilities = estimator.predict_proba(scoring.text)[
-                    :, [classes.index(label) for label in LABELS]
+                    :, [classes.index(label) for label in labels]
                 ]
-                predicted = [LABELS[index] for index in probabilities.argmax(axis=1)]
+                predicted = [labels[index] for index in probabilities.argmax(axis=1)]
                 candidate["metrics"] = {
                     "n": len(scoring),
                     "macro_f1": float(
                         f1_score(
                             scoring.label,
                             predicted,
-                            labels=LABELS,
+                            labels=labels,
                             average="macro",
                             zero_division=0,
                         )
                     ),
                     "accuracy": float(accuracy_score(scoring.label, predicted)),
-                    "log_loss": float(log_loss(scoring.label, probabilities, labels=LABELS)),
+                    "log_loss": float(log_loss(scoring.label, probabilities, labels=labels)),
                     "confusion_matrix": confusion_matrix(
-                        scoring.label, predicted, labels=LABELS
+                        scoring.label, predicted, labels=labels
                     ).tolist(),
                     "per_class": classification_report(
-                        scoring.label, predicted, labels=LABELS, output_dict=True, zero_division=0
+                        scoring.label, predicted, labels=labels, output_dict=True, zero_division=0
                     ),
                 }
                 candidate["predictions"] = [

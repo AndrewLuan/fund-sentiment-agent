@@ -617,3 +617,19 @@ Pydantic字段校验、30条身份/原文哈希、正例引文定位和旧标签
 Pydantic校验全部字段、身份与支持引文，pandas独立复核两个候选集合及抽样顺序，原30条标签哈希未变。[42条标注](../data/research/market-risk-cross-source/annotation/annotations.json)、[核验](../data/research/market-risk-cross-source/annotation/verification.json)、[判断](../data/research/market-risk-cross-source/annotation/assessment.json)。方法 `e95539f87c6d05a6cd01374614e2f264ba694ca702e2854b5796eb1573ef2b77`。这些是当前会话的暂定标签，两帖便利样本不能估计全网比例；本轮没有拟合或基金结果输入。
 
 下一步检验已有分类器能否跨社区识别这一目标。早期V2EX试标注有28条确定标签（11条存在、17条未见），日期截至2016-03-16；本批有38条确定标签（3条存在、35条未见），显示日期从2018-02-09起。两组没有完全相同原文，日期严格分开，但标签均已用于开发，不是未见测试。计划复用现有固定切分评价器和三种候选，先补正确的二分类任务交接并冻结协议，再执行；不能将旧“本人亏损焦虑”的结果改名当作广义风险成绩。[复用与数量预检](../data/research/market-risk-cross-source/annotation/transfer-feasibility.json)。
+
+## 风险表达迁移诊断：识别正例与误报未能兼顾
+
+[固定协议](../config/market-risk-transfer-protocol.toml)下的三种候选均未通过继续条件。频率基线与字符逻辑回归把38条确定评价材料全部判为未见风险，漏掉3条正例；ComplementNB识别出2条，却误报21条，宏F1低于基线。约92%的前两者分类准确率来自负类占多数，不能理解为有效识别，更不是基金涨跌准确率。
+
+| 候选 | 宏F1 | 正例识别 | 误报 | 正类精确率 | Log loss |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 训练频率 | 0.4795 | 0/3 | 0 | 0 | 0.533358 |
+| 字符逻辑回归 | 0.4795 | 0/3 | 0 | 0 | 0.542565 |
+| ComplementNB | 0.3569 | 2/3 | 21 | 8.70% | 0.712910 |
+
+训练仅用28条确定V2EX标签；4条后续未知标签和2条训练未知标签保留在输入审计中，不拟合或评分。模型参数与argmax规则不变，未搜索阈值。20个冻结文件、全部预测身份、概率顺序、混淆矩阵与分数均核验，训练频率概率与17/28、11/28完全一致。共享引擎重构前后，旧三分类三种配置的合成输出一致。[结果](../data/research/market-risk-transfer/fit-result.json)、[核验](../data/research/market-risk-transfer/fit-verification.json)，方法 `3de65f468eb81d93cb5332d606463bb3200510c18daa0d70819f00442b04b71c`，实验 `316fdbf5-2bf8-45da-9e8a-e17228507e03`，结果SHA256 `556cd96c91276c043d2f55b253aefc5e80ba061c24398710b3d7188f46308b34`。
+
+保留ComplementNB的全部错误及正例进行事后复盘。21条误报中，8条为一般原则、3条为历史回顾、7条为当期其他讨论、3条为非时间性回应，包含盈利出清、平空加现货和体育交流。唯一漏检正例是买入后下跌的自嘲。复用原字符分析器统计训练文档频次，重建的1,637个词项及索引哈希与实际词表完全一致；该短句的27次字符片段没有一个保留下来，因此输入特征全零，ComplementNB给出0.5/0.5并按既定顺序判为未见。核验没有重新拟合或改写结果。[案例](../data/research/market-risk-transfer/complement-case-review.json)、[词表覆盖](../data/research/market-risk-transfer/vocabulary-coverage.json)。
+
+本轮不采用这些模型或将概率接入基金收益研究。训练材料富集亏损关键词，后续材料来自另一社区的两个线程，且只有3条暂定正例，不能据此量化泛化能力。下一步先在同一2016-03-16训练截止前补充既有原文的广义标签，改善语境覆盖；是否有用仍须另立协议验证，不据当前38条评价结果修改阈值或旧标签。

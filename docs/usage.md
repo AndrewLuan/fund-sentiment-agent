@@ -437,3 +437,9 @@ result = count_lexicon_texts(
 页面问题ID与URL不符或主结构不唯一时拒绝解析；坏回复保留片段和 `errors`，整体返回 `partial`。重复回复不删除，重复ID另列。`parsed` 仅表示当前HTML结构已读，不证明完整讨论、原始发表版本或历史可用性。HTTP原字节与实际获取时间由调用方另存，不能用DOM序列化哈希替代原始响应哈希。真实来源与独立结构核验见 `data/research/market-risk-cross-source/`；解析本身不赋予标签或生成基金特征。
 
 其后按[独立抽样协议](../config/market-risk-cross-source-annotation.toml)完成42条源文本标注，保存在 `data/research/market-risk-cross-source/annotation/`。每行绑定来源页、原块序号、帖子ID、显示日期与正文哈希，包含风险渠道、资产说明、时态和退出方向；旧标签不覆盖。它们是开发语义材料，未成为历史快照或基金特征。`transfer-feasibility.json` 只记录跨社区分类的数量和复用方案，尚不是可执行训练协议。
+
+### 检验风险表达分类的跨社区迁移
+
+`market_risk.prepare_split(train, later)` 校验 `topic_id/source_date/text/label`，标签为absent/present/unresolved，返回两个集合与身份审计。日期必须严格分开，未知标签仍参与跨集合ID/原文重叠检查；每个确定训练类别至少3条。`evaluate_transfer(train, later)` 复用共享固定切分引擎，返回三种候选的概率、类别指标及词表哈希，明确标为开发分类，不是基金预测。
+
+`autoresearch/classic-261028-2237/run_market_risk_transfer.py` 按[固定协议](../config/market-risk-transfer-protocol.toml)核对两套原始标注、样本、代码与预检，再调用同一独占运行器。实际输入、20文件冻结、结果与无重拟合核验位于 `data/research/market-risk-transfer/`。首次运行已完成且未通过继续条件，该目录不能重跑；修改方法须另行冻结。`vocabulary-coverage.json` 使用原sklearn字符分析器及文档频次核对词表，没有重新训练或改写概率。

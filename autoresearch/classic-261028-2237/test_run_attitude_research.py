@@ -5,6 +5,7 @@
 投资表达变更协议覆盖独立balanced和ComplementNB选项，混用或清单不符须拒绝。
 收益薄适配用合成净值检查来源日期、晚到拒绝和无记录日不补齐，失败保留已完成候选。
 亏损焦虑适配用合成二分类标签检查原文绑定、候选协议、日期折与冻结源码拒绝，
+跨社区适配另核对两种源Schema、日期身份及重绑哈希后的逐条原文一致性；
 只准备输入，不在测试中读取或拟合真实研究材料。
 """
 
@@ -17,8 +18,9 @@ import run_attitude_research as driver
 import run_expression_financial as financial_driver
 import run_expression_research as expression_driver
 import run_loss_distress_diagnostics as distress_driver
+import run_market_risk_transfer as risk_driver
 
-from fund_research import attitude, loss_distress
+from fund_research import attitude, loss_distress, market_risk
 
 
 @pytest.fixture
@@ -395,4 +397,132 @@ def test_binary_loader_rejects_mismatched_contract_before_fit(distress_sandbox, 
         (data / "run-freeze.json").write_text(json.dumps(freeze))
     with pytest.raises(ValueError):
         distress_driver.main(data)
+    assert not (data / "fit-started.json").exists()
+
+
+@pytest.fixture
+def risk_sandbox(tmp_path, monkeypatch):
+    monkeypatch.setattr(risk_driver, "ROOT", tmp_path)
+    data = tmp_path / "study"
+    data.mkdir()
+    contents = {n: b"synthetic source" for n in risk_driver.CODE_FILES}
+    protocol_parts = []
+    frames = []
+    for role in ("train", "later"):
+        samples, annotations, projected = [], [], []
+        for index in range(6):
+            identifier = index + (1 if role == "train" else 100)
+            date = "2015-01-01" if role == "train" else "2018-01-01"
+            text = f"{role} synthetic text {index}"
+            label = "absent" if index < 3 else "present"
+            keys = (
+                dict(topic_id=identifier, source_date=date, source_index=index)
+                if role == "train"
+                else dict(
+                    post_id=str(identifier), displayed_date_for_sampling=date, sample_index=index
+                )
+            )
+            digest = sha256(text.encode()).hexdigest()
+            samples.append(dict(**keys, text=text, text_sha256=digest))
+            annotations.append(
+                dict(
+                    **keys,
+                    text_sha256=digest,
+                    **{"market_risk_expression" if role == "train" else "label": label},
+                )
+            )
+            projected.append(dict(topic_id=identifier, source_date=date, text=text, label=label))
+        frames.append(pd.DataFrame(projected))
+        protocol_parts.append(f"[{role}]")
+        for kind, values in (("samples", samples), ("annotations", annotations)):
+            path = f"study/{role}-{kind}.json"
+            contents[path] = json.dumps(values).encode()
+            protocol_parts += [
+                f'{kind} = "{path}"',
+                f'{kind}_sha256 = "{sha256(contents[path]).hexdigest()}"',
+            ]
+        protocol_parts += ["rows = 6", "resolved_rows = 6"]
+    _, audit = market_risk.prepare_split(*frames)
+    contents["study/preflight.json"] = json.dumps(
+        dict(
+            split=audit,
+            text_parameters=attitude.TEXT_PARAMETERS,
+            classifier_parameters=attitude.CLASSIFIER_PARAMETERS,
+            complement_parameters=attitude.build_candidate("char_tfidf_complement")
+            .named_steps["classifier"]
+            .get_params(),
+        )
+    ).encode()
+    protocol_parts += [
+        "[diagnostic]",
+        'labels = ["absent", "present"]',
+        'candidates = ["training_prior", "char_tfidf_logistic", "char_tfidf_complement"]',
+        'class_weight = "none"',
+        "minimum_train_per_class = 3",
+        "max_seconds = 1200",
+    ]
+    protocol_parts += [
+        f"{key} = false"
+        for key in (
+            "parameter_search",
+            "threshold_search",
+            "financial_outcomes",
+            "model_export",
+            "auto_adoption",
+            "retry_failed_fit",
+        )
+    ]
+    protocol_parts += ["[interpretation]", 'evaluation_status = "development_reuse"']
+    contents[risk_driver.PROTOCOL] = "\n".join(protocol_parts).encode()
+    for name, content in contents.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    freeze = dict(
+        method_id="synthetic", files={n: sha256(c).hexdigest() for n, c in contents.items()}
+    )
+    (data / "run-freeze.json").write_text(json.dumps(freeze))
+    return data, frames, freeze
+
+
+def test_market_risk_loader_projects_both_sources_without_fitting(risk_sandbox):
+    data, expected, _ = risk_sandbox
+    frames, _ = risk_driver.load_samples(data)
+    for actual, reference in zip(frames, expected, strict=True):
+        pd.testing.assert_frame_equal(actual, reference)
+    assert not (data / "fit-started.json").exists()
+
+
+@pytest.mark.parametrize("change", ["code", "annotation", "split", "candidates"])
+def test_market_risk_loader_rejects_changes_before_fit(risk_sandbox, change):
+    data, _, freeze = risk_sandbox
+    root = data.parent
+    if change == "code":
+        (root / "src/fund_research/market_risk.py").write_text("changed")
+    else:
+        if change == "annotation":
+            name = "study/later-annotations.json"
+            value = json.loads((root / name).read_text())
+            value[0]["text_sha256"] = "0" * 64
+            (root / name).write_text(json.dumps(value))
+            protocol = root / risk_driver.PROTOCOL
+            protocol.write_text(
+                protocol.read_text().replace(
+                    freeze["files"][name], sha256((root / name).read_bytes()).hexdigest()
+                )
+            )
+            freeze["files"][risk_driver.PROTOCOL] = sha256(protocol.read_bytes()).hexdigest()
+        elif change == "split":
+            name = "study/preflight.json"
+            value = json.loads((root / name).read_text())
+            value["split"]["later_ids"][0] = 999
+            (root / name).write_text(json.dumps(value))
+        else:
+            name = risk_driver.PROTOCOL
+            path = root / name
+            path.write_text(path.read_text().replace('"char_tfidf_complement"', '"tuned"'))
+        freeze["files"][name] = sha256((root / name).read_bytes()).hexdigest()
+        (data / "run-freeze.json").write_text(json.dumps(freeze))
+    with pytest.raises(ValueError):
+        risk_driver.main(data)
     assert not (data / "fit-started.json").exists()
