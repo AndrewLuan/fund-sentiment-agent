@@ -1159,4 +1159,4 @@ LOF二级市场交易价格与按净值申赎的口径不同，帖子提到的�
 
 反向修正在这一例降低平方误差，但价格基线本来就判对方向。一个非盲案例不足以决定修正方向，也未检验多人恐慌反转。没有调参、导出或晋升模型，2026净值未进入计算。计算约0.04秒；另行核对原始下一条净值、过去收益及波动特征、训练边界和保存概率对应的评分。
 
-日期转换直接复用pandas显式格式，新增关联原记录的格式归一证据，原文与旧证据不改；该来源只计一次。首次启动因清单路径键混用绝对／相对路径，在读取净值与拟合前被拒绝。原失败清单保留，修正后的评估目录使用相同协议、标签和证据字节，继续复用原模型、评分与运行器。三批旧金融实验冻结不变。[协议](../data/research/fund-linked-single-case/protocol.json)、[选择依据](../data/research/fund-linked-single-case/eligibility.json)、[结果核验](../data/research/fund-linked-single-case/evaluation/evaluation-verification.json)。
+日期转换直接复用pandas显式格式，新增关联原记录的格式归一证据，原文与旧证据不改；该来源只计一次。首次启动因清单路径键混用绝对／相对路径，在解析净值与拟合前被拒绝（此前仅读取字节核对哈希）。原失败清单保留，修正后的评估目录使用相同协议、标签和证据字节，继续复用原模型、评分与运行器。三批旧金融实验冻结不变。[协议](../data/research/fund-linked-single-case/protocol.json)、[选择依据](../data/research/fund-linked-single-case/eligibility.json)、[结果核验](../data/research/fund-linked-single-case/evaluation/evaluation-verification.json)。
