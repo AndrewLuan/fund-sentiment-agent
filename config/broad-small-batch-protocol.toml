@@ -1,0 +1,28 @@
+# 按用户2026-11-02的反馈转向多来源小批次，检验采集可达性，不计算历史预测分数。
+[scope]
+purpose = "Discover diverse investor voices with small batches; do not finish the EMM annotation backlog first."
+platforms = ["新浪财经", "知乎", "bilibili"]
+queries_per_platform = 2
+selected_results_per_query = 2
+selection = "First two returned URLs on the requested domain, preserving order and repeated URLs. Keep failures; no replacement to improve apparent accessibility."
+time_scope = "Current retrieval pilot; source dates kept as shown, not asserted to be current or historically available."
+queries = [
+  "site:finance.sina.com.cn A股 投资者 看法 持仓",
+  "site:finance.sina.com.cn A股 恐慌 抄底 离场",
+  "site:zhihu.com 股市 基金 持仓 怎么看",
+  "site:zhihu.com 股市 恐慌 抄底 离场",
+  "site:bilibili.com/video A股 基金 持仓 复盘",
+  "site:bilibili.com/video A股 恐慌 抄底 离场",
+]
+
+[collection]
+tools = "Existing Codex search/open; reuse existing evidence_text and ledger. No new search agent or model calls."
+capture = "Actual query, visible result order, tool response, retrieval time, displayed publication time, URL, author if visible, content layer and failure."
+layers = ["search_snippet", "article_or_answer", "video_metadata", "subtitle", "comment", "unavailable"]
+no_login_or_access_bypass = true
+retain_repetitions = true
+population = "Links and views are not people; no independent-person count or market sentiment prevalence estimate."
+fit = false
+historical_backfill = false
+model_adoption = false
+schedule_enabled = false

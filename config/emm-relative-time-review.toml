@@ -1,0 +1,22 @@
+# 由已固定样本中的内部年份疑点触发来源复核；不改变抽样或既有标签。
+[scope]
+record_id = "000788:excel-row-4035"
+sample_index = 693
+source_time = "2016-01-19 08:43:20"
+title = "北大医药预计去年业绩扭亏"
+trigger = "The text says2015 has just ended, but describes a failed transaction in May of this year as already past."
+sample_source = "data/research/emm-contextual-risk-coverage/samples.json"
+samples_sha256 = "04af652fe832ae20d37cce16f541c0a4ecbd0eb898bfd73c89df942dff04c545"
+
+[review]
+selection = "Diagnostic case already encountered in frozen sequential annotation; not outcome-selected and not a new statistical sample."
+search = "Search exact title and distinctive paragraphs; prefer original publisher and official company announcements for dates. Preserve actual tool responses, URLs, fetch times and failures."
+compare = "Separate archive posting time, publisher article date, quoted event date and relative year words. Matching copies do not independently certify original posting time."
+outcomes = ["publisher_text_error_or_old_reference", "archive_date_mismatch", "insufficient_evidence"]
+no_silent_repair = true
+no_llm_calls = true
+financial_outcomes_read = false
+fit = false
+annotation_rewrite = false
+feature_export = false
+gate = "No new EMM time-series feature or financial fit until the concrete time clues are reviewed and a new explicit protocol is frozen. Existing results and original files remain unchanged."

@@ -2,6 +2,8 @@
 
 用户于 2026-10-28 授权持续开发，并使用历史数据检验涨跌预测。当前真实监控名单仍为空，以下基金仅作为研究样本。
 
+当前方向（2026-11-02）：按用户反馈，转向[跨平台小批次采集](#转向跨平台小批次采集)。EMM固定清单停在715条，不再默认补齐；旧样本、无改善结果和时间疑点保留。新来源发现不以完成这份清单为前提。
+
 ## 首轮协议：查看效果前固定
 
 协议见 [research-protocol.toml](../config/research-protocol.toml)。样本为 `000001`、`000051`、`110022`、`161725`，使用 2015–2025 年可取得的单位净值。2026 年资料暂不用于训练、选择或效果计算。原始数据与 SHA-256 清单保存在忽略上传的 `data/research/initial-cohort/`。
@@ -769,4 +771,22 @@ ComplementNB纠正了原来的17条误报，又新增1条误报，合计从21条
 
 在300条阶段已用pandas独立重选全部2,170条，原字段、前缀及哈希完全一致。本轮复核8个冻结输入、样本、前阶段核验代码和旧批次的哈希均未变，前500条判断原样保留。全部700条通过Pydantic及身份核验，142处正例引文均能在绑定原文中找到。这只核验记录一致性，不证明每条语义判断正确。本轮没有训练、特征导出或新的金融评分，未标注的1,470条保持缺失。
 
-[700条阶段标注](../data/research/emm-contextual-risk-coverage/annotations-0700.json)、[衔接核验](../data/research/emm-contextual-risk-coverage/verification-0700.json)、[时间线索汇补](../data/research/emm-contextual-risk-coverage/time-context-notes-0700.json)。原300条、500条快照和核验均保留。方法 `6d1e0e2d91cb539855344c7a7b33b56ccc4dffac8422ff193c5f73c3207fb1b8`，700条标注SHA256 `1bbd84f3ef4bcc7d15d7785d11a0177c9f1cee64ff53f6cdc1e60cccccb22f9c`。继续沿固定清单补齐判断；这些日期已有金融开发结果，补完语义标签也不能把它们重新称为未见测试。
+[700条阶段标注](../data/research/emm-contextual-risk-coverage/annotations-0700.json)、[衔接核验](../data/research/emm-contextual-risk-coverage/verification-0700.json)、[时间线索汇补](../data/research/emm-contextual-risk-coverage/time-context-notes-0700.json)。原300条、500条快照和核验均保留。方法 `6d1e0e2d91cb539855344c7a7b33b56ccc4dffac8422ff193c5f73c3207fb1b8`，700条标注SHA256 `1bbd84f3ef4bcc7d15d7785d11a0177c9f1cee64ff53f6cdc1e60cccccb22f9c`。此阶段原计划继续补齐；用户后续反馈已调整优先级，见下文。这些日期已有金融开发结果，补完语义标签也不能把它们重新称为未见测试。
+
+## 转向跨平台小批次采集
+
+用户指出，单一来源的长样本会挤占扩展人群的时间。现改为多平台、具体话题、多轮小批次，由每轮实际获得的新信息决定下一步。新浪财经、知乎、bilibili作为首轮入口，后续可扩展；不将其设为固定白名单，也不将链接数量称为独立投资者人数。
+
+调整前新增的15条EMM判断已保存，累计715条，包含71个完整日期及另一天的5条。复用原核验器确认前700条未改、8个冻结输入未变、144处正例引文可追溯。[715条检查点](../data/research/emm-contextual-risk-coverage/verification-0715.json)。余下1,455条保留未标注，不默认续做。新增新闻内部年份疑点按[单例复核协议](../config/emm-relative-time-review.toml)保存；尚未找到原始报道，不能确定归档日期错误，也未改日期或训练。
+
+首轮[小批次协议](../config/broad-small-batch-protocol.toml)包含6次检索，每个平台各一条一般投资讨论查询和一条风险／抄底查询。保留98条可见结果，按每次查询的站内返回顺序打开前2条，共12条。重复仍保留；这个有意平衡查询主题的试采不用于估计情绪比例。
+
+| 入口 | 实际打开 | 可取得材料 | 失败或缺口 |
+|---|---:|---|---|
+| 新浪财经 | 4 | 2篇研报页面、1篇机构评论和1篇报道的可读正文 | 没有读者评论；机构解读不等于投资者逐人表达 |
+| 知乎 | 4 | 1篇理财回答，显示2021年编辑日期且含课程推广 | 2个安全验证页面、1个403；不能作为近期情绪 |
+| bilibili | 4 | 1个视频的标题、日期、作者信息 | 3个412；未取得字幕、视频内容全文或评论 |
+
+例如，[知乎回答](https://www.zhihu.com/tardis/bd/ans/2224556930)可读但带课程推广；[bilibili视频页](https://www.bilibili.com/video/av116674632091268)可读但只得到元数据，推荐列表不属于该视频内容。搜索摘要与实际打开结果分别保存，不能互相冒充。
+
+这轮验证了入口差异，也说明宽泛关键词容易找到研报、教学和推广内容。下一轮围绕具体市场话题寻找答案与评论，优先复用现成非LLM客户端；失败入口不反复重试。当前没有取得普通读者评论正文，没有新增金融评分。方法 `e0378eed8618af066e93581507c299d4104ce772f6810ac3312d7b64bf720adf`；[逐条判断](../data/research/broad-small-batch/assessment.json)、[检索与记录核验](../data/research/broad-small-batch/verification.json)及原始工具返回保存在本地忽略目录。

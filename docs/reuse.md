@@ -1,5 +1,7 @@
 # 复用与适配决策
 
+跨平台小批次采集继续使用当前Codex的搜索／打开工具及已有 `Ledger.add_search_run`，保存原始工具文本、可见结果顺序与失败。首轮无需新增采集框架或依赖。后续若需要评论或字幕，先核验现成客户端的对应纯数据调用路径；网页元数据读取成功不表示评论能力已接入。[首轮结果](research.md#转向跨平台小批次采集)
+
 2026-11-02：投资表达试标注直接复用 `attitude.build_candidate` 的既定 sklearn Pipeline。原评价器固定使用看涨/看跌/中性标签，无法代表材料用途，因此 `expression.py` 仅补新的类别、日期边界、未确定覆盖和逐类评分。JSON 数组读取使用已有 Pydantic `TypeAdapter`；运行锁、独占结果、时限与失败保存仍调用 `run_attitude_research.main`。没有新增训练器、依赖或模型服务。[使用入口](usage.md#研究暂定投资表达类别)
 
 类别平衡比较继续使用原 Pipeline 的 `set_params(classifier__class_weight="balanced")`，由 sklearn 按训练类别频数加权；报告权重复用 `compute_class_weight`。适配只新增显式选项、结果中的训练权重和独立变更协议核验，不复制样本、不自写重采样或加权优化。
