@@ -1,0 +1,53 @@
+# 固定旧标注的小批跨来源训练对照；只改变训练资料，不读取基金收益。
+[train]
+rows = 93
+resolved_rows = 89
+last_training_date = "2016-03-16"
+combination = "Original30 then additional63 in each frozen source order; no row removal,oversampling or label changes. Reject topic-ID overlap between cohorts; preserve repeated text within training."
+
+[[train.cohorts]]
+samples = "data/research/loss-distress-early-census/samples.json"
+samples_sha256 = "d1735791b5a174cfe57f9cd847209c423e1d66db5a0737fcfbbd76b176335531"
+annotations = "data/research/market-risk-pilot/annotations.json"
+annotations_sha256 = "b6ecab059363c4bd7ec686e9664972f5b418fee7860f76fc65d9b9f4b1ad80c3"
+rows = 30
+resolved_rows = 28
+
+[[train.cohorts]]
+samples = "data/research/market-risk-training-expansion/samples.json"
+samples_sha256 = "b984c16bfb40e0e2708522fa8ff0b329ff50dff9ca53ce05b6335424a164c4b9"
+annotations = "data/research/market-risk-training-expansion/annotations.json"
+annotations_sha256 = "fea9a75c1e6241a6522b7978604ef920db8b4002b90eec57b453cbdd045090dd"
+rows = 63
+resolved_rows = 61
+
+[later]
+samples = "data/research/cross-source-training-comparison/later-samples.json"
+samples_sha256 = "9fafe91483fa78553c43578a259ff2cd290b19f92cdf9d35d780ed90270ca106"
+annotations = "data/research/cross-source-training-comparison/later-annotations.json"
+annotations_sha256 = "346d4cb549a110262c58803099090e86715470111720fea5c7f3f89442ca6c2f"
+rows = 16
+resolved_rows = 14
+
+[diagnostic]
+labels = ["absent", "present"]
+candidates = ["training_prior", "char_tfidf_logistic", "char_tfidf_complement"]
+class_weight = "none"
+minimum_train_per_class = 3
+prediction_rule = "Existing fixed parameters and argmax; no tuning"
+primary_metric = "macro_f1"
+max_seconds = 1200
+parameter_search = false
+threshold_search = false
+financial_outcomes = false
+model_export = false
+auto_adoption = false
+retry_failed_fit = false
+
+[interpretation]
+evaluation_status = "development_reuse"
+source_chronology = "unverified_archive_assumption"
+independent_human_validation = false
+fund_return_prediction = false
+limitations = "Already reviewed and scored provisional labels;16 source examples,14 resolved. Different communities,nonrandom selection,possible shared themes/quotes. No generalization or financial claim. No2026NAV."
+change = "Training cohort only; preserve both prior sets and exact model parameters. No relabeling,threshold search,model export or automatic adoption."
