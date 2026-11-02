@@ -14,6 +14,8 @@ add_method 固化方法文本；add_forecast 固化行情与显式舆情快照 I
 settle 只追加净值结算/更正，缺失数据保持 pending；旧预测缺少可选舆情引用时按空列表读取。
 score 按方法和目标日期加权，分别报告准时、迟到、回放及事件状态，未给计划数量时
 不声称预测覆盖率。账本损坏时读取报错，不跳过坏行、不自动修复或覆盖历史。
+forecast_report 在同一文件锁内读取预测、最新结算与 score，输出原始依据、引用和
+逐例对错／平方误差；未结算项保留未知，结算更正只改变新报告，不改写历史记录。
 CLI 调用本模块；models 定义领域约束，market 生成规范历史行情，experiment 返回
 可存档研究结果。本地文件锁要求使用同一数据根目录；它不提供远端多主写入支持。
 """
@@ -599,6 +601,68 @@ class Ledger:
                 handle.write(b"ledger-write-check")
                 handle.flush()
                 os.fsync(handle.fileno())
+
+    def forecast_report(self, *, expected_count: int | None = None) -> dict:
+        """只读登记预测的成功、失败及待结算案例，复用现有评分口径。"""
+        with self.lock:
+            predictions = [Forecast.model_validate(x) for x in self._read("predictions")]
+            latest = {x["prediction_id"]: Outcome.model_validate(x) for x in self._read("outcomes")}
+            # FileLock 可重入；汇总和逐例读取期间使用同一个锁，避免更正导致两者版本不同。
+            scores = self.score(expected_count=expected_count)
+            generated_at = self.clock().isoformat()
+        cases = []
+        for prediction in sorted(
+            predictions, key=lambda p: (p.target_nav_date, p.fund_code, p.method_id, p.mode)
+        ):
+            outcome = latest.get(prediction.prediction_id)
+            settled = outcome is not None and outcome.status == "settled"
+            group = (
+                "replay"
+                if prediction.mode == "replay"
+                else "forward_late"
+                if prediction.late
+                else "forward_on_time"
+            )
+            label = int(outcome.actual_return > 0) if settled else None
+            correct = (prediction.p_up >= 0.5) == bool(label) if settled else None
+            cases.append(
+                {
+                    "group": f"{group}/{prediction.method_id}",
+                    "forecast": prediction.model_dump(mode="json"),
+                    "latest_outcome": outcome.model_dump(mode="json") if outcome else None,
+                    "feedback_status": "correct"
+                    if correct
+                    else "incorrect"
+                    if settled
+                    else "pending",
+                    "predicted_direction": "up" if prediction.p_up >= 0.5 else "not_up",
+                    "y_up": label,
+                    "correct": correct,
+                    "per_case_brier": (
+                        float(brier_score_loss([label], [prediction.p_up])) if settled else None
+                    ),
+                    "absolute_return_error": (
+                        float(
+                            mean_absolute_error(
+                                [outcome.actual_return], [prediction.predicted_return]
+                            )
+                        )
+                        if settled and prediction.predicted_return is not None
+                        else None
+                    ),
+                }
+            )
+        return {
+            "generated_at": generated_at,
+            "direction_threshold": 0.5,
+            "score": scores,
+            "cases": cases,
+            "note": (
+                "逐例误差不加权，汇总沿用 score 的目标日期等权；采用最新追加结算，"
+                "保留前向准时、迟到和回放分组。依据是预测时记录的文本，不是事后因果解释；"
+                "本报告不训练、调整方法或晋升模型。"
+            ),
+        }
 
     def score(self, *, expected_count: int | None = None) -> dict:
         with self.lock:

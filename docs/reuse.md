@@ -226,3 +226,7 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 基金关联单例演练直接复用 `run_small_window_sentiment.load_samples/evaluate`：其日期列表也能接收单个日期，无需新写训练或评分逻辑。中文日期用pandas显式格式转换，原始字符串与归一值同时保留，追加证据只选择一次。首次清单路径校验失败后，仅修正输入路径交接，原冻结及失败记录保留，未修改共享研究源码。[输入与结果核验](../data/research/fund-linked-single-case/evaluation/evaluation-verification.json)。
 
 消费基金动作案例需要解除旧加载器固定161725的限制，并把动作与情绪口径分开。新增 `run_action_case_research` 只组合已有Pydantic证据契约、哈希读取和 `experiment.build_features`，再调用原 `run_small_window_sentiment.evaluate`；没有新模型、评分器或运行循环。旧窗口源码保持不变。人工判断决定动作及基金关联，代码只检查已封存的引用、时间和下一条净值，不认证交易或理解文本。[动作入口说明](usage.md#研究单条买卖动作)。
+
+## 登记预测的逐例反馈
+
+现有 `case-report` 要求实验开发折元数据，不能接收日常预测和延迟结算；`score` 只有聚合指标。新增 `Ledger.forecast_report` 和 `forecast-report` CLI 只补两类记录的只读关联与逐例字段。沿用原 `Forecast/Outcome` 契约、FileLock、最新结算选择、`Ledger.score` 和 sklearn 指标，不把正式预测包装成实验折、不另建评分器或训练流程。汇总与案例在同一锁内读取，原始依据和引用完整保留。[用法](usage.md#结果与研究反馈)。

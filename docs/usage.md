@@ -19,6 +19,7 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 | `forecast data/forecast.json --snapshot data/nav-DATE.csv` | 验证并固化预测和输入快照 |
 | `settle ID --nav data/nav-LATER.csv` | 新净值未到时保留 pending；净值更正追加结果 |
 | `score --expected-count N` | 按方法和目标日期等权评分；N 是每个方法计划覆盖的基金/日期槽位数，可省略 |
+| `forecast-report` | 读取登记预测及最新结算，保留原始依据，列出成功、失败和待结算案例；不写账本 |
 | `experiment data/nav.csv --hypothesis TEXT` | 训练、选择并评估本地小模型，保存成功和失败候选 |
 | `case-report data/result.json --summary-only` | 复盘已保存的开发折预测；省略该选项可查看逐例成功与失败 |
 | `model-predict data/model.joblib data/nav-NEW.csv` | 使用本项目训练产物计算最新概率；不确定目标日期、不登记预测 |
@@ -90,6 +91,10 @@ uv run fund-research search-run data/search-draft.json
 实际单位净值公布后取得新 CSV，再运行 `settle`。未取得两个日期的净值时保持 pending；相同结果不重复写入，更正通过 `previous_outcome_id` 关联旧结果。分红、拆分等事件须查证后用 `--event NAME --events-checked` 标注。默认重新结算保留已有事件信息；显式 `--events-checked` 且不传事件表示已核实无事件。
 
 评分采用原始单位净值变化，零涨幅算不涨。Brier、方向准确率和可选收益率 MAE 使用 sklearn，按目标日期等权。报告分别列出准时、迟到、历史回放与方法，统计事件标记和未检查数量。`settlement_coverage` 只表示已登记预测中有多少得到结果；未提供计划 N 时，预测覆盖率保持 null。多方法分别计算覆盖率，不把不同方法的预测叠加。
+
+`forecast-report` 用于复盘这些已登记预测，与读取实验开发折的 `case-report` 分开。报告的 `score` 直接复用上面的评分；可选 `--expected-count N` 含义相同。`cases` 按目标日期排列，每项保留完整 `forecast`（含当时依据、方法、证据和舆情快照引用）、`latest_outcome` 及逐例方向对错、平方误差和可选收益率绝对误差。`group` 区分方法、前向准时、前向迟到和历史回放，不跨组汇总准确率。
+
+未结算的 `feedback_status` 为 `pending`，实际标签和误差为 `null`；从未提交结算时 `latest_outcome=null`，已提交但净值缺失时保留 pending 结算记录。零收益计为不涨，概率0.5按上涨判断。净值更正后，新报告引用最新追加结果及其 `previous_outcome_id`；旧预测和旧结算不改写，需要保留某次复盘时将输出另存新文件。逐例误差没有日期权重，不能将全部案例简单平均替代 `score`。原始依据供 Codex 比较成功与失败时阅读，不是自动生成的因果解释；报告本身不拟合、调整方法或晋升模型。
 
 研究入口支持价格特征和额外数值舆情特征：
 

@@ -5,6 +5,7 @@ fetch-nav 通过 AKShare 取数，evidence/method/forecast 接收 Codex 提供�
 settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成功或失败记录；
 compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
 case-report 读取已保存的开发折预测并复盘成功与失败案例，不重新拟合或读取测试案例。
+forecast-report 复用 Ledger 的评分和最新结算，列出登记预测的原始依据与逐例反馈，不写账本。
 probability-report 复用同一开发案例校验，按固定概率箱检查置信程度及常数概率参照，
 只输出诊断和输入文件哈希，不改写实验排名、模型概率或历史成绩。
 search-run 登记实际检索调用及可见结果，evidence 可引用具体结果序号；不另写搜索器。
@@ -593,6 +594,13 @@ def settle(
 def score(ctx: typer.Context, expected_count: int | None = None):
     """按方法报告评分；expected-count 是每个方法计划预测的基金/日期数量。"""
     output(ledger(ctx).score(expected_count=expected_count))
+
+
+@app.command("forecast-report")
+@friendly_errors
+def forecast_report(ctx: typer.Context, expected_count: int | None = None):
+    """复盘登记预测的成功、失败与待结算案例，保留原始依据和方法／证据引用。"""
+    output(ledger(ctx).forecast_report(expected_count=expected_count))
 
 
 @app.command()
