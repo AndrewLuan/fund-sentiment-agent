@@ -1,0 +1,162 @@
+{
+  "purpose": "research_reference_only",
+  "created_at": "2026-11-02T20:37:27.123746+00:00",
+  "method_id": "fb09db036101cc1e8297daf7215812899a07e1c69f490e19f083620d64bd05e4",
+  "scope": "Named historical document versions; not a live fund catalog or monitoring configuration.",
+  "automatically_loaded": false,
+  "formal_forecast_eligible": false,
+  "historical_version_completeness_verified": false,
+  "sources": [
+    {
+      "source_id": "000001",
+      "source_url": "https://www.chinaamc.com/upload/resources/file/2025/05/29/000001_000001_%E5%8D%8E%E5%A4%8F%E6%88%90%E9%95%BF%E8%AF%81%E5%88%B8%E6%8A%95%E8%B5%84%E5%9F%BA%E9%87%91%EF%BC%88%E5%8D%8E%E5%A4%8F%E6%88%90%E9%95%BF%E6%B7%B7%E5%90%88A%EF%BC%89%E5%9F%BA%E9%87%91%E4%BA%A7%E5%93%81%E8%B5%84%E6%96%99%E6%A6%82%E8%A6%81%E6%9B%B4%E6%96%B0%282025-05-30%29.pdf",
+      "document_title": "华夏成长证券投资基金（华夏成长混合A）基金产品资料概要更",
+      "compiled_date": "2025-05-29",
+      "document_sent_date": "2025-05-30",
+      "retrieved_at": "2026-11-02T20:33:19.695523+00:00",
+      "pdf_sha256": "ac6d96c991941c1968091c56232d19da50fe370c66519c182dabafb9a756c0e6",
+      "reviewed_pdf_pages_one_based": [
+        1,
+        2
+      ],
+      "local_pdf": "data/research/fund-identity-links/000001.pdf",
+      "availability": "retrieved_now; document date is not historical first-availability verification",
+      "is_holdings_snapshot": false,
+      "evidence_id": "7537d4ec-72df-4673-b998-366adbe172eb"
+    },
+    {
+      "source_id": "000051",
+      "source_url": "https://www.chinaamc.com/upload/resources/file/2025/05/29/000051_000051_%E5%8D%8E%E5%A4%8F%E6%B2%AA%E6%B7%B1300%E4%BA%A4%E6%98%93%E5%9E%8B%E5%BC%80%E6%94%BE%E5%BC%8F%E6%8C%87%E6%95%B0%E8%AF%81%E5%88%B8%E6%8A%95%E8%B5%84%E5%9F%BA%E9%87%91%E8%81%94%E6%8E%A5%E5%9F%BA%E9%87%91%EF%BC%88%E5%8D%8E%E5%A4%8F%E6%B2%AA%E6%B7%B1300ETF%E8%81%94%E6%8E%A5A%EF%BC%89%E5%9F%BA%E9%87%91%E4%BA%A7%E5%93%81%E8%B5%84%E6%96%99%E6%A6%82%E8%A6%81%E6%9B%B4%E6%96%B0%282025-05-30%29.pdf",
+      "document_title": "华夏沪深300交易型开放式指数证券投资基金联接基金（华夏沪深300ETF联接A）基金产品资料概要更新",
+      "compiled_date": "2025-05-29",
+      "document_sent_date": "2025-05-30",
+      "retrieved_at": "2026-11-02T20:33:27.020089+00:00",
+      "pdf_sha256": "1db67d45a1e1a06ab4d7449898d1dd4f0f5891abe6adacdd54531bf9766dd0fe",
+      "reviewed_pdf_pages_one_based": [
+        1,
+        2
+      ],
+      "local_pdf": "data/research/fund-identity-links/000051.pdf",
+      "availability": "retrieved_now; document date is not historical first-availability verification",
+      "is_holdings_snapshot": false,
+      "evidence_id": "d18e8d5d-531d-486c-928b-d8b825b4b6e9"
+    },
+    {
+      "source_id": "110022",
+      "source_url": "https://cdn.efunds.com.cn/owch/data/bulletin/20251118/%E6%98%93%E6%96%B9%E8%BE%BE%E6%B6%88%E8%B4%B9%E8%A1%8C%E4%B8%9A%E8%82%A1%E7%A5%A8%E5%9E%8B%E8%AF%81%E5%88%B8%E6%8A%95%E8%B5%84%E5%9F%BA%E9%87%91%E5%9F%BA%E9%87%91%E4%BA%A7%E5%93%81%E8%B5%84%E6%96%99%E6%A6%82%E8%A6%81%E6%9B%B4%E6%96%B0.pdf?from=org",
+      "document_title": "易方达消费行业股票型证券投资基金基金产品资料概要更新",
+      "compiled_date": "2025-11-14",
+      "document_sent_date": "2025-11-18",
+      "retrieved_at": "2026-11-02T20:33:28.770403+00:00",
+      "pdf_sha256": "bb5b003ed6e80a338528b446f8d9be0b238f058e479e3ca01889579ba968085f",
+      "reviewed_pdf_pages_one_based": [
+        1,
+        2
+      ],
+      "local_pdf": "data/research/fund-identity-links/110022.pdf",
+      "availability": "retrieved_now; document date is not historical first-availability verification",
+      "is_holdings_snapshot": false,
+      "evidence_id": "62fc7942-6b3c-4437-8ddc-15f4dcc02245"
+    },
+    {
+      "source_id": "161725",
+      "source_url": "https://www.cmfchina.com/upload/20240524/202405241716511208237.pdf",
+      "document_title": "招商中证白酒指数证券投资基金（A 类份额）基金产品资料概要更新",
+      "compiled_date": "2024-05-18",
+      "document_sent_date": "2024-05-24",
+      "retrieved_at": "2026-11-02T20:33:29.949500+00:00",
+      "pdf_sha256": "9c19b1f900fd3e73c4102e23ed3be9c9170c1eadda6059fe088c0c7e9b7140d5",
+      "reviewed_pdf_pages_one_based": [
+        1,
+        2
+      ],
+      "local_pdf": "data/research/fund-identity-links/161725.pdf",
+      "availability": "retrieved_now; document date is not historical first-availability verification",
+      "is_holdings_snapshot": false,
+      "evidence_id": "a1a261b7-b9d5-4fbd-8c31-abb138153564"
+    },
+    {
+      "source_id": "161725-q1",
+      "source_url": "https://static.cmfchina.com/fundarticle/20250421/20015175867475.pdf",
+      "document_title": "招商中证白酒指数证券投资基金2025",
+      "compiled_date": null,
+      "document_sent_date": "2025-04-21",
+      "retrieved_at": "2026-11-02T20:33:32.913163+00:00",
+      "pdf_sha256": "b9b4ae92701f51ba61f58300cdd3854794d1d89b704c83247537e199017ecf19",
+      "reviewed_pdf_pages_one_based": [
+        1,
+        2,
+        3
+      ],
+      "local_pdf": "data/research/fund-identity-links/161725-q1.pdf",
+      "availability": "retrieved_now; document date is not historical first-availability verification",
+      "is_holdings_snapshot": false,
+      "evidence_id": "1306f301-2bb1-4a3f-ac92-84fed9b6c88a",
+      "report_period_end": "2025-03-31"
+    }
+  ],
+  "funds": [
+    {
+      "fund_code": "000001",
+      "fund_name": "华夏成长混合A",
+      "share_class": "A",
+      "manager": "华夏基金管理有限公司",
+      "management_style": "active_growth",
+      "tracking_index": null,
+      "source_ids": [
+        "000001"
+      ],
+      "mandate_summary": "以具备成长性的上市公司股票为重点，追求长期资本增值。原文件没有指定业绩比较基准。",
+      "relationship_basis": "成长股投资范围；不能仅凭这个范围把白酒、消费或沪深300观点当作该基金的具体持仓观点。",
+      "sector_weights": null,
+      "limits": "000001为原文件A类下属代码，并列前端/后端收费代码不作为新的研究基金。未取得本轮日期对应的证券持仓。"
+    },
+    {
+      "fund_code": "000051",
+      "fund_name": "华夏沪深300ETF联接A",
+      "share_class": "A",
+      "manager": "华夏基金管理有限公司",
+      "management_style": "passive_etf_feeder",
+      "tracking_index": "沪深300指数",
+      "source_ids": [
+        "000051"
+      ],
+      "mandate_summary": "通过目标ETF等投资跟踪沪深300；正常情况下目标ETF占净资产不低于90%。这是投资限制，不是实际持仓权重。",
+      "relationship_basis": "沪深300观点可作标的指数层面的候选关联；不证明作者提到本基金，更不能把白酒板块观点等同于整个指数。",
+      "sector_weights": null,
+      "limits": "原文件产品类型栏为基金中基金，风险特征栏按股票基金说明；保留ETF联接机制，不凭网页标签另行改写。"
+    },
+    {
+      "fund_code": "110022",
+      "fund_name": "易方达消费行业股票",
+      "share_class": null,
+      "manager": "易方达基金管理有限公司",
+      "management_style": "active_consumer_equity",
+      "tracking_index": null,
+      "source_ids": [
+        "110022"
+      ],
+      "mandate_summary": "主动选择主要消费与可选消费行业股票；消费行业股票不少于股票资产95%，股票资产为基金资产80%至95%。这些是合同范围，不是实际行业权重。",
+      "relationship_basis": "消费行业语境有潜在关联，白酒只是可能涉及的子行业；需要当期披露确认实际证券暴露。",
+      "sector_weights": null,
+      "limits": "文件未列A/C，不补写A。2025-11-18资料晚于2025-06-21文章，不能据此证明该文章当时的投资范围或持仓。"
+    },
+    {
+      "fund_code": "161725",
+      "fund_name": "招商中证白酒指数A",
+      "share_class": "A",
+      "manager": "招商基金管理有限公司",
+      "management_style": "passive_sector_index",
+      "tracking_index": "中证白酒指数",
+      "source_ids": [
+        "161725",
+        "161725-q1"
+      ],
+      "mandate_summary": "以中证白酒指数为标的，采用完全复制并允许特定情况下替代；基金净值并不等于场内交易价格。",
+      "relationship_basis": "明确产品A类名称可以建立身份关联；仅基金家族名称仍保留份额未知。白酒股或行业观点为候选指数语境，瓶装酒售价不是基金净值。",
+      "sector_weights": null,
+      "limits": "一季报区分A类161725与C类012414；2021年终止分级后的结构不得未经核验回填更早年份。原文件日期不证明整个期间没有条款更新。"
+    }
+  ],
+  "use": "Codex may inspect this manifest to form a candidate semantic link. Check each claim target/horizon and document dates. For actual securities exposure use dated original reports and the existing exposure selector; do not turn these product mandates into HoldingsSnapshot objects."
+}

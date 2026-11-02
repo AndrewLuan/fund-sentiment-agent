@@ -240,3 +240,6 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 现有实验入口固定使用扩展训练折，旧近期先验入口只拟合常数频率。`run_recent_price_research` 仅补固定252目标日的训练子集与三候选交接：先调用既有开发投影和 `reconstruct_folds` 复原原价格案例，再使用 `experiment._pipeline/_metrics`、sklearn DummyClassifier及原独占运行器。原方法代码和分折不改，不新增优化器、数据源或生产候选。结果及拒绝采用的判断见[研究记录](research.md#缩短价格模型训练窗口本轮未改善预测)。
 
 按日更新另用 `run_daily_price_research`：原入口每折只拟合一次，不能表示先产生预测、再让更早结果进入后续训练。新适配只新增按已有评价基础日选择 `target_nav_date < base_nav_date` 的训练子集，再调用相同252日选择器、Pipeline、DummyClassifier和评分函数。冻结加载和运行锁／硬时限继续复用原研究脚本。完整完成的日期用已有jsonlines独占追加到进度文件，失败保留、不恢复重跑；没有另建在线学习框架或调度器。该研究仍为历史顺序演练，不能把已见开发标签的逐日可用假设称为真实前向成绩。
+
+
+基金身份与投资范围核对复用requests取原文件、Poppler提取和渲染、现有Ledger登记来源；新增内容仅为[研究参照清单](../config/research-fund-identities.json)和材料关联审阅。`exposure.HoldingsSnapshot`需要实际持仓与可用时间，本轮产品概要不能满足这个契约，因此没有将投资目标伪装成持仓，也没有重写快照选择器或新增产品爬虫。清单由当前Codex按需查阅，不是自动运行配置。

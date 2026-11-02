@@ -325,6 +325,14 @@ CMIN 标题文本采用独立的[协议](../config/cmin-text-research-protocol.t
 
 运行前须完成 `cmin-text-date-preflight.json`、新方法登记和 `cmin-text-freeze.json`。冻结绑定旧来源清单、旧准备来源、代码和新协议，原工作簿继续逐一核对 SHA256、Git blob 与解析行指纹。净值先裁至 2021-03-17，恢复原来 3,100 个开发样本和 2,316 个验证案例，不重新划分测试集。条件齐备后运行 `uv run python autoresearch/classic-261028-2237/run_cmin_text_research.py`；其开始、结果及失败文件以 `cmin-text-` 为前缀独占保存，不能覆盖重跑。没有历史首次发布时间和当时版本的验证，结果仍只作档案开发研究。
 
+## 查阅研究基金身份与投资范围
+
+当前Codex可读取 [研究身份清单](../config/research-fund-identities.json)，查阅既有四基金的名称、份额、管理人及指数或投资范围。清单逐份保存基金公司原文件的URL、送出日期、实际获取时间、PDF哈希和已核对页码；这是指定历史文件版本的研究参照，CLI不会自动加载，也不会改动实际基金名单。
+
+先区分原文明确产品、基金家族、标的指数和行业语境，再判断关联。产品目标不能替代实际持仓，合同中的比例限制不能作实际行业权重；主动基金的白酒暴露仍需相应日期的原报告。110022的本轮文件未标A/C，且晚于2025年6月文章，不能凭此回填当时范围。161725的A类身份和分级终止后的结构也不能未经核验用于更早年份。
+
+这一清单不生成情绪数值、持仓快照或正式预测。需要实际证券暴露时再使用下述已有入口；资料缺失保持未知，不填零。[原文件核对与材料关联结果](research.md#基金身份与投资范围核对)
+
 ## 选择持仓快照
 
 `fund_research.exposure.select_holdings_snapshots(requests, snapshots)` 是纯 Python 函数，输入为模型对象或字典列表，输出为按原请求顺序排列的字典列表。请求包含 `fund_code`、`base_nav_date` 和带时区的 `cutoff_at`；快照包含 `snapshot_id`、`fund_code`、`report_period_end`、带时区的 `available_at`、稳定字符串 `holdings_ref`，以及可选 `temporal_integrity`。
