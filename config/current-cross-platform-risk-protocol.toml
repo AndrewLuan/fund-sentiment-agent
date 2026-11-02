@@ -1,0 +1,59 @@
+# 多平台8条当前原文的固定语义迁移检查；不使用2026净值或金融结果。
+# 训练沿用已冻结的93条旧样本；评价材料改为本轮8条原文。
+[train]
+rows = 93
+resolved_rows = 89
+last_training_date = "2016-03-16"
+combination = "Original30 then additional63 in each frozen source order; no row removal,oversampling or label changes. Reject topic-ID overlap between cohorts; preserve repeated text within training."
+
+[[train.cohorts]]
+samples = "data/research/loss-distress-early-census/samples.json"
+samples_sha256 = "d1735791b5a174cfe57f9cd847209c423e1d66db5a0737fcfbbd76b176335531"
+annotations = "data/research/market-risk-pilot/annotations.json"
+annotations_sha256 = "b6ecab059363c4bd7ec686e9664972f5b418fee7860f76fc65d9b9f4b1ad80c3"
+rows = 30
+resolved_rows = 28
+
+[[train.cohorts]]
+samples = "data/research/market-risk-training-expansion/samples.json"
+samples_sha256 = "b984c16bfb40e0e2708522fa8ff0b329ff50dff9ca53ce05b6335424a164c4b9"
+annotations = "data/research/market-risk-training-expansion/annotations.json"
+annotations_sha256 = "fea9a75c1e6241a6522b7978604ef920db8b4002b90eec57b453cbdd045090dd"
+rows = 63
+resolved_rows = 61
+
+[later]
+samples = "data/research/current-cross-platform-risk/samples.json"
+samples_sha256 = "9bb74726a12ecc58b356caae02540e58f18a3ac6932c70a0afff3b72c7b0696b"
+annotations = "data/research/current-cross-platform-risk/annotations.json"
+annotations_sha256 = "94368634c9a3e5b020af39ab0b4eb11476e32fd95cecd86648a6d7e9191c32c6"
+rows = 8
+resolved_rows = 7
+scope = "V2EX1,Jisilu4,Xueqiu3; source displays Nov2,2026. Whole available body; 3present4absent1unresolved. Source context already reviewed, not blind evaluation."
+
+[diagnostic]
+labels = ["absent", "present"]
+candidates = ["training_prior", "char_tfidf_logistic", "char_tfidf_complement"]
+class_weight = "none"
+minimum_train_per_class = 3
+prediction_rule = "Existing fixed parameters and argmax; no tuning"
+primary_metric = "macro_f1"
+max_seconds = 1200
+parameter_search = false
+threshold_search = false
+financial_outcomes = false
+model_export = false
+auto_adoption = false
+retry_failed_fit = false
+
+[interpretation]
+evaluation_status = "development_reuse"
+source_chronology = "unverified_archive_assumption"
+independent_human_validation = false
+fund_return_prediction = false
+source_cutoff = "2026-11-02T08:54:19+00:00"
+cutoff_scope = "Evidence obtained and registered before cutoff. New labels and fitting occur later; no historical feature export."
+training = "Reuse original93 training records (89resolved), ending2016-03-16; no additions or changes."
+limitations = "Only7scored examples, provisional current-Codex labels, nonrandom adaptive source selection, mixed targets and horizons. Source days are display interpretations. Current2026 text is used only for semantic diagnostics, not financial evaluation or training."
+unknown_labels = "Retain in all identity and leakage checks; excluded only from fitting/scoring."
+next_decision = "Inspect all cases; any error motivates source/representation hypotheses only. No threshold search, automatic adoption, added old-forum annotation, or immediate same-set retuning."
