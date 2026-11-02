@@ -186,3 +186,5 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 `filterType=2` 与 `filterType=0` 的本批结果差异明显，后者给出了10月30日和11月2日更新；不能推断参数的完整官方语义或未来可用性。`post_content` 中的203字符截断仍是摘录。RSSHub的股吧文章URL规则在4个选帖上未能通过网页工具读取；改由源记录中一致的 `post_source_id/ArtCode` 构造财富号候选地址，4次只成功1次，并核对了标题、作者及开头。失败和原摘要分别留存。
 
 协议、源码和40条原始返回在本地 [current-author-entry](../data/research/current-author-entry/verification.json)；本轮未增加项目依赖，也未启用轮询。
+
+列表离线交接现由 `eastmoney_evidence.extract_eastmoney_author_list` 提供。原帖子入口只认识 `text/description`，不认识此接口的响应状态、`post_content`、独立问答和转述字段，因此新增字段适配；验证继续用Pydantic，HTML解析继续用 `extract_html_evidence`。没有新建网络客户端、时间解析器或情绪模型。完整原响应和重复行保留，坏行导致本次交接失败，不沿用客户端“失败返回空数组”的行为。[字段说明](usage.md#整理社区-html-证据)。

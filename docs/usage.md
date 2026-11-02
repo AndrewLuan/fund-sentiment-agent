@@ -339,6 +339,10 @@ selection = select_holdings_snapshots(
 
 对于包含 `text/description/title/truncated` 的已解码帖子对象，可用同模块的 `extract_post_evidence(source_record)`。它复用 Pydantic 严格校验文字和布尔字段，分别解析正文、摘要和标题，并深拷贝完整原对象；不拼接或覆盖原字段。`body_status` 区分 `missing/blank/present`，`selected_text_kind` 为 `body/description/null`，展示优先正文、其次摘要，标题不代替正文。`source_truncated` 原样保留，`full_text_status` 始终为 `unverified`：源端标志不能证明全文。该接口不认证来源、时间、作者身份或字段以外的内容；仍由既有证据账本完成交接。
 
+东方财富 `postCenterList` 的已解码响应可用 `fund_research.eastmoney_evidence.extract_eastmoney_author_list(source_response)` 整理。它不请求网络，保留完整 `source_response`、逐行 `source_record`、原顺序及重复。`re` 必须为布尔真，`result` 必须为列表；缺失结果、失败或任一坏行都会报错。成功的空数组仅代表这次来源响应，不能证明作者没有帖子。`source_count` 原样保留，不解释为总帖子数。
+
+每行分别解析 `post_content/post_abstract/post_title`、`source_post_content/source_post_title`、`ask_question/ask_answer`。`selected_text` 优先使用非空 `post_content`，其次 `post_abstract`；标题、引用和答复不填补缺失内容。问答并列出现时仍需人工判断各自说话者。全部列表材料标为 `excerpt`，全文及说话者归属保持 `unverified`。`source_time_fields` 保留日期原文，不推断时区、历史可用时间或 `post_last_time` 的含义。源图片地址保留但不下载；未知字段（包括 `qa`、基金标签及文章来源ID）保存在原记录中，不自动关联基金或生成证据URL。
+
 已核验的[雪球客户端复用路径](reuse.md#雪球原始数据客户端的复用核验)只使用数据HTTP入口。接入其他工具前继续检查其真实调用链；带“面向模型输出”的文本格式化并不表示有LLM调用，但匿名客户端也可能默认读取本地登录凭证。当前探针取到的是搜索返回的正文与来源标记，没有另取帖子详情、评论或图片，也未证明旧帖从未修改。请求写 `sort=time` 后仍应核对实际逐条时间，不能据此假定分页严格有序。
 
 ## 研究人工态度标签
