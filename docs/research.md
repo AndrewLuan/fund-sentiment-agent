@@ -1516,3 +1516,19 @@ HTML提取、逐行摘录、支持句和原账本前缀均已核验，旧实验�
 ComplementNB只识别出加仓风险警告，仍漏掉家庭损失焦虑和ARKK回本绝望；逻辑回归全部判为absent。这些结果不足以采用任何候选，更不支持用“模型判无风险”过滤原文。5例是有意挑选的开发诊断，不能估计全网情绪比例、独立泛化能力或基金涨跌准确率；没有日期和基金对象的材料继续保留，不为运行收益回测补造它们。
 
 原50项输入／代码冻结通过校验，10份摘录及正文与工具原行吻合，分类指标从保存预测重新计算一致。证据账本从280条增至285条，追加一项开发诊断，旧记录不改写。协议、标签、冻结、失败案例与结果见本地[研究目录](../data/research/personal-exit-small-batch/diagnostic-protocol.json)、[逐条判断](../data/research/personal-exit-small-batch/annotations.json)、[结果](../data/research/personal-exit-small-batch/fit-result.json)和[核验](../data/research/personal-exit-small-batch/verification.json)。没有导出或自动采用模型，实际目标和日程保持未启用。
+
+## 原风险分类器：训练内排序与默认分类存在差别
+
+针对连续小批诊断的漏检，本轮只使用原93条训练资料（89条确定标签），检查默认分类器的训练内表现。没有加入后续讨论或基金收益，也没有扩大固定语料。先尝试复用现有按日期分2折、间隔1个日期的诊断：首折仅2个训练正例，低于原入口要求的3个，预检失败。因此保留失败，不调整折或最低要求；另立协议，只在原89行上拟合并评分，明确属于重代入，不是验证。
+
+| 原固定候选 | 训练正例检出／13 | 负例误报／76 | 训练内ROC AUC |
+| --- | --- | --- | --- |
+| 训练频率参照 | 0 | 0 | 0.5 |
+| 字符TF-IDF逻辑回归 | 0 | 0 | 1.0 |
+| 字符TF-IDF ComplementNB | 11 | 0 | 1.0 |
+
+逻辑回归的正例风险概率为0.223–0.291，负例为0.098–0.161：训练内排序完全分开，但默认argmax仍将全部案例判为absent。ComplementNB的正例为0.474–0.754，负例为0.088–0.377，仍有2个正例落在默认分类边界之下。漏检不等于完全没有学到文本差异；这些范围也不能作为选择新阈值的验证依据。
+
+这项诊断不能单独确定类别不平衡、正则化或表达差异各自的作用，更不能证明训练内排序能迁移到新平台。此前类别权重对照未解决新小样本漏检，本轮不重复采用该候选，也不按训练分数降低阈值。后续方法需分别验证新来源上的排序、概率刻度与分类结果；不能靠训练准确率晋升模型。当前仍由Codex阅读原文，小模型不承担排除材料的职责。
+
+实现复用原训练批次投影、候选工厂、sklearn拟合评分器和120秒独占运行器。22项来源／代码冻结、89行身份和全部保存指标复核通过，追加一项训练内诊断；没有导出模型、修改旧标签或运行金融实验。原[分折预检](../data/research/market-risk-training-fit/preflight.json)、[各折类别支持](../data/research/market-risk-training-fit/fold-feasibility.json)、[独立训练内协议](../data/research/market-risk-training-fit/full-training/protocol.json)、[结果](../data/research/market-risk-training-fit/full-training/fit-result.json)及[核验](../data/research/market-risk-training-fit/full-training/verification.json)保留在本地。
