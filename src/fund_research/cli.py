@@ -9,6 +9,8 @@ probability-report 复用同一开发案例校验，按固定概率箱检查置�
 只输出诊断和输入文件哈希，不改写实验排名、模型概率或历史成绩。
 search-run 登记实际检索调用及可见结果，evidence 可引用具体结果序号；不另写搜索器。
 inspect-web-response 只读检查已保存工具字符串的来源边界和可选结果清单，不登记或改写账本。
+prepare-web-capture 复用同一检查器，将四字段工具封装转为检索草稿和来源序号映射；
+--request-only 只输出可交给 search-run 的 JSON，转换过程不调用 Ledger 或写文件。
 evidence-coverage 读取账本并汇总材料层级、声明账号及来源ID，保留重复和日期未知，
 只用于后续采集判断，不认证人数、来源完整性或基金情绪。
 audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和全部解析拒绝项。
@@ -210,6 +212,22 @@ def inspect_web_response_command(path: Path):
     if not isinstance(payload, dict) or "raw_response" not in payload:
         raise ValueError("输入 JSON 必须包含 raw_response")
     output(inspect_web_response(payload["raw_response"], results=payload.get("results")))
+
+
+@app.command("prepare-web-capture")
+@friendly_errors
+def prepare_web_capture_command(
+    path: Path,
+    outcome: Annotated[str, typer.Option(help="明确声明 completed、partial 或 failed")],
+    error: Annotated[str | None, typer.Option(help="partial/failed 的实际错误或缺失说明")] = None,
+    method_id: Annotated[str | None, typer.Option(help="调用前已登记的方法 ID；不在此认证")] = None,
+    request_only: Annotated[bool, typer.Option(help="只输出可供 search-run 登记的草稿")] = False,
+):
+    """整理实际保存的 started_at/completed_at/parameters/result；不搜索、不写账本。"""
+    from .web_capture import prepare_web_capture
+
+    report = prepare_web_capture(read_json(path), outcome=outcome, error=error, method_id=method_id)
+    output(report["search_run"] if request_only else report)
 
 
 @app.command("fetch-events")

@@ -13,6 +13,7 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 | `schema search` / `schema evidence` / `schema forecast` | 输出 JSON Schema；Codex 据此准备输入 JSON |
 | `search-run data/search.json` | 登记实际检索调用、可见结果和失败说明；不执行搜索，保留重复查询与 URL |
 | `inspect-web-response data/search.json` | 只读检查已保存工具字符串的来源边界，以及可选清单中的标题／URL顺序 |
+| `prepare-web-capture data/capture.json --outcome partial --error TEXT` | 从已保存工具封装生成检索草稿和来源映射；不写账本 |
 | `evidence data/source.json` | 保存 URL、查询、摘录、获取时间和相关基金；重复采集保留 |
 | `method NAME --file PATH --hypothesis TEXT` | 保存方法文本并返回 `method_id`；多个文件重复传 `--file`；修改候选可用 `--parent ID` |
 | `forecast data/forecast.json --snapshot data/nav-DATE.csv` | 验证并固化预测和输入快照 |
@@ -44,6 +45,23 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 可选 `raw_response` 保存工具实际返回的字符串。先直接捕获返回值，再整理结果，避免手工转录漏项；不要将响应塞入查询 `parameters`。原样保留空白、换行、Unicode 和重复内容，严格 UTF-8 编码最多 1 MiB。账本自动生成 `raw_response_sha256` 和 `raw_response_bytes`，输入不能提供这两个字段。`null` 表示未保存，空字符串表示确实保存了空返回；旧记录按未保存读取，不补写原文件。三种调用状态均可附原文。这里校验的是工具返回文本，不是网页或 HTTP 响应体，也不自动核对 `results` 是否完整。超过上限应保留另存文件及限制说明，不能默默截断。
 
 `records search_runs` 可复盘查询与可见结果。成功、空结果和失败记录都应如实保留；未登记的调用、工具未显示的结果和未读取的网页仍属未知。跨日比较前检查检索范围、时间窗、可见结果上限和选入证据的规则是否一致，不能将结果条数直接解释为公众情绪的总体比例。
+
+### 从实际工具返回准备检索草稿
+
+`prepare-web-capture` 接收保存实际调用时生成的四字段 JSON：`started_at`、`completed_at`、`parameters`、`result`。时间必须带时区，`result` 必须是完整工具返回字符串；不能将网页正文或重建的摘要替代原返回。当前支持纯 `search_query` 或 `open/click` 参数，以及可选 `response_length`，混合搜索与读取、其他操作或未知返回格式报错后继续保留原文件，另行整理。
+
+```bash
+uv run fund-research prepare-web-capture data/capture.json \
+  --outcome partial --error '两页已读，另一页超时' > data/capture-report.json
+uv run fund-research prepare-web-capture data/capture.json \
+  --outcome partial --error '两页已读，另一页超时' \
+  --request-only > data/search-draft.json
+uv run fund-research search-run data/search-draft.json
+```
+
+前两个命令仅转换本地文件，不再次搜索或登记；最后一个才追加账本。使用新的输出文件名，避免 shell 重定向覆盖旧资料。可选 `--method-id ID` 引用调用前已登记的方法；真实方法与时间约束由最后的账本入口检查。成功调用用 `--outcome completed`，部分或全部失败必须附非空 `--error`，不自动推断正文是否可读。
+
+默认报告含可直接登记的 `search_run`、`source_map` 和既有检查器的 `inspection`。映射中的 `source_index` 是原返回块序号，`search_result_index` 是登记清单序号；无 URL 的错误块对应 `null`，仍完整留在 `raw_response` 中。搜索 `snippet` 保留标题头之后的原始工具片段，含引用与元数据；页面读取的 `snippet` 为空，正文仍在原串，后续按实际阅读范围准备证据。重复 URL 和标题保留，不把有 URL 或清单匹配当作已读正文、独立人群或历史可用性证明。
 
 ### 检查网页工具返回的来源边界
 

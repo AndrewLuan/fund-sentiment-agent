@@ -212,3 +212,9 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 持有理由小批次中的真实搜索返回还包含3个正文数字引用，原检查器因其并非来源头而拒绝整串。现在沿用同一正则、字符区间和哈希入口，仅识别正文内已观察到的数字标记并单列；没有新建解析框架、删除标记或放行未知格式。对原响应得到19个来源和3个正文引用，关联清单另存，原 `partial` 检索及空结构化清单保持不变。[实际返回核验](../data/research/body-citation-inspection/verification.json)。
 
 六月短窗口继续用同一 `run_small_window_sentiment` 模块，由本地启动文件切换输入目录，未新增训练器、特征或评分实现。9份网页工具返回通过现有来源检查；失败HTTP另存原始字节与错误，不能套用网页工具格式认证。现有账本追加检索、证据、方法和开发实验，旧三月、十月输入冻结保持原样。[本批核验](../data/research/june-small-window/evaluation-verification.json)。
+
+## 复用检索草稿转换
+
+近期各批 `register.py` 重复执行来源清单投影、错误块与结果序号映射及 `SearchRunInput` 构造。既有 CLI 只能检查原串或登记已整理 JSON，缺少中间转换。因此新增 `web_capture.prepare_web_capture` 与 `prepare-web-capture` 命令，组合已有 `inspect_web_response`、Pydantic 和标准 JSON，不新建解析器、抓取器或登记机制，不增加依赖。转换保持只读；明确声明的状态、原返回及重复来源进入草稿，再交给原 `search-run`。未知格式和混合操作仍拒绝，材料语境由 Codex 阅读判断。
+
+用六月、操作理由和退出表达三批的18份实际保存返回核验，生成请求的全部字段与旧记录一致，包含混合成功／错误块和全部失败的点击。未重复登记检索或改变任何账本、旧金融输入冻结；证据仍为180条。[实际交接核验](../data/research/web-capture-preparation/verification.json)。另有22项新增离线测试验证重复、索引、时间、状态及CLI交接；本地全套1,385项通过。此结果证明转换保持既有记录内容，不认证来源观点或预测能力。

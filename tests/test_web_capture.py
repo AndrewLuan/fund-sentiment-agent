@@ -1,0 +1,159 @@
+"""离线验证工具封装到检索草稿的交接，不调用搜索、模型或真实研究账本。
+
+合成返回覆盖错误块与重复来源交错、正文数字引用、CRLF及搜索/页面差别；
+坏时间、错误状态和混合工具参数应拒绝。CLI 验证只读整理不创建账本，
+其 request-only 输出可由既有 search-run 在临时目录登记，并保持原始返回哈希。
+"""
+
+import json
+from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from fund_research.cli import app
+from fund_research.models import MAX_RAW_RESPONSE_BYTES, SearchRunInput
+from fund_research.web_capture import prepare_web_capture
+
+CONFIG = Path(__file__).resolve().parents[1] / "config/project.toml"
+SEP = "-" * 80 + "\n"
+
+
+def block(title="标题", url="https://example.org/a", body="L0: 正文😀"):
+    return f"{title} ({url})\n\ue200cite\ue202sample\ue201 [wordlim: 200]\n{body}"
+
+
+def capture(raw=None, parameters=None):
+    return {
+        "started_at": "2025-01-01T01:00:00+08:00",
+        "completed_at": "2025-01-01T01:00:01+08:00",
+        "parameters": parameters or {"search_query": [{"q": "基金"}], "response_length": "long"},
+        "result": block() if raw is None else raw,
+    }
+
+
+def test_interleaved_errors_duplicates_and_unicode_preserve_result_mapping():
+    good = block(title="多行\n标题", body="正文\ue200cite\ue2022\ue201日😀")
+    bad = block("Internal Error", "", "Timed out")
+    raw = SEP.join([bad, good, bad, good]).replace("\n", "\r\n")
+    original = capture(raw)
+    saved = deepcopy(original)
+    report = prepare_web_capture(original, outcome="partial", error="两处读取失败")
+    request = SearchRunInput.model_validate(report["search_run"])
+    assert original == saved
+    assert request.raw_response == raw
+    assert request.parameters == original["parameters"]
+    assert [s["search_result_index"] for s in report["source_map"]] == [None, 0, None, 1]
+    assert [s["source_index"] for s in report["source_map"]] == [0, 1, 2, 3]
+    assert len(request.results) == 2 and request.results[0] == request.results[1]
+    assert request.results[0].title == "多行\r\n标题"
+    expected = good[good.index("\ue200") :].replace("\n", "\r\n")
+    assert request.results[0].snippet == expected
+    assert report["inspection"]["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+    assert len(report["inspection"]["body_numeric_citations"]) == 2
+    assert report["inspection"]["results_audit"]["matches"]
+
+
+@pytest.mark.parametrize("action", ["open", "click"])
+def test_page_output_does_not_relabel_page_text_as_search_snippet(action):
+    original = capture(parameters={action: [{"ref_id": "known"}]})
+    report = prepare_web_capture(original, outcome="completed", method_id="caller-method")
+    assert report["response_kind"] == "page"
+    assert report["search_run"]["results"][0]["snippet"] == ""
+    assert report["search_run"]["raw_response"] == original["result"]
+    assert report["search_run"]["method_id"] == "caller-method"
+    assert json.loads(report["search_run"]["query"]) == original["parameters"]
+
+
+def test_all_error_response_can_be_saved_as_failed_without_fabricated_results():
+    raw = block("Internal Error", "", "Failed to fetch https://example.org/a:403")
+    report = prepare_web_capture(capture(raw), outcome="failed", error="403")
+    assert report["search_run"]["results"] == []
+    assert report["search_run"]["raw_response"] == raw
+    assert report["source_map"] == [{"source_index": 0, "search_result_index": None}]
+    with pytest.raises(ValueError, match="无 URL"):
+        prepare_web_capture(capture(raw), outcome="completed")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"outcome": "partial"},
+        {"outcome": "partial", "error": " "},
+        {"outcome": "failed", "error": "结果仍存在"},
+        {"outcome": "completed", "error": "发生错误"},
+        {"outcome": "unknown"},
+    ],
+)
+def test_outcome_is_explicit_and_must_match_existing_execution_contract(options):
+    with pytest.raises(ValueError):
+        prepare_web_capture(capture(), **options)
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"started_at": "2025-01-01"},
+        {"completed_at": "2024-01-01T00:00:00Z"},
+        {"result": {"text": "nested object is not actual string"}},
+        {"result": "unrecognized output"},
+        {"result": "\ud800"},
+        {"result": "a" * (MAX_RAW_RESPONSE_BYTES + 1)},
+        {"extra": "not silently dropped"},
+        {"parameters": {"search_query": [], "open": []}},
+        {"parameters": {"response_length": "long"}},
+        {"parameters": {"finance": []}},
+        {"parameters": {"search_query": [{"q": float("nan")}]}},
+    ],
+)
+def test_invalid_capture_or_unsupported_operations_fail(patch):
+    with pytest.raises(ValueError):
+        prepare_web_capture({**capture(), **patch}, outcome="completed")
+
+
+def test_cli_draft_is_read_only_and_registers_through_existing_command(tmp_path):
+    original = capture(SEP.join([block(), block()]))
+    path = tmp_path / "capture.json"
+    path.write_text(json.dumps(original))
+    data = tmp_path / "data"
+    runner = CliRunner()
+    prefix = ["--config", str(CONFIG), "--data-dir", str(data)]
+    args = ["prepare-web-capture", str(path), "--outcome", "completed"]
+    report = runner.invoke(app, prefix + args)
+    assert report.exit_code == 0, report.output
+    assert len(json.loads(report.stdout)["source_map"]) == 2
+    result = runner.invoke(app, prefix + args + ["--request-only"])
+    assert result.exit_code == 0, result.output
+    assert not data.exists()
+    draft = tmp_path / "draft.json"
+    draft.write_text(result.stdout)
+    registered = runner.invoke(app, prefix + ["search-run", str(draft)])
+    assert registered.exit_code == 0, registered.output
+    record = json.loads(registered.stdout)
+    assert len(record["results"]) == 2
+    assert record["raw_response"] == original["result"]
+    assert record["raw_response_sha256"] == sha256(original["result"].encode()).hexdigest()
+    assert json.loads(path.read_text()) == original
+
+
+def test_cli_unknown_format_fails_without_creating_ledger(tmp_path):
+    path = tmp_path / "capture.json"
+    path.write_text(json.dumps(capture("unknown")))
+    data = tmp_path / "data"
+    result = CliRunner().invoke(
+        app,
+        [
+            "--config",
+            str(CONFIG),
+            "--data-dir",
+            str(data),
+            "prepare-web-capture",
+            str(path),
+            "--outcome",
+            "completed",
+        ],
+    )
+    assert result.exit_code != 0 and "Invalid value" in result.output
+    assert not data.exists()
