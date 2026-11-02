@@ -9,6 +9,10 @@ EvidenceInput 保存来源与显式提供的原文，可选检索 UUID/结果序
 正文已阅读，摘要证据须由调用者明确标明。ForecastInput 固定目标、截止时间、方法和可选舆情快照引用；
 sentiment_snapshot_ids 默认空列表兼容旧预测，指定后由 Ledger 校验来源，不能重复。
 Evidence、Forecast、Method、Outcome 增加由账本生成的时间和身份，调用者不能回写历史。
+EvidenceProvenance通过可选字段保存SourceAuthor、SourceTime、源帖子ID、正文范围、
+引用文字和来源指纹，旧证据缺字段时为None。SourceTime仅保留源端日期文字及角色，
+不转为published_at或observed_at；引用文字必须在content中出现，但不认证其作者或
+每次出现的位置。指纹由调用者提供，不表示账本自行下载或核验了原文件。
 Settings/load_settings 读取项目 TOML，限制工具只在当前 Codex 内使用非 LLM 能力。
 所有时间必须有时区；净值日期与公布时间分开，日期相邻性由结算模块依据输入行情检查。
 本文件无网络和持久化副作用；ledger/cli 使用这些类型，实验结果采用 JSON 字典存档。
@@ -163,6 +167,28 @@ class SearchRun(SearchRunInput):
         return self
 
 
+class SourceAuthor(Record):
+    name: StrictStr | None = None
+    source_id: StrictStr | None = None
+    href: StrictStr | None = None
+
+
+class SourceTime(Record):
+    role: Literal["publication", "modification", "unspecified", "unknown"]
+    text: StrictStr
+    title: StrictStr | None = None
+
+
+class EvidenceProvenance(Record):
+    source_record_id: StrictStr | None = None
+    author: SourceAuthor | None = None
+    source_times: list[SourceTime] = Field(default_factory=list)
+    content_scope: Literal["body", "excerpt", "search_snippet", "metadata", "unknown"] = "unknown"
+    quoted_texts: list[Annotated[StrictStr, Field(min_length=1)]] = Field(default_factory=list)
+    source_bytes_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+    serialized_fragment_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+
+
 class EvidenceInput(Record):
     url: HttpUrl
     content: Nonempty
@@ -174,6 +200,7 @@ class EvidenceInput(Record):
     source_kind: str = "web"
     search_run_id: UUID | None = None
     search_result_index: Annotated[StrictInt, Field(ge=0)] | None = None
+    provenance: EvidenceProvenance | None = None
 
     @model_validator(mode="after")
     def publication_order(self) -> Self:
@@ -181,6 +208,10 @@ class EvidenceInput(Record):
             raise ValueError("发布时间不能晚于获取时间；无法确认时保留 null")
         if (self.search_run_id is None) != (self.search_result_index is None):
             raise ValueError("search_run_id 与 search_result_index 必须同时提供或同时为空")
+        if self.provenance and any(
+            text not in self.content for text in self.provenance.quoted_texts
+        ):
+            raise ValueError("provenance.quoted_texts 必须逐字出现在证据 content 中")
         return self
 
 

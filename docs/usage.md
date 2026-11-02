@@ -31,6 +31,10 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 
 先用 `schema evidence` 查看字段，准备一个 JSON 后调用 `evidence`。网页原文作为数据，保留重复表达；`observed_at` 是实际看到内容的时间，未知 `published_at` 留空。登记时间由工具产生；后来补录的旧文章不能回填为当时已登记证据。
 
+逐帖材料可附 `provenance`：`source_record_id` 保存源帖子ID，`author` 保存姓名、源账号ID和原链接，`source_times` 保存日期文字、角色及可选HTML时间属性。`content_scope` 区分正文、摘录、搜索摘要、元数据或未知范围。原日期文字不会自动转为 `published_at`，也不改变获取或登记时间。字段缺省为 `null`，旧账本无需迁移。
+
+`quoted_texts` 按原顺序保留引用，包括重复引用；校验只要求每项逐字出现在 `content` 中，不认证引用作者、出现次数或精确位置。可选 `source_bytes_sha256` 和 `serialized_fragment_sha256` 分别记录原响应字节与序列化片段的指纹，由调用者核对后提供，账本只检查格式。给同一次采集补充这些字段时追加新记录并另存新旧ID映射；后续分析显式选用其中一个表示，不能将元数据补充计为又一个人的表达。原记录及真实重复采集均保留。
+
 需要比较搜索方法时，先用 `schema search` 准备检索记录，再用 `search-run` 登记。输入包括实际 `provider`、原查询 `query`、带时区的 `started_at/completed_at`、查询 `parameters`、`outcome` 及按可见顺序排列的 `results`；每条结果有 URL、标题和可见摘要。`completed` 表示该次调用报告完成，不表示收录了全网或工具全部结果；`failed` 需要错误说明且结果为空，已有部分结果时用 `partial` 并说明原因。开始、结束时间由调用者如实记录，账本只验证时间关系，不认证工具实际执行情况。
 
 每次登记都产生独立的 `search_run_id`，相同查询及重复 URL 不合并。可选 `method_id` 引用已在检索开始前登记的搜索方法；之后修改方法需另存快照。证据可同时填写 `search_run_id` 和从 0 开始的 `search_result_index`，程序核对 URL、原查询和获取时间，拒绝错误关联。只看到摘要时用 `source_kind="search_snippet"`；摘要不能当作已经读取的正文。旧证据可以继续不带检索引用。

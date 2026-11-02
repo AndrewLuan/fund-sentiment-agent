@@ -1,7 +1,8 @@
 """用合成净值验证账本的研究约束，不访问网络或产生真实基金预测。
 
 fixtures 提供可控时钟、方法与 CSV；测试覆盖证据重复保留、未来信息拒绝、
-pending/结算/更正的追加语义、回放隔离和按日期等权评分。
+pending/结算/更正的追加语义、回放隔离和按日期等权评分。原始来源时间文字
+随证据保存，但不能绕过较晚获取或登记的信息截止检查。
 依赖 Ledger/Pydantic 与 pytest 的临时目录，所有写入限于测试目录。
 """
 
@@ -86,7 +87,11 @@ def test_future_information_rejected(setup):
     assert store.records("predictions") == []
 
 
-def test_late_evidence_cannot_be_backdated_by_old_publication(setup):
+@pytest.mark.parametrize(
+    "provenance",
+    [None, {"source_times": [{"role": "publication", "text": "1999-01-01"}]}],
+)
+def test_late_evidence_cannot_be_backdated_by_old_publication(setup, provenance):
     store, clock, _, snapshot, request = setup
     clock[0] = datetime(2026, 10, 28, 12, 1, tzinfo=timezone.utc)
     evidence = store.add_evidence(
@@ -96,6 +101,7 @@ def test_late_evidence_cannot_be_backdated_by_old_publication(setup):
             query="情绪",
             observed_at=clock[0],
             published_at="2026-10-01T00:00:00Z",
+            provenance=provenance,
         )
     )
     with pytest.raises(ValueError, match="之后登记或取得"):
