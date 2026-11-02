@@ -4,6 +4,8 @@
 
 话题试采已复用 `discussion_html.extract_jisilu_page` 解析两份当前HTML，并通过 `Ledger.add_evidence` 保存少量逐帖材料。bilibili图文可由现有网页工具直接读取，不需要视频转写或新SDK；V2EX可见回复也沿用同一证据账本。[实际取得的材料](research.md#按话题取得跨平台原话)。另核验 [Nemo2011/bilibili-api](https://github.com/Nemo2011/bilibili-api/tree/3798d3b3bd3c3a93678d5a0367637a19262303ef)：当前仓库已归档，主线仅有停维护README，未安装或执行，不把旧项目名称当作现成可用接口。
 
+当前V2EX页面的逐帖交接新增 `extract_v2ex_page`，继续复用 BeautifulSoup、`extract_html_evidence` 和同模块的唯一元素检查。原V2EX档案入口读取嵌套JSON，集思录入口绑定另一套DOM结构，均不能直接分开当前V2EX HTML中的主帖和回复；新增部分只处理这些边界、作者位置和时间原文，没有重写HTML解析、网络采集或训练框架。已对两份真实页面的30个帖子节点核验，并用合成测试覆盖跨帖时间混用、引用中的伪元数据、重复和缺失；附言保留为未解析，不声称完整支持所有页面结构。
+
 2026-11-02：投资表达试标注直接复用 `attitude.build_candidate` 的既定 sklearn Pipeline。原评价器固定使用看涨/看跌/中性标签，无法代表材料用途，因此 `expression.py` 仅补新的类别、日期边界、未确定覆盖和逐类评分。JSON 数组读取使用已有 Pydantic `TypeAdapter`；运行锁、独占结果、时限与失败保存仍调用 `run_attitude_research.main`。没有新增训练器、依赖或模型服务。[使用入口](usage.md#研究暂定投资表达类别)
 
 类别平衡比较继续使用原 Pipeline 的 `set_params(classifier__class_weight="balanced")`，由 sklearn 按训练类别频数加权；报告权重复用 `compute_class_weight`。适配只新增显式选项、结果中的训练权重和独立变更协议核验，不复制样本、不自写重采样或加权优化。
