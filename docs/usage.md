@@ -477,3 +477,5 @@ result = count_lexicon_texts(
 [完整日期覆盖协议](../config/emm-contextual-risk-coverage.toml)扩展到217日、2,170条，仍使用相同抽样种子和逐股票选择规则。`data/research/emm-contextual-risk-coverage/` 保存事前冻结及完整 `samples.json`；`reused.json` 原样引用100条旧判断，`batch-*.json` 独占保存新批次。此目录的本地 `labels.py` 复用旧Pydantic `Review`，只补全样本索引绑定、重复标注拒绝、覆盖汇总与未完成原文显示，不生成标签。
 
 继续时先调用 `progress()` 查看计数、`pending(10)` 读取下一批原文，再用 `row(index, ...)` 与 `save(indices, rows)` 保存会话明确判断。不要重跑已保存批次或将未读材料填为未见。阶段快照 `annotations-0300.json` 与 `verification-0300.json` 固定前300条的结果；后续使用新的检查点文件，不覆盖它们。`time-context-notes-0300.json` 保存观点参考日疑点；下一次金融使用前须复核并另立协议，不能仅凭帖子源时间推断正文“今天”所指日期。
+
+当前500条检查点为 `annotations-0500.json` 与 `verification-0500.json`。新增200条复用同一规则；核验先确认原输入、样本、300条快照及批次未变，再检查新增索引、身份、引文与实际保存时间。原2,170条独立重选证据仍由未变化的哈希绑定。`time-context-notes-0500.json` 仅补新发现的公告日期差异，旧疑点仍未解决；`semantic-case-notes-0500.json` 是标注后的说明案例，不用于挑选训练/验证样本。
