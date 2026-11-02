@@ -206,3 +206,5 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 上轮临时脚本把正文长横线误作分隔符，修正后又漏出3条多行标题。既有 `SearchRun` 只核对原文哈希和大小，不解析供应工具的文本结构；HTML解析器也不适用于这类工具包装文本。因此补 `web_response.inspect_web_response` 和一个Typer入口，复用标准正则、SHA256、现有Pydantic URL／结果契约与1 MiB上限，不新增依赖或搜索器。
 
 对上轮4份完整原响应，得到20、16、4、1个来源块；前两份旧清单只有18、15条，检查报告不匹配。4块的读取响应包含1个无URL错误头，单列保留，不能冒充已读原帖。原文区间与独立关联清单一致，旧检索和证据账本哈希不变；未新增网络、净值或训练调用。[本批核验](../data/research/web-response-inspection/verification.json)。该模块只处理已观察到的工具文本格式，多个可能分界或未知格式直接拒绝，不能用于认证全网完整性或自动回写历史记录。
+
+三月短窗口直接复用 `run_small_window_sentiment.load_samples/evaluate`，仅由本地冻结启动文件指定新的资料目录；旧研究源码、模型、评分器、运行锁和120秒预算不变。来源交接使用新 `inspect_web_response`，8份真实工具返回全部核对标题／URL清单。没有为新窗口复制训练实现或改写十月冻结；[本批原始资料与计算核验](../data/research/march-small-window/evaluation-verification.json)记录非盲和覆盖偏差，结果只入开发实验账本。
