@@ -13,7 +13,7 @@ search-run 登记实际检索调用及可见结果，evidence 可引用具体结
 inspect-web-response 只读检查已保存工具字符串的来源边界和可选结果清单，不登记或改写账本。
 prepare-web-capture 复用同一检查器，将四字段工具封装转为检索草稿和来源序号映射；
 --request-only 只输出可交给 search-run 的 JSON，转换过程不调用 Ledger 或写文件。
-evidence-coverage 读取账本并汇总材料层级、声明账号及来源ID，保留重复和日期未知，
+evidence-coverage 读取账本并汇总材料层级、声明账号及来源ID，支持显式证据ID选取，保留重复和日期未知，
 只用于后续采集判断，不认证人数、来源完整性或基金情绪。
 audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和全部解析拒绝项。
 prepare-epu/prepare-titles 共用本地净值裁剪与带哈希的导出交接；标题适配只计算字面词频，
@@ -620,6 +620,9 @@ def evidence_coverage(
         str | None, typer.Option(help="带时区的采集起点；不是原帖发布时间")
     ] = None,
     fund: Annotated[str | None, typer.Option(help="仅筛选 related_funds 中的六位基金代码")] = None,
+    evidence_id: Annotated[
+        list[str] | None, typer.Option(help="显式选取证据ID，可重复传入；仍应用时间和基金筛选")
+    ] = None,
 ):
     """只读材料概览；账号数不等于独立投资者人数，重复证据保留。"""
     from .coverage import summarize_evidence_coverage
@@ -630,6 +633,7 @@ def evidence_coverage(
             as_of=as_of if as_of is not None else datetime.now(timezone.utc),
             observed_since=observed_since,
             fund_code=fund,
+            evidence_ids=evidence_id,
         )
     )
 

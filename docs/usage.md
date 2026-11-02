@@ -204,9 +204,13 @@ uv run fund-research --data-dir data/research/ledger evidence-coverage
 uv run fund-research --data-dir data/research/ledger evidence-coverage \
   --as-of 2026-11-02T20:00:00+08:00 \
   --observed-since 2026-11-02T00:00:00+08:00 --fund 161725
+uv run fund-research --data-dir data/research/ledger evidence-coverage \
+  --evidence-id EVIDENCE_ID_1 --evidence-id EVIDENCE_ID_2
 ```
 
 `--as-of` 默认当前UTC，显式时间必须带时区。只有获取时间与登记时间均不晚于截止的证据可选入；`--observed-since` 限定获取起点，包含边界。这个窗口不是原帖发布时间窗口。`--fund` 只匹配已有 `related_funds` 标签；正文出现代码不会自动入选，缺少标签也不证明无关。
+
+核对某轮小批材料或某次预测所引用的证据时，可重复传入`--evidence-id`。ID必须存在且不能重复；不同ID的重复原文仍保留。显式清单与时间、基金条件取交集，不能绕过截止检查；输出同时保存请求清单与实际选中ID，后者沿用账本顺序。未传该选项时仍查看全部满足原筛选条件的材料。`input_records`和输入哈希仍覆盖整个输入账本，`excluded_records`包含未选ID及其他筛选排除项，不能把它解释为采集失败数。
 
 输出保留全部选入证据ID，按URL的精确host汇总材料层级和来源类型。账号键与来源记录键分别使用host及原始ID；同名账号不合并，跨host不推断身份，空白ID记为缺失。`repeated_source_record_entries` 是已知来源键的额外表示条数，不证明正文相同，也不会删除重复。条数和账号键数量都不是独立投资者人数或全网覆盖率。
 

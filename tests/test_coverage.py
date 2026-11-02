@@ -2,6 +2,7 @@
 
 item 生成跨域、重复来源及缺失账号的合成证据；测试检查统计而不假定独立人数。
 时间案例区分原帖发布、实际获取及登记，基金筛选不从正文猜测相关性。
+显式小批ID与既有筛选取交集，遗漏、重复或空清单拒绝，不能绕过时间边界。
 CLI 验证带时区参数、错误返回与账本字节不变；不访问网络或训练模型。
 """
 
@@ -130,6 +131,46 @@ def test_empty_selection_is_explicit_without_assumed_population():
     assert result["summary"]["known_published_at_records"] == 0
 
 
+def test_explicit_batch_retains_repeats_and_does_not_include_other_material():
+    records = [item("a"), item("a-repeat"), item("unselected", host="two.example")]
+    whole = summarize_evidence_coverage(records, as_of=AS_OF)
+    batch = summarize_evidence_coverage(records, as_of=AS_OF, evidence_ids=["a-repeat", "a"])
+    assert batch["selection"]["evidence_ids"] == ["a-repeat", "a"]
+    assert batch["selected_evidence_ids"] == ["a", "a-repeat"]
+    assert batch["summary"]["evidence_records"] == 2
+    assert batch["summary"]["declared_account_keys"] == 1
+    assert batch["summary"]["repeated_source_record_entries"] == 1
+    assert [row["source_host"] for row in batch["by_source_host"]] == ["one.example"]
+    assert batch["input_records_sha256"] == whole["input_records_sha256"]
+
+
+def test_explicit_ids_intersect_all_existing_filters():
+    records = [
+        item("eligible", related_funds=["161725"]),
+        item("old", related_funds=["161725"], observed_at="2020-01-01T23:59:59Z"),
+        item("wrong-fund", related_funds=["110022"]),
+        item("late-registration", related_funds=["161725"], recorded_at="2020-01-03T00:00:00Z"),
+        item("late-observation", related_funds=["161725"], observed_at="2020-01-03T00:00:00Z"),
+    ]
+    result = summarize_evidence_coverage(
+        records,
+        as_of=AS_OF,
+        observed_since=SINCE,
+        fund_code="161725",
+        evidence_ids=[row["evidence_id"] for row in records],
+    )
+    assert result["selected_evidence_ids"] == ["eligible"]
+    assert result["excluded_records"] == 4
+    empty = summarize_evidence_coverage(records, as_of=AS_OF, evidence_ids=["late-registration"])
+    assert empty["selected_evidence_ids"] == []
+
+
+@pytest.mark.parametrize("selection", [[], ["a", "a"], ["missing"], ["a", "missing"], [""]])
+def test_invalid_explicit_batch_is_not_silently_shortened(selection):
+    with pytest.raises(ValueError):
+        summarize_evidence_coverage([item("a")], as_of=AS_OF, evidence_ids=selection)
+
+
 def test_cli_preserves_ledger_and_rejects_naive_cutoff(tmp_path):
     def clock():
         return datetime(2020, 1, 2, 12, tzinfo=timezone.utc)
@@ -148,6 +189,28 @@ def test_cli_preserves_ledger_and_rejects_naive_cutoff(tmp_path):
     )
     assert success.exit_code == 0, success.output
     assert json.loads(success.stdout)["selected_evidence_ids"] == [evidence.evidence_id]
+    second = ledger.add_evidence(EvidenceInput.model_validate(payload))
+    before = path.read_bytes()
+    explicit = runner.invoke(
+        app,
+        [
+            *args,
+            "--as-of",
+            AS_OF,
+            "--evidence-id",
+            second.evidence_id,
+            "--evidence-id",
+            evidence.evidence_id,
+        ],
+    )
+    assert explicit.exit_code == 0, explicit.output
+    assert json.loads(explicit.stdout)["selected_evidence_ids"] == [
+        evidence.evidence_id,
+        second.evidence_id,
+    ]
+    missing = runner.invoke(app, [*args, "--evidence-id", "missing"])
+    assert missing.exit_code != 0
+    assert "证据ID不存在" in missing.output
     failure = runner.invoke(app, [*args, "--as-of", "2020-01-02T12:00:00"])
     assert failure.exit_code != 0
     assert "timezone" in failure.output

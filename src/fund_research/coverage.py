@@ -1,6 +1,7 @@
 """汇总账本中实际选入的证据，帮助 Codex 选择后续小批次来源。
 
-CoverageRequest 固定带时区的可用截止、可选采集起点与显式基金标签。
+CoverageRequest 固定带时区的可用截止、可选采集起点、显式基金标签及证据ID清单。
+显式ID必须非空、唯一且存在于输入；它与时间和基金筛选取交集，不绕过截止。
 summarize_evidence_coverage 复用 Evidence/Pydantic 校验，按获取与登记时间选取，
 用 pandas 分组及计数展示来源、材料层级、已声明账号和来源ID；不删除重复证据。
 账号及来源ID按 URL host 分域，仅统计调用者已提供字段，名字不作为账号身份。
@@ -13,23 +14,26 @@ summarize_evidence_coverage 复用 Evidence/Pydantic 校验，按获取与登记
 import json
 from datetime import datetime
 from hashlib import sha256
-from typing import Self
+from typing import Annotated, Self
 
 import pandas as pd
-from pydantic import AwareDatetime, TypeAdapter, model_validator
+from pydantic import AwareDatetime, Field, TypeAdapter, model_validator
 
-from .models import Evidence, FundCode, Record
+from .models import Evidence, FundCode, Nonempty, Record
 
 
 class CoverageRequest(Record):
     as_of: AwareDatetime
     observed_since: AwareDatetime | None = None
     fund_code: FundCode | None = None
+    evidence_ids: Annotated[list[Nonempty], Field(min_length=1)] | None = None
 
     @model_validator(mode="after")
     def interval(self) -> Self:
         if self.observed_since is not None and self.observed_since > self.as_of:
             raise ValueError("observed_since 不能晚于 as_of")
+        if self.evidence_ids is not None and len(self.evidence_ids) != len(set(self.evidence_ids)):
+            raise ValueError("evidence_ids 不能重复；不同证据ID的重复内容仍保留")
         return self
 
 
@@ -63,13 +67,19 @@ def summarize_evidence_coverage(
     as_of: datetime | str,
     observed_since: datetime | str | None = None,
     fund_code: str | None = None,
+    evidence_ids: list[str] | None = None,
 ) -> dict:
     """返回全部合格证据ID及分域计数；基金筛选仅使用 related_funds 显式标签。"""
-    request = CoverageRequest(as_of=as_of, observed_since=observed_since, fund_code=fund_code)
+    request = CoverageRequest(
+        as_of=as_of, observed_since=observed_since, fund_code=fund_code, evidence_ids=evidence_ids
+    )
     evidence = TypeAdapter(list[Evidence]).validate_python(records)
     ids = [e.evidence_id for e in evidence]
     if len(ids) != len(set(ids)):
         raise ValueError("evidence_id 不能重复；不同证据ID的重复内容仍保留")
+    requested_ids = set(request.evidence_ids) if request.evidence_ids is not None else None
+    if requested_ids is not None and (missing := requested_ids - set(ids)):
+        raise ValueError(f"请求的证据ID不存在：{', '.join(sorted(missing))}")
     selected = [
         e
         for e in evidence
@@ -77,6 +87,7 @@ def summarize_evidence_coverage(
         and e.recorded_at <= request.as_of
         and (request.observed_since is None or e.observed_at >= request.observed_since)
         and (request.fund_code is None or request.fund_code in e.related_funds)
+        and (requested_ids is None or e.evidence_id in requested_ids)
     ]
     rows = []
     for e in selected:
@@ -125,5 +136,6 @@ def summarize_evidence_coverage(
             "Repeated evidence is retained; a repeated source key does not prove identical text.",
             "The observation window is not a publication window; raw source_times remain uninterpreted.",
             "Fund selection uses explicit related_funds only; omitted tags do not establish irrelevance.",
+            "Explicit evidence IDs intersect time and fund filters; selected IDs retain input order.",
         ],
     }
