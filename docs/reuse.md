@@ -173,3 +173,16 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 ### 采集材料概览
 
 现有舆情聚合面向已标注基金快照，不能直接显示未标注材料的来源层级和账号缺失。`coverage.py` 复用原 `Evidence`/Pydantic校验、Ledger只读入口及pandas分组计数，仅新增截止选择与统计字段。声明键的唯一数量只是诊断，全部重复证据仍保留；没有另写采集器、身份匹配或去重流水线。[命令与字段](usage.md#查看已采集材料的范围)。
+
+
+### 东方财富公开作者列表的协议复用
+
+网页提取两个作者主页时只得到页脚，知乎作者页返回403。一次浏览器导航和两次同页状态读取超时，期间库存确认同一标签页存在；没有取得正文、没有重开导航，也未认证标签页已关闭。这是工具读取失败，不能解释成作者没有帖子。
+
+转而检查 [RSSHub个人帖子路由](https://github.com/DIYgod/RSSHub/blob/d5e4fba8b2116e284d8a17c2e94faf15f7e74093/lib/routes/eastmoney/gerenzhongxin/guba.ts) 和 [eastmoney-monitor客户端](https://github.com/playWithMySelf/eastmoney-monitor/blob/3875b86687883f5e9e9daf05bb485614f23923ee/eastmoney-monitor/core/client.py)。源码均固定commit并核对Git blob；RSSHub的MIT许可正文已保存。另一个仓库README声明MIT，但所查树未见独立许可证；未安装或执行该项目。其请求失败与源结果缺失均返回空列表，也不适合直接当作有效零条记录。
+
+本批只复用两个项目已写明的公开请求协议，运输与解析使用项目已有requests、JSON和BeautifulSoup入口，未移植RSSHub服务器或另写客户端。需要保留原始字段及失败，故没有直接使用RSS转换后的时间和描述。两个作者ID均来自上轮文章的实际作者链接；每个参数版本各请求一次第一页10条，超时15秒、无重试或重定向，没有登录和额外模型调用。源码读取与4次数据HTTP请求分别计数。
+
+`filterType=2` 与 `filterType=0` 的本批结果差异明显，后者给出了10月30日和11月2日更新；不能推断参数的完整官方语义或未来可用性。`post_content` 中的203字符截断仍是摘录。RSSHub的股吧文章URL规则在4个选帖上未能通过网页工具读取；改由源记录中一致的 `post_source_id/ArtCode` 构造财富号候选地址，4次只成功1次，并核对了标题、作者及开头。失败和原摘要分别留存。
+
+协议、源码和40条原始返回在本地 [current-author-entry](../data/research/current-author-entry/verification.json)；本轮未增加项目依赖，也未启用轮询。
