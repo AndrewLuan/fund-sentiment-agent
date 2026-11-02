@@ -1,0 +1,328 @@
+{
+  "purpose": "dated_research_reference_only",
+  "automatically_loaded": false,
+  "formal_forecast_eligible": false,
+  "availability_mode": "archive_assumption: day after stated sent date at 00:00 Asia/Shanghai",
+  "limits": [
+    "Listed weights are rounded percentages of fund net assets, not stock assets.",
+    "0.00 is a displayed rounded weight, not absence; retain positive quantities and values.",
+    "Unlisted securities remain unknown, not zero holdings.",
+    "A selected report is latest only among supplied snapshots; completeness is not established.",
+    "Actual holdings may change after report end. Do not carry these weights into 2026 text."
+  ],
+  "reports": [
+    {
+      "fund_code": "161725",
+      "report_period_end": "2025-03-31",
+      "report_sent_date": "2025-04-21",
+      "source_url": "https://static.cmfchina.com/fundarticle/20250421/20015175867475.pdf",
+      "pdf_sha256": "b9b4ae92701f51ba61f58300cdd3854794d1d89b704c83247537e199017ecf19",
+      "retrieved_at": "2026-11-02T20:33:32.913163+00:00",
+      "local_pdf": "data/research/fund-identity-links/161725-q1.pdf",
+      "pages_visually_reviewed_this_batch": [
+        9,
+        10
+      ],
+      "holdings_at": "report_period_end; not holdings on disclosure, article or retrieval date",
+      "portfolio_scope": "shared fund portfolio, not a separate share-class portfolio",
+      "assumed_available_at": "2025-04-22T00:00:00+08:00",
+      "temporal_integrity": {
+        "status": "unverified",
+        "reason": "Current retrieval; stated delivery date does not verify historical visibility or version.",
+        "evidence_refs": [
+          "https://static.cmfchina.com/fundarticle/20250421/20015175867475.pdf"
+        ]
+      },
+      "complete_portfolio": false,
+      "tables": [
+        {
+          "rows": [
+            {
+              "rank": 1,
+              "security_code": "600809",
+              "security_name_raw": "山西汾酒",
+              "shares": "31644151",
+              "market_value_yuan": "6780708676.28",
+              "weight_percent_of_fund_nav": "16.08",
+              "source_line": "    1     600809   山西汾酒       31,644,151     6,780,708,676.28       16.08"
+            },
+            {
+              "rank": 2,
+              "security_code": "600519",
+              "security_name_raw": "贵州茅台",
+              "shares": "4178304",
+              "market_value_yuan": "6522332544.00",
+              "weight_percent_of_fund_nav": "15.46",
+              "source_line": "    2     600519   贵州茅台         4,178,304    6,522,332,544.00       15.46"
+            },
+            {
+              "rank": 3,
+              "security_code": "000568",
+              "security_name_raw": "泸州老窖",
+              "shares": "46054228",
+              "market_value_yuan": "5974154456.16",
+              "weight_percent_of_fund_nav": "14.16",
+              "source_line": "    3     000568   泸州老窖       46,054,228     5,974,154,456.16       14.16"
+            },
+            {
+              "rank": 4,
+              "security_code": "000858",
+              "security_name_raw": "五 粮 液",
+              "shares": "43585217",
+              "market_value_yuan": "5724918252.95",
+              "weight_percent_of_fund_nav": "13.57",
+              "source_line": "    4     000858   五 粮 液      43,585,217     5,724,918,252.95       13.57"
+            },
+            {
+              "rank": 5,
+              "security_code": "002304",
+              "security_name_raw": "洋河股份",
+              "shares": "43175000",
+              "market_value_yuan": "3292093750.00",
+              "weight_percent_of_fund_nav": "7.81",
+              "source_line": "    5     002304   洋河股份       43,175,000     3,292,093,750.00        7.81"
+            },
+            {
+              "rank": 6,
+              "security_code": "603369",
+              "security_name_raw": "今世缘",
+              "shares": "53934445",
+              "market_value_yuan": "2852053451.60",
+              "weight_percent_of_fund_nav": "6.76",
+              "source_line": "    6     603369   今世缘        53,934,445     2,852,053,451.60        6.76"
+            },
+            {
+              "rank": 7,
+              "security_code": "000596",
+              "security_name_raw": "古井贡酒",
+              "shares": "11827571",
+              "market_value_yuan": "2013643962.75",
+              "weight_percent_of_fund_nav": "4.77",
+              "source_line": "    7     000596   古井贡酒        11,827,571    2,013,643,962.75        4.77"
+            },
+            {
+              "rank": 8,
+              "security_code": "603198",
+              "security_name_raw": "迎驾贡酒",
+              "shares": "17196750",
+              "market_value_yuan": "930688110.00",
+              "weight_percent_of_fund_nav": "2.21",
+              "source_line": "    8     603198   迎驾贡酒       17,196,750       930,688,110.00        2.21"
+            },
+            {
+              "rank": 9,
+              "security_code": "603589",
+              "security_name_raw": "口子窖",
+              "shares": "25798800",
+              "market_value_yuan": "927724848.00",
+              "weight_percent_of_fund_nav": "2.20",
+              "source_line": "    9     603589   口子窖        25,798,800       927,724,848.00        2.20"
+            },
+            {
+              "rank": 10,
+              "security_code": "600702",
+              "security_name_raw": "舍得酒业",
+              "shares": "16453755",
+              "market_value_yuan": "904462912.35",
+              "weight_percent_of_fund_nav": "2.14",
+              "source_line": "    10    600702   舍得酒业       16,453,755       904,462,912.35        2.14"
+            }
+          ],
+          "sum_displayed_weights_percent_of_fund_nav": "85.16",
+          "section": "5.3.1",
+          "scope": "index_investment_top10",
+          "pdf_pages_one_based": [
+            9
+          ]
+        },
+        {
+          "rows": [
+            {
+              "rank": 1,
+              "security_code": "688981",
+              "security_name_raw": "中芯国际",
+              "shares": "232175",
+              "market_value_yuan": "20740192.75",
+              "weight_percent_of_fund_nav": "0.05",
+              "source_line": "    1      688981       中芯国际         232,175                20,740,192.75         0.05"
+            },
+            {
+              "rank": 2,
+              "security_code": "601658",
+              "security_name_raw": "邮储银行",
+              "shares": "796578",
+              "market_value_yuan": "4150171.38",
+              "weight_percent_of_fund_nav": "0.01",
+              "source_line": "    2      601658       邮储银行         796,578                 4,150,171.38         0.01"
+            },
+            {
+              "rank": 3,
+              "security_code": "688223",
+              "security_name_raw": "晶科能源",
+              "shares": "213000",
+              "market_value_yuan": "1380240.00",
+              "weight_percent_of_fund_nav": "0.00",
+              "source_line": "    3      688223       晶科能源         213,000                 1,380,240.00         0.00"
+            },
+            {
+              "rank": 4,
+              "security_code": "601077",
+              "security_name_raw": "渝农商行",
+              "shares": "204778",
+              "market_value_yuan": "1245050.24",
+              "weight_percent_of_fund_nav": "0.00",
+              "source_line": "    4      601077       渝农商行         204,778                 1,245,050.24         0.00"
+            },
+            {
+              "rank": 5,
+              "security_code": "300999",
+              "security_name_raw": "金龙鱼",
+              "shares": "12114",
+              "market_value_yuan": "381106.44",
+              "weight_percent_of_fund_nav": "0.00",
+              "source_line": "    5      300999       金龙鱼           12,114                   381,106.44         0.00"
+            }
+          ],
+          "sum_displayed_weights_percent_of_fund_nav": "0.06",
+          "section": "5.3.2",
+          "scope": "active_investment_top5",
+          "pdf_pages_one_based": [
+            9,
+            10
+          ]
+        }
+      ],
+      "evidence_id": "b0cbe80a-0bec-4a60-90dc-8aca96e12fcd"
+    },
+    {
+      "fund_code": "110022",
+      "report_period_end": "2025-03-31",
+      "report_sent_date": "2025-04-22",
+      "source_url": "https://cdn.efunds.com.cn/owch/data/bulletin/20250422/%E6%98%93%E6%96%B9%E8%BE%BE%E6%B6%88%E8%B4%B9%E8%A1%8C%E4%B8%9A%E8%82%A1%E7%A5%A8%E5%9E%8B%E8%AF%81%E5%88%B8%E6%8A%95%E8%B5%84%E5%9F%BA%E9%87%912025%E5%B9%B4%E7%AC%AC1%E5%AD%A3%E5%BA%A6%E6%8A%A5%E5%91%8A.pdf?from=person",
+      "pdf_sha256": "3aa5f89a534277714a4b74e712a2a89a5bee12ac92d9bc0e4b6cb6587b8f4953",
+      "retrieved_at": "2026-11-02T20:49:06.445570+00:00",
+      "local_pdf": "data/research/fund-holdings-2025q1/110022.pdf",
+      "pages_visually_reviewed_this_batch": [
+        1,
+        2,
+        9
+      ],
+      "holdings_at": "report_period_end; not holdings on disclosure, article or retrieval date",
+      "portfolio_scope": "fund portfolio",
+      "assumed_available_at": "2025-04-23T00:00:00+08:00",
+      "temporal_integrity": {
+        "status": "unverified",
+        "reason": "Current retrieval; stated delivery date does not verify historical visibility or version.",
+        "evidence_refs": [
+          "https://cdn.efunds.com.cn/owch/data/bulletin/20250422/%E6%98%93%E6%96%B9%E8%BE%BE%E6%B6%88%E8%B4%B9%E8%A1%8C%E4%B8%9A%E8%82%A1%E7%A5%A8%E5%9E%8B%E8%AF%81%E5%88%B8%E6%8A%95%E8%B5%84%E5%9F%BA%E9%87%912025%E5%B9%B4%E7%AC%AC1%E5%AD%A3%E5%BA%A6%E6%8A%A5%E5%91%8A.pdf?from=person"
+        ]
+      },
+      "complete_portfolio": false,
+      "tables": [
+        {
+          "rows": [
+            {
+              "rank": 1,
+              "security_code": "600519",
+              "security_name_raw": "贵州茅台",
+              "shares": "1181870",
+              "market_value_yuan": "1844899070.00",
+              "weight_percent_of_fund_nav": "9.74",
+              "source_line": " 1    600519    贵州茅台      1,181,870   1,844,899,070.00           9.74"
+            },
+            {
+              "rank": 2,
+              "security_code": "600809",
+              "security_name_raw": "山西汾酒",
+              "shares": "8077290",
+              "market_value_yuan": "1730801701.20",
+              "weight_percent_of_fund_nav": "9.14",
+              "source_line": " 2    600809    山西汾酒      8,077,290   1,730,801,701.20           9.14"
+            },
+            {
+              "rank": 3,
+              "security_code": "000333",
+              "security_name_raw": "美的集团",
+              "shares": "21746860",
+              "market_value_yuan": "1707128510.00",
+              "weight_percent_of_fund_nav": "9.01",
+              "source_line": " 3    000333    美的集团     21,746,860   1,707,128,510.00           9.01"
+            },
+            {
+              "rank": 4,
+              "security_code": "000858",
+              "security_name_raw": "五粮液",
+              "shares": "12790665",
+              "market_value_yuan": "1680053847.75",
+              "weight_percent_of_fund_nav": "8.87",
+              "source_line": " 4    000858     五粮液     12,790,665   1,680,053,847.75           8.87"
+            },
+            {
+              "rank": 5,
+              "security_code": "600660",
+              "security_name_raw": "福耀玻璃",
+              "shares": "23504575",
+              "market_value_yuan": "1376662957.75",
+              "weight_percent_of_fund_nav": "7.27",
+              "source_line": " 5    600660    福耀玻璃     23,504,575   1,376,662,957.75           7.27"
+            },
+            {
+              "rank": 6,
+              "security_code": "000596",
+              "security_name_raw": "古井贡酒",
+              "shares": "7978008",
+              "market_value_yuan": "1358255862.00",
+              "weight_percent_of_fund_nav": "7.17",
+              "source_line": " 6    000596    古井贡酒      7,978,008   1,358,255,862.00           7.17"
+            },
+            {
+              "rank": 7,
+              "security_code": "601633",
+              "security_name_raw": "长城汽车",
+              "shares": "51076364",
+              "market_value_yuan": "1333093100.40",
+              "weight_percent_of_fund_nav": "7.04",
+              "source_line": " 7    601633    长城汽车     51,076,364   1,333,093,100.40           7.04"
+            },
+            {
+              "rank": 8,
+              "security_code": "002594",
+              "security_name_raw": "比亚迪",
+              "shares": "3109583",
+              "market_value_yuan": "1165782666.70",
+              "weight_percent_of_fund_nav": "6.15",
+              "source_line": " 8    002594     比亚迪      3,109,583   1,165,782,666.70           6.15"
+            },
+            {
+              "rank": 9,
+              "security_code": "600690",
+              "security_name_raw": "海尔智家",
+              "shares": "35307903",
+              "market_value_yuan": "965318068.02",
+              "weight_percent_of_fund_nav": "5.10",
+              "source_line": " 9    600690    海尔智家     35,307,903     965,318,068.02           5.10"
+            },
+            {
+              "rank": 10,
+              "security_code": "605499",
+              "security_name_raw": "东鹏饮料",
+              "shares": "3468100",
+              "market_value_yuan": "863452857.00",
+              "weight_percent_of_fund_nav": "4.56",
+              "source_line": "10    605499    东鹏饮料      3,468,100     863,452,857.00           4.56"
+            }
+          ],
+          "sum_displayed_weights_percent_of_fund_nav": "74.05",
+          "section": "5.3.1",
+          "scope": "equity_top10",
+          "pdf_pages_one_based": [
+            9
+          ]
+        }
+      ],
+      "evidence_id": "514e3313-b647-4d6a-892b-d19dc6b14d09"
+    }
+  ],
+  "method_id": "e033e747556553f2e00b9298c7d3484c1b648375a35f3bb9c8d366c333f18edd",
+  "created_at": "2026-11-02T20:51:59.265727+00:00"
+}
