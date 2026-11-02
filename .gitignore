@@ -61,3 +61,4 @@ __pycache__/
 !/autoresearch/classic-261028-2237/run_action_case_research.py
 !/autoresearch/classic-261028-2237/test_run_action_case_research.py
 !/autoresearch/classic-261028-2237/run_recent_price_research.py
+!/autoresearch/classic-261028-2237/run_daily_price_research.py

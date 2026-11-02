@@ -1,0 +1,33 @@
+# 保持252日窗口和模型参数，单独比较按日更新；所有日期均为已见开发资料。
+[source]
+fixed_directory = "data/research/recent-price"
+fund_codes = ["000001", "000051", "110022", "161725"]
+development_last_target_date = "2023-10-20"
+reserved_from = "2026-01-01"
+expected_cases = 6408
+expected_target_dates = 1602
+
+[candidate]
+names = ["daily_expanding_price", "daily_recent252_price", "daily_recent252_prior"]
+recent_target_dates = 252
+update_cadence = "each_existing_evaluation_base_date"
+label_available_rule = "training.target_nav_date < prediction.base_nav_date"
+features = ["return_1", "return_3", "return_5", "volatility_5"]
+window_search = false
+hyperparameter_search = false
+estimator = "existing experiment._pipeline logistic C=1"
+
+[evaluation]
+mode = "development_only"
+status = "development_reuse"
+primary_metric = "brier_score"
+weighting = "equal_target_dates"
+max_seconds = 300
+promote_automatically = false
+create_model_artifact = false
+test_predictions = false
+decision = "Compare recent and expanding at the same daily cadence, and each against its frozen-fold counterpart. Require price candidate Brier below both daily priors and0.5 to warrant follow-up; never promote from reused development cases."
+
+[interpretation]
+hypothesis = "Updating fixed-parameter price estimators as earlier results become available may reduce the deterioration of models frozen across534-date validation folds."
+limitations = "Historical sequential development replay, not real forward predictions or independent OOF validation. Earlier evaluation labels may train later dates, only under the strict date rule. Historical release times unverified, raw NAV event jumps retained; no sentiment effect tested."
