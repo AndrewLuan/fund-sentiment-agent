@@ -1,0 +1,51 @@
+# 将既有四信号语义规则扩展到完整固定日期；本阶段只准备及标注，不训练。
+[source]
+events = "data/research/emm-text/events.jsonl"
+events_sha256 = "ff3319e12eda42394a24243b56151c2cf89806f9708aa50368b43f0e98054784"
+dates = "data/research/emm-text/dates.json"
+dates_sha256 = "5657e422315c058e4b9a2f3d5fa98c64590bad20d2dfe7e182bf793857620a68"
+expected_dates = 217
+first_base_date = "2015-09-29"
+last_base_date = "2016-09-30"
+temporal_integrity = "unverified"
+
+[selection]
+seed = "emm-contextual-risk-pilot-20261102"
+rule = "For every frozen base date and each10stocks, choose minimum SHA256(UTF8 seed + |post| + record_id); ties by record_id. Same rule as pilot; full date coverage replaces10day sampling."
+stocks = ["000573", "000703", "000733", "000788", "000909", "300017", "300333", "600362", "600605", "601668"]
+expected_rows = 2170
+display_order = "base_nav_date then stock"
+replace_blank = false
+deduplicate = false
+selection_uses_keywords = false
+selection_uses_outcomes = false
+selection_uses_model_errors = false
+
+[annotation]
+rules = "config/emm-contextual-risk-pilot.toml"
+text_scope = "Title + newline + body first1000Unicode code points; retain original fields,full/prefix hashes,lengths and truncation. Same as pilot."
+annotator = "current_codex_session"
+provisional = true
+additional_llm = false
+incomplete = "Unreviewed rows remain missing annotations; never fill with absence, classifier output or dictionary hits."
+batches = "Explicit sample indices, exclusive writes and actual creation times; reuse existingPydantic Review schema and exact quote checks. No change to earlier artifacts."
+display_excludes = ["fund_return", "model_probability", "financial_prediction_error"]
+object_rule = "Rationale keeps actual object and speaker. File stock code does not certify referenced entity or fundholding; warning about other stocks or style segments remains distinguishable."
+
+[reuse]
+pilot_samples = "data/research/emm-contextual-risk-pilot/samples.json"
+pilot_samples_sha256 = "0ab3ea24db751dc6f0ebbf32ced3d9a43beb9ca21cf2dea78e354178fa1e311a"
+pilot_annotations = "data/research/emm-contextual-risk-pilot/annotations.json"
+pilot_annotations_sha256 = "bc3595c9ea754a57c84445675f3340dee1fb1ab682d80e10a499955bd1e040cc"
+expected_reused = 100
+rule = "Require identical record_id,fulltext andprefix hashes,scope andmetadata. Copy old judgments verbatim with import provenance, preserving old files and method identity."
+
+[interpretation]
+financial_scores = false
+fit = false
+natural_prevalence = false
+independent_test = false
+automatic_feature_export = false
+scope = "Stock-balanced sample of one archived forum collection, not whole-web expression proportions. Repeated raw rows remain eligible."
+prior_outcomes = "These dates already have financial development results; this annotation expansion cannot make them an unseen financial test."
+next_gate = "All2170rows must have traceable explicit judgments and complete verification before a separately frozen feature/financial protocol. Preserve unknown coverage and exit actors; do not rename broadwarnings as panic."

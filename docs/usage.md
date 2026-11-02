@@ -473,3 +473,7 @@ result = count_lexicon_texts(
 [100条试标注协议](../config/emm-contextual-risk-pilot.toml)固定训练期抽样、原文范围与四类信号，不访问金融结果。`data/research/emm-contextual-risk-pilot/` 保存事前冻结、样本、五批逐条判断和汇总。`labels.py` 复用Pydantic校验体裁、归属、时态与正例引文；它不生成判断、不调用模型。`annotations.json` 的哈希绑定完整样本；旧批次与标签保持不变。
 
 `risk_warning`、`loss_distress`、`fear_exit` 与 `cheaper_entry` 分别记录存在、未见或未知。`fear_exit` 需要明确多头方向和退出渠道；卖出事实、主力心理推测、平空、获利轮动与过去恐慌不会自动变成当前恐慌。逐条依据同时说明实际讨论对象，文件股票代码不替代实体核验。源日期、今天的判断时间及历史可用性假设仍分别保存；这些标签不作为过去已存在的正式舆情快照。
+
+[完整日期覆盖协议](../config/emm-contextual-risk-coverage.toml)扩展到217日、2,170条，仍使用相同抽样种子和逐股票选择规则。`data/research/emm-contextual-risk-coverage/` 保存事前冻结及完整 `samples.json`；`reused.json` 原样引用100条旧判断，`batch-*.json` 独占保存新批次。此目录的本地 `labels.py` 复用旧Pydantic `Review`，只补全样本索引绑定、重复标注拒绝、覆盖汇总与未完成原文显示，不生成标签。
+
+继续时先调用 `progress()` 查看计数、`pending(10)` 读取下一批原文，再用 `row(index, ...)` 与 `save(indices, rows)` 保存会话明确判断。不要重跑已保存批次或将未读材料填为未见。阶段快照 `annotations-0300.json` 与 `verification-0300.json` 固定前300条的结果；后续使用新的检查点文件，不覆盖它们。`time-context-notes-0300.json` 保存观点参考日疑点；下一次金融使用前须复核并另立协议，不能仅凭帖子源时间推断正文“今天”所指日期。
