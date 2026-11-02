@@ -18,6 +18,9 @@ candidate_set="include_complement" 可追加共享的固定ComplementNB，保留
 返回候选分数、逐例分类与哈希；候选失败保留先前结果，不自动换参数或重跑。
 没有网络、模型导出或文件写入；调用者冻结来源/试标注/方法并保存返回值。
 这些是可见文本的暂定类别，不是人工真值、恐慌强度、基金收益或历史舆情快照。
+_fit_and_score 仅复用已经检查的确定标签集合进行拟合、评分和失败留存；日期
+及集合身份由上层入口负责。原时间切分入口仍先调用 _prepare_split；独立的
+market_risk_cases 入口明确用于无时间验证的已审阅案例，不能代替历史切分。
 """
 
 from __future__ import annotations
@@ -161,6 +164,13 @@ def _evaluate_split(train, test, *, labels, class_weight, candidate_set, candida
         },
         "candidates": [],
     }
+    return _fit_and_score(
+        fitting, scoring, result, labels=labels, class_weight=class_weight, candidates=candidates
+    )
+
+
+def _fit_and_score(fitting, scoring, result, *, labels, class_weight, candidates):
+    """共享已校验集合的 sklearn 执行；入口分别负责时间和身份契约。"""
     with threadpool_limits(limits=1):
         for name in candidates:
             candidate = {

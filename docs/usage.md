@@ -560,3 +560,13 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 `load_samples(DATA)` 要求新目录中的 `protocol.json`、`case.json` 和 `run-freeze.json`。清单使用仓库相对路径，绑定证据、NAV、入口、模型／证据契约及共享运行器源码。协议显式写 `selection_closed: true`、`signal_kind: self_reported_action`、`probability_step: 0.1`、`max_compute_seconds: 120`，以及 `nav_path/evidence_path/blindness/source_scope`。`evaluate` 直接调用原价格模型及评分器，保留开发状态并补充动作口径；没有自动晋升或模型导出。
 
 实际运行通过现有 `run_attitude_research.main` 注入该加载器和评价器，沿用独占记录、硬时限与失败留存。`data/research/consumer-action-case/run.py` 是已完成示例，不能再次拟合到同一目录。它只验证一个档案案例，不表示前向预测成绩；新增实验需封存新选择及输入，不能借改变动作口径重写旧情绪或历史结果。
+
+## 检查已审阅的风险表达案例
+
+少量网页只有相对时间时，可用 `fund_research.market_risk_cases.evaluate_reviewed_cases(train_records, review_records)` 检查固定分类器。每条记录包含来源限定的字符串 `case_id`、可见 `text`、暂定 `label`（`absent/present/unresolved`）及可选 `source_date`（`YYYY-MM-DD` 或 `None`）。日期不是必填项，也不会被补造；结果明确标记 `temporal_validation=false`、`source_chronology=not_evaluated`。
+
+使用前冻结原文、人工标签、出处、协议和代码。`prepare_cases` 检查两集合的ID及精确原文重叠，未知标签也参加检查；集合内相同正文保留，但ID不能重复。训练每类至少三条，审阅至少一条确定标签。未知标签不参与拟合或评分，在输出中保留其ID及覆盖数量。近似改写、同帖不同摘录及共同上游来源仍需人工核对，精确重叠检查不能证明独立性。
+
+三个固定候选与原风险分类器相同，只有训练原文进入TF-IDF和分类器；理由、日期、来源和审阅标签不参与训练。输出逐例概率、混淆矩阵、Macro F1及Log loss，案例ID使用 `case_id`。大量负例时高准确率可能来自全判负类，先查看漏检和误报。只有一条正例不能估计稳定召回，更不能据此选阈值。
+
+这是一项已审阅案例的开发诊断，不是按时间划分的验证。`market_risk.evaluate_transfer` 仍要求完整日期且训练早于评价；不得用本入口替代历史金融实验的截止检查。运行与失败保存复用既有 `run_attitude_research.main`；本轮实例在 `data/research/reviewed-risk-execution`，已完成目录不可重跑，没有模型导出或自动采用。
