@@ -1,0 +1,107 @@
+# 原始股吧工作簿的来源与读取契约；采集事前冻结保存在本地 probe/collection 协议。
+[source]
+repository = "irfanICMLL/EMM-for-stock-prediction"
+revision = "5a7a5e6b327a2374e5902bed0b0c65aa519ac297"
+directory = "sentiment_analysis/data/POSTS"
+selection = "All10 files from fixed directory; preserve every original row and duplicate. No return or sentiment selection."
+expected_total_bytes = 53555200
+expected_total_rows = 139677
+historical_version_status = "unverified_archive_assumption"
+post_id_or_url_available = false
+source_timezone = "unspecified"
+license = "No declared repository license in retrieved GitHub metadata; raw data retained locally only."
+raw_redistribution = false
+
+[reader]
+engine = "calamine"
+python_calamine_version = "0.9.0"
+pandas_version = "2.3.3"
+keep_default_na = false
+dtype = "object"
+sheets = ["Sheet1"]
+columns = ["作者", "标题", "帖子内容", "时间", "阅读数量", "评论数量", "日期"]
+timestamp_format = "%Y-%m-%d %H:%M:%S"
+check_month_day_column = true
+independent_reader = "xlrd2.0.2: exact all-cell equality on9files;600605 fails in shared-string parsing,retain failure. No byte patch or corruption-ignore."
+
+[research]
+fit = false
+financial_outcomes_read = false
+publisher_labels_read = false
+upstream_code_executed = false
+additional_llm = false
+deduplicate = false
+empty_body_policy = "Retain original blank body;title is distinct evidence scope,not proof of full text. Both blank staysunknown."
+availability_policy = "Source strings are not observed_at. Any future daily study must declare archive assumptions and timezone; do notbackfill real retrieval or infer originaledit history."
+calendar_precheck = "Date-only probe:343next-natural-day bases match allfour existing researchfund NAVcalendars;217havepostsfromall10stocks. No targetvalues read,notyet fixedforecastsample."
+next_action = "Check semantic/date evidence and freeze source/time/text sampling before directCodex annotation orfinancialfit. Do not reuse publisher scores asfear labels or map10stocksto actualfundholdings."
+
+[[files]]
+path = "sentiment_analysis/data/POSTS/000573.xls"
+git_blob_sha1 = "0bd1e3d8eeedef90cf6bc1dcd4c3ff0e80769a6f"
+sha256 = "366378f6f374b529eaffcc99bfc95794ef00648f7a254fc51a508c0526ca6af0"
+bytes = 2366464
+rows = 8413
+
+[[files]]
+path = "sentiment_analysis/data/POSTS/000703.xls"
+git_blob_sha1 = "f78597ccaf3b024146e56c7d9842b5ed635ca9bb"
+sha256 = "6abeef197e7334571892aaef782c0364f95c3cfbc6752b655180e3d9c838517d"
+bytes = 2607104
+rows = 6247
+
+[[files]]
+path = "sentiment_analysis/data/POSTS/000733.xls"
+git_blob_sha1 = "db1e6b98660083f6ca303e1919250c864010e2b2"
+sha256 = "62465cd367df80bbea9ab573b1bd98f9cf38332600856b331553ffd5c8d1d4a2"
+bytes = 3528704
+rows = 9341
+
+[[files]]
+path = "sentiment_analysis/data/POSTS/000788.xls"
+git_blob_sha1 = "791ce96412ef38b6c11e868bc0b4f65524b94c8a"
+sha256 = "523ec471ddd94361e69719ca602d008baddfd88ad1f748b17c9b2751570862c3"
+bytes = 6876672
+rows = 17168
+
+[[files]]
+path = "sentiment_analysis/data/POSTS/000909.xls"
+git_blob_sha1 = "e5cd24722a850aeecdacc8a12ce99b603242a5ce"
+sha256 = "132c7080b0e9777b93ab047717a084fc0db84e3dea96bfe0e9b6307edf36cd70"
+bytes = 5149184
+rows = 14923
+
+[[files]]
+path = "sentiment_analysis/data/POSTS/300017.xls"
+git_blob_sha1 = "9cd9c9c88325e51cec77b2dfb2168c44dda9f70d"
+sha256 = "f7c7f974665ff0f55fa64fc08645861b1815e7982365bff65937cb79b15af124"
+bytes = 6537216
+rows = 13348
+
+[[files]]
+path = "sentiment_analysis/data/POSTS/300333.xls"
+git_blob_sha1 = "5037b76d896c39cb39b97b97a8866ea403a3475d"
+sha256 = "4fa8ff3d444164365e023df7741cb8cc2c15ca07fe7ed334cdb7b651d18d460c"
+bytes = 3328000
+rows = 11280
+
+[[files]]
+path = "sentiment_analysis/data/POSTS/600362.xls"
+git_blob_sha1 = "eb327f6b48201774e9a82d1a309d882bf9a70970"
+sha256 = "113406d26a597967aad21a10f1aed2ba7eff81c86e810b9f8235270d8be7f0dc"
+bytes = 4156416
+rows = 11613
+
+[[files]]
+path = "sentiment_analysis/data/POSTS/600605.xls"
+git_blob_sha1 = "7686a39c887cbff74e0b7853ce272ec832f1a1fc"
+sha256 = "32b12b9cd9bd3181bc3ac6cd8c187359e6c3f3301977a860050c92b78775b952"
+bytes = 4989440
+rows = 11576
+
+[[files]]
+path = "sentiment_analysis/data/POSTS/601668.xls"
+git_blob_sha1 = "28f5ddf8c1e58affc93829c8f26f0c60b911f6f8"
+sha256 = "dc59ee70ec3253f46eaa32a9c1c2a01c11d896ca56ff0c33907142b7f3187a85"
+bytes = 14016000
+rows = 35768

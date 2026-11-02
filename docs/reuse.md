@@ -126,3 +126,9 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 训练期63条补充标注继续复用已有本地原文、Pydantic和pandas，不重新采集、另建标注系统或训练器。只新增独立协议与判断记录，保留原标签及日期边界；原始材料与标注仍在忽略目录。原迁移驱动只接收单批训练来源，因此扩充仅补显式多批投影与哈希核对，训练和评分继续复用 `market_risk.evaluate_transfer`。
 
 扩充交接现已在同一驱动中实现：`protocol_path` 选择独立冻结协议，`_training_frame` 复用原 `_frame` 核验各批，pandas按声明顺序拼接。只增加批次计数、主题交叉和日期边界检查；模型、评分、文件锁、硬时限及失败保存全部沿用现有入口。默认单批投影经合成测试核对不变。真实扩充实验仍未通过继续条件，不能把接口完成当作预测能力改善。
+
+### 论文原始股吧工作簿的复用
+
+[EMM原始数据](https://github.com/irfanICMLL/EMM-for-stock-prediction/tree/5a7a5e6b327a2374e5902bed0b0c65aa519ac297/sentiment_analysis/data/POSTS)的取得与核验复用GitHub连接器、requests流式下载、hashlib和pandas，未复制上游Python 2或MATLAB训练流程。现有xlrd在600605文件上失败后，采用[pandas官方支持的calamine引擎](https://pandas.pydata.org/docs/reference/api/pandas.read_excel.html)读取；其余9份与xlrd逐单元格一致。
+
+`python-calamine==0.9.0` 通过已有 `.venv/bin/uv run --no-sync --with python-calamine==0.9.0` 临时环境使用，尚未加入项目运行依赖。读取参数为 `engine="calamine", dtype=object, keep_default_na=False`，避免把原文中的NA等字面文本自动变成缺失。原始表和原失败均保留，不自行编写Excel解析器。此阶段只有来源审计，后续日频交接与语义抽样仍需独立协议。[范围与局限](research.md#新原文来源10只股票的139677条历史讨论记录)。

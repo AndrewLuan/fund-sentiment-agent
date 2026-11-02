@@ -449,3 +449,9 @@ result = count_lexicon_texts(
 扩充实验现已完成，使用 `main(data_dir=Path("data/research/market-risk-expanded-transfer"), protocol_path="config/market-risk-expanded-transfer-protocol.toml")`。新协议的 `train.cohorts` 逐批声明原文、标签及哈希，运行器按声明顺序拼接，并核对各批确定标签数、总行数、截止日期和批次间主题重叠；保留不同主题的重复文本。单批协议与默认入口行为不变。代码更新不回写旧冻结，复现旧实验应使用其方法快照或Git提交。
 
 本次结果再次未通过继续条件，运行目录不可重跑。`comparison.json` 保存与原结果的全部类别变化，`vocabulary-coverage.json` 只用分析器核对实际词表覆盖；不改变分类概率或标签。后续研究先解决来源覆盖，不在这3条正例上调整阈值。
+
+### 检查EMM原始股吧工作簿
+
+[来源契约](../config/emm-forum-source-protocol.toml)绑定作者仓库固定提交下的10份原始 `.xls`。本地 `data/research/dated-investor-source-search/emm/` 保存采集前协议、HTTP回执、Git blob/SHA256、原表与读取审计；`calamine-collection-audit.json` 为当前完整结构审计，早期xlrd失败保留在 `first-audit-failure.json` 和 `collection/600605.audit.json`，不覆盖。
+
+读取复用pandas的 `read_excel(path, engine="calamine", dtype=object, keep_default_na=False)`，临时依赖为 `python-calamine==0.9.0`。原始字段包括作者、标题、正文、完整时间、阅读数、评论数与月日；日期字符串校验不补时区或获取时间。重复和空字段全部保留。`coverage-assessment.json` 仅做日期预检；此来源尚未接入CLI预测、聚合或训练。实际文本抽样和金融评价必须另存协议，不能将现有发布者标签或分数直接作为本项目恐慌特征。
