@@ -208,3 +208,5 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 对上轮4份完整原响应，得到20、16、4、1个来源块；前两份旧清单只有18、15条，检查报告不匹配。4块的读取响应包含1个无URL错误头，单列保留，不能冒充已读原帖。原文区间与独立关联清单一致，旧检索和证据账本哈希不变；未新增网络、净值或训练调用。[本批核验](../data/research/web-response-inspection/verification.json)。该模块只处理已观察到的工具文本格式，多个可能分界或未知格式直接拒绝，不能用于认证全网完整性或自动回写历史记录。
 
 三月短窗口直接复用 `run_small_window_sentiment.load_samples/evaluate`，仅由本地冻结启动文件指定新的资料目录；旧研究源码、模型、评分器、运行锁和120秒预算不变。来源交接使用新 `inspect_web_response`，8份真实工具返回全部核对标题／URL清单。没有为新窗口复制训练实现或改写十月冻结；[本批原始资料与计算核验](../data/research/march-small-window/evaluation-verification.json)记录非盲和覆盖偏差，结果只入开发实验账本。
+
+持有理由小批次中的真实搜索返回还包含3个正文数字引用，原检查器因其并非来源头而拒绝整串。现在沿用同一正则、字符区间和哈希入口，仅识别正文内已观察到的数字标记并单列；没有新建解析框架、删除标记或放行未知格式。对原响应得到19个来源和3个正文引用，关联清单另存，原 `partial` 检索及空结构化清单保持不变。[实际返回核验](../data/research/body-citation-inspection/verification.json)。

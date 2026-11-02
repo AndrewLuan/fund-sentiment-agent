@@ -3,6 +3,8 @@
 inspect_web_response 复用标准正则、SHA256 和 Pydantic URL/结果契约，识别当前
 已观察到的“标题(URL)、工具引用、正文”格式；不按正文横线直接分割。多行标题
 不设行数上限，来源顺序及重复保留，缺 URL 的错误块单列。字节上限复用 models。
+正文内已观察到的数字引用单列为 body_numeric_citations，保留字符区间及重复，
+不作为来源边界或解释为数值事实；只接受来源引用行之后的完整 ASCII 数字标记。
 引用之间若有多个可能分隔符、缺失边界或未知格式则报错，不能认证无歧义的解析。
 返回来源字符区间和哈希，供调用者核对原串；可对比既有 results 的标题/URL顺序，
 只报告差异，不补写或修改搜索记录。工具样式可以变化，此入口不是通用网页解析器。
@@ -18,6 +20,8 @@ from pydantic import HttpUrl, TypeAdapter
 from .models import MAX_RAW_RESPONSE_BYTES, SearchResult
 
 _CITATION = re.compile(r"^\ue200cite\ue202[^\r\n\ue201]+\ue201[^\r\n]*", re.MULTILINE)
+_MARKER_START = re.compile(r"\ue200cite\ue202")
+_BODY_NUMERIC_CITATION = re.compile(r"\ue200cite\ue202(?P<number>[0-9]+)\ue201")
 _SEPARATOR = re.compile(r"(?<!-)-{80}(?!-)\r?\n")
 _HEADER = re.compile(r"(?P<title>.*?) \((?P<url>https?://[^\r\n]+|)\)\r?\n\Z", re.DOTALL)
 _URL = TypeAdapter(HttpUrl)
@@ -32,7 +36,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
     if len(raw_bytes) > MAX_RAW_RESPONSE_BYTES:
         raise ValueError("raw_response 超过 1 MiB，不能截断后检查")
     citations = list(_CITATION.finditer(raw_response))
-    if not citations or len(citations) != raw_response.count("\ue200cite\ue202"):
+    if not citations:
         raise ValueError("未识别完整工具引用格式；保留原串并人工检查")
 
     boundaries = []
@@ -43,6 +47,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
         boundaries.append(candidates[0])
 
     sources = []
+    body_numeric_citations = []
     for index, citation in enumerate(citations):
         start = boundaries[index - 1].end() if index else 0
         end = boundaries[index].start() if index < len(boundaries) else len(raw_response)
@@ -54,6 +59,19 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
         if url:
             _URL.validate_python(url)
         block = raw_response[start:end]
+        for marker in _MARKER_START.finditer(raw_response, start, end):
+            if marker.start() == citation.start():
+                continue
+            numeric = _BODY_NUMERIC_CITATION.match(raw_response, marker.start(), end)
+            if marker.start() < citation.end() or numeric is None:
+                raise ValueError("未识别完整工具引用格式；保留原串并人工检查")
+            body_numeric_citations.append(
+                {
+                    "source_index": index,
+                    "numeric_text": numeric["number"],
+                    "raw_character_span": [numeric.start(), numeric.end()],
+                }
+            )
         sources.append(
             {
                 "source_index": index,
@@ -95,6 +113,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
         "raw_response_bytes": len(raw_bytes),
         "source_count": len(sources),
         "sources": sources,
+        "body_numeric_citations": body_numeric_citations,
         "results_audit": audit,
         "coverage_scope": "supplied_tool_string_only",
         "source_readability": "unverified",

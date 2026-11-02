@@ -1,6 +1,8 @@
 """离线验证网页工具字符串的来源检查，不访问网络或使用真实帖子。
 
 复现正文长横线和多行标题导致的漏项，检查重复、错误块、字符区间、CRLF与哈希。
+验证正文内数字引用保持原串且不增加来源数；未知、残缺或位于标题及元数据中的
+额外引用仍拒绝，避免通过忽略异常标记掩盖来源漏项。
 模糊分隔符及未知格式应失败；结果比较只核对标题/URL，不冒充正文与全网完整性。
 CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错误的非零退出。
 """
@@ -84,6 +86,48 @@ def test_error_without_url_is_kept_outside_expected_url_results():
 def test_exact_horizontal_rule_in_body_is_ambiguous_not_silently_split():
     raw = SEP.join([block(body="L0: 正文\nL1: " + SEP + "L2: 后文"), block(ref="sample1")])
     with pytest.raises(ValueError, match="多个候选"):
+        inspect_web_response(raw)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_inline_numeric_citations_preserve_sources_and_original_offsets(newline):
+    markers = ["\ue200cite\ue2025\ue201", "\ue200cite\ue2022\ue201"]
+    pieces = [
+        block(body=f"正文😀至少{markers[0]}日\n重复{markers[1]}日及{markers[1]}日"),
+        block(title="下一来源", ref="sample1", body=f"另文{markers[0]}日"),
+    ]
+    raw = SEP.join(pieces).replace("\n", newline)
+    result = inspect_web_response(raw)
+    assert result["source_count"] == 2
+    assert [c["source_index"] for c in result["body_numeric_citations"]] == [0, 0, 0, 1]
+    assert [c["numeric_text"] for c in result["body_numeric_citations"]] == ["5", "2", "2", "5"]
+    for citation, expected in zip(
+        result["body_numeric_citations"],
+        [markers[0], markers[1], markers[1], markers[0]],
+        strict=True,
+    ):
+        assert raw[slice(*citation["raw_character_span"])] == expected
+    for source, expected in zip(result["sources"], pieces, strict=True):
+        expected = expected.replace("\n", newline)
+        assert raw[slice(*source["raw_character_span"])] == expected
+        assert source["raw_block_sha256"] == sha256(expected.encode()).hexdigest()
+    assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        block(title="标题\ue200cite\ue2025\ue201"),
+        block().replace("[wordlim: 200]", "[wordlim: 200] \ue200cite\ue2025\ue201"),
+        block(body="数字引用\ue200cite\ue2025"),
+        block(body="未知格式\ue200cite\ue2025x\ue201"),
+        block(body="非ASCII数字\ue200cite\ue202５\ue201"),
+        block(body="嵌套\ue200cite\ue202\ue200cite\ue2022\ue201"),
+        block(body="正文\n\ue200cite\ue2025\ue201"),
+    ],
+)
+def test_extra_citations_outside_known_body_format_still_rejected(raw):
+    with pytest.raises(ValueError):
         inspect_web_response(raw)
 
 
