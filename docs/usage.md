@@ -443,3 +443,5 @@ result = count_lexicon_texts(
 `market_risk.prepare_split(train, later)` 校验 `topic_id/source_date/text/label`，标签为absent/present/unresolved，返回两个集合与身份审计。日期必须严格分开，未知标签仍参与跨集合ID/原文重叠检查；每个确定训练类别至少3条。`evaluate_transfer(train, later)` 复用共享固定切分引擎，返回三种候选的概率、类别指标及词表哈希，明确标为开发分类，不是基金预测。
 
 `autoresearch/classic-261028-2237/run_market_risk_transfer.py` 按[固定协议](../config/market-risk-transfer-protocol.toml)核对两套原始标注、样本、代码与预检，再调用同一独占运行器。实际输入、20文件冻结、结果与无重拟合核验位于 `data/research/market-risk-transfer/`。首次运行已完成且未通过继续条件，该目录不能重跑；修改方法须另行冻结。`vocabulary-coverage.json` 使用原sklearn字符分析器及文档频次核对词表，没有重新训练或改写概率。
+
+其后按[补充标注协议](../config/market-risk-training-expansion.toml)完成训练截止前的另外63条判断，位于 `data/research/market-risk-training-expansion/`。新记录保留原225条中的行号、主题ID、日期及正文哈希，字段 `market_risk_expression` 独立于旧本人亏损标签；共有2条存在、59条未见、2条未知。原30条标签不变。当前只是标注结果，尚未合并交给拟合入口；扩充训练须另存协议、明确两批来源的投影，并冻结新运行目录。

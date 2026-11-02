@@ -1,0 +1,30 @@
+# 迁移失败后的源文本补标；不重写旧标签，不改变原训练时间边界。
+[source]
+path = "data/research/loss-distress-diagnostics/train.json"
+sha256 = "083e62b18a47eb4a0c6ac62d82a924302db888abada044386655447e101404ca"
+exclude_annotations = "data/research/market-risk-pilot/annotations.json"
+exclude_sha256 = "b6ecab059363c4bd7ec686e9664972f5b418fee7860f76fc65d9b9f4b1ad80c3"
+cutoff = "2016-03-16"
+selection = "All rows with source_date<=cutoff and topic_id outside the original30 broad-risk pilot; retain original input order,expect63 rows. No keyword,outcome or predicted-error selection within this pool; no replacement after labeling."
+expected_rows = 63
+text_scope = "Use exact existing visible prefixes,at most1000 Unicode codepoints; do not read links/images or restore unseen tails. Omit old own-loss label from displayed annotation input."
+material_status = "Previously collected and partly reviewed development material; earlier own-loss labels are a different target,not supervision for this task"
+chronology = "unverified_archive_assumption"
+deduplicate = false
+
+[annotation]
+rules_path = "config/market-risk-cross-source-annotation.toml"
+rules_sha256 = "ccf64f79ad7e8a4a6cb2d955a9a6426171b8593281d85cc4bfa5f9f2f532ac5d"
+rules_table = "annotation"
+target = "market_risk_expression"
+provisional = true
+annotator = "current_codex_session"
+previous_labels = "Preserve original30 broad-risk labels and all old own-loss labels. Independently assess these63 prefixes using referenced rules; do not force agreement with old labels or later model errors."
+
+[interpretation]
+fit = false
+financial_outcomes = false
+historical_snapshot_export = false
+threshold_search = false
+natural_prevalence = false
+next_decision = "Count and review new label support,then freeze a separate classifier experiment if suitable. Keep later42 Jisilu development examples and failed transfer results unchanged."
