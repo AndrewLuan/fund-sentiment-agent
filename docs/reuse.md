@@ -100,6 +100,8 @@ realtime-news-etl 的 `news-cn` 使用 GDELT 事件 export，默认国家为 SA�
 
 继续复用同一原始客户端的用户时间线入口，取得5条记录，其中3条 `text` 为空、`description` 非空，但 `truncated=false`。因此增加 `extract_post_evidence` 薄适配，复用 Pydantic 严格字段校验与已有 HTML 解析；只补材料层级交接，不重写 HTTP、采集或语义模型。源端标志保持原样，正文完整性始终待核验。[实际案例](historical-sentiment.md#从作者时间线定位历史原帖)
 
+2026-11-02再次复用已保存的有界探针与安装字节核验，未新增采集实现。一次“基金”搜索请求5条并指定 `sort=time`，实际返回10条旧新混排记录；不能把该响应当作最新列表。另一现成热门入口返回5条当天摘要，前三条经原详情入口取得正文。共5次逻辑调用、15次实际HTTP请求，上游统计为10次；均保留实际字节和时间，没有登录或浏览器回退。[本轮来源与材料范围](research.md#复用雪球客户端取得当天小批次)。
+
 还读取了 MIT 许可的 [Analysis-of-Guba](https://github.com/yujiaheng0506/Analysis-of-Guba/tree/fef32a249a70683f7182a840a3525d280e06515a) 固定版本的解析器、爬虫和许可证，核对三个 Git blob，未安装或执行。列表日期通过初始文章年份及月份顺序推算，部分不支持的链接回退到当前年；清理日期文字会丢失“修改”标记。所查循环还依赖浏览器、MongoDB 及刷新重试，未提供本项目所需的逐帖日期核对与有界原响应交接，因此不直接采用。[源码检查记录](../data/research/original-discussion-discovery/crawler-assessment.json)
 
 
