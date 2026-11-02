@@ -220,3 +220,5 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 用六月、操作理由和退出表达三批的18份实际保存返回核验，生成请求的全部字段与旧记录一致，包含混合成功／错误块和全部失败的点击。未重复登记检索或改变任何账本、旧金融输入冻结；证据仍为180条。[实际交接核验](../data/research/web-capture-preparation/verification.json)。另有22项新增离线测试验证重复、索引、时间、状态及CLI交接；本地全套1,385项通过。此结果证明转换保持既有记录内容，不认证来源观点或预测能力。
 
 后续跨平台退出小批次已用同一入口处理3份新返回，原来源头数量分别为19、3、1。调用者声明部分读取范围，转换模块保留标题头及重复URL，再由现有账本登记11份选定摘录；未复制来源投影或修改解析器。[来源与交接核验](../data/research/overseas-exit-batch/independent-verification.json)。
+
+基金关联单例演练直接复用 `run_small_window_sentiment.load_samples/evaluate`：其日期列表也能接收单个日期，无需新写训练或评分逻辑。中文日期用pandas显式格式转换，原始字符串与归一值同时保留，追加证据只选择一次。首次清单路径校验失败后，仅修正输入路径交接，原冻结及失败记录保留，未修改共享研究源码。[输入与结果核验](../data/research/fund-linked-single-case/evaluation/evaluation-verification.json)。
