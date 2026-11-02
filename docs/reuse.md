@@ -157,3 +157,14 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 ### 跨平台材料的对象关联
 
 本轮16条语境复核复用现有证据ID、文件哈希和 `Ledger.add_method` 快照。现有 `AnnotationInput.rationale` 已能表达关联依据，因此不另建实体解析器或基金打分框架；当前缺口是来源依据。持仓选择器不会认证给定快照的新鲜程度，舆情聚合也不会按 `relevance` 自动加权。[来源检查与调用边界](source-context.md)。
+
+
+### bilibili评论客户端的发布包核验
+
+先前GitHub当前树只剩README，但 [PyPI 17.4.2发布包](https://pypi.org/project/bilibili-api-python/17.4.2/)仍包含源码。本轮取得wheel，SHA256为 `91e002b2e0bcd3eb50239e35ceb849133b574f407a92a06636e1de1031b6d09d`，与PyPI元数据一致；GPL-3.0许可证随包保存。在 `cache/bilibili-probe-env` 安装后，158个包文件与wheel逐字节一致；没有加入项目运行依赖。
+
+评论取得复用 `comment.get_comments`、`bvid2aid` 与HTTPX。薄探针只补空凭证、请求边界、原响应留存和关闭处理：关闭自动buvid、ticket与环境代理，每个所选视频只读第一页，重试次数设为上游含首次调用的1。HTTPX事件钩子拒绝其他端点、写请求、翻页、重复请求和非空凭证；每请求15秒，总预算45秒。没有复制签名算法或另写评论采集框架。
+
+两个视频均返回HTTP200/APIcode0，但响应字节完全相同，`replies=null`，页码、页大小和数量全为0。另用requests按包内公开视频元信息入口核对ID与评论数，两次均HTTP412；未重试。因此只确认包调用及关闭完成，无法认证有效空页，更不能填入零情绪。本轮共4次数据HTTP请求，未取得评论；包下载和依赖安装另计。原76条证据保持不变，四份数据响应已登记为未确认或失败的检索记录。
+
+源码、依赖清单与安装核验在本地 [bilibili-release-audit](../data/research/bilibili-release-audit/download.json)，单次探针、冻结协议及结果在 [bilibili-comment-probe](../data/research/bilibili-comment-probe/verification.json)。探针没有接入正式采集；本批停止尝试这些端点，继续其他可读来源。
