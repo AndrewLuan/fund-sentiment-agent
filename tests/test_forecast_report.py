@@ -3,6 +3,7 @@
 合成 fixture 使用真实 Ledger 登记、结算及更正，覆盖日期等权、多方法、迟到、
 回放、零收益和两种待结算状态。CLI 测试复用 Typer CliRunner，禁止模型拟合。
 报告保留原始依据与重复来源引用，读取前后核对账本和快照字节；不访问网络或真实数据。
+额外验证真实登记／结算生成的报告能直接交给 forecast_comparison 比较共同案例。
 """
 
 import json
@@ -215,3 +216,33 @@ def test_empty_report_and_invalid_expected_count(tmp_path):
     assert report["score"]["forecast_coverage"] is None
     with pytest.raises(ValueError, match="计划预测数量"):
         store.forecast_report(expected_count=0)
+
+
+def test_registered_report_to_method_comparison(sample):
+    from fund_research.forecast_comparison import compare_forecast_cases
+
+    store, clock, forecasts, later = sample
+    candidate = forecasts["correct"]
+    reference_method = forecasts["no_outcome"].method_id
+    values = candidate.model_dump(include=set(ForecastInput.model_fields))
+    values.update(method_id=reference_method, p_up=0.5)
+    settlement_time = clock[0]
+    clock[0] = candidate.issued_at
+    reference = store.add_forecast(
+        ForecastInput.model_validate(values),
+        snapshot=store.root / "snapshots" / f"{candidate.data_snapshot_sha256}.csv",
+    )
+    clock[0] = settlement_time
+    store.settle(reference.prediction_id, later)
+    before = _bytes(store.root)
+    result = compare_forecast_cases(
+        store.forecast_report(),
+        candidate_method_id=candidate.method_id,
+        reference_method_id=reference_method,
+    )
+    assert result["n_cases"] == 1
+    assert result["point_estimates"]["brier_improvement"] == pytest.approx(0.21)
+    assert result["pairs"][0]["candidate_prediction_id"] == candidate.prediction_id
+    assert result["pairs"][0]["reference_prediction_id"] == reference.prediction_id
+    assert len(result["excluded"]) == 4
+    assert _bytes(store.root) == before

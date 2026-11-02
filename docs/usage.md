@@ -20,6 +20,7 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 | `settle ID --nav data/nav-LATER.csv` | 新净值未到时保留 pending；净值更正追加结果 |
 | `score --expected-count N` | 按方法和目标日期等权评分；N 是每个方法计划覆盖的基金/日期槽位数，可省略 |
 | `forecast-report` | 读取登记预测及最新结算，保留原始依据，列出成功、失败和待结算案例；不写账本 |
+| `compare-forecasts REPORT.json --candidate-method ID --reference-method ID` | 在已保存预测报告的共同可比案例上计算分数差，并列出未配对原因 |
 | `experiment data/nav.csv --hypothesis TEXT` | 训练、选择并评估本地小模型，保存成功和失败候选 |
 | `case-report data/result.json --summary-only` | 复盘已保存的开发折预测；省略该选项可查看逐例成功与失败 |
 | `model-predict data/model.joblib data/nav-NEW.csv` | 使用本项目训练产物计算最新概率；不确定目标日期、不登记预测 |
@@ -95,6 +96,10 @@ uv run fund-research search-run data/search-draft.json
 `forecast-report` 用于复盘这些已登记预测，与读取实验开发折的 `case-report` 分开。报告的 `score` 直接复用上面的评分；可选 `--expected-count N` 含义相同。`cases` 按目标日期排列，每项保留完整 `forecast`（含当时依据、方法、证据和舆情快照引用）、`latest_outcome` 及逐例方向对错、平方误差和可选收益率绝对误差。`group` 区分方法、前向准时、前向迟到和历史回放，不跨组汇总准确率。
 
 未结算的 `feedback_status` 为 `pending`，实际标签和误差为 `null`；从未提交结算时 `latest_outcome=null`，已提交但净值缺失时保留 pending 结算记录。零收益计为不涨，概率0.5按上涨判断。净值更正后，新报告引用最新追加结果及其 `previous_outcome_id`；旧预测和旧结算不改写，需要保留某次复盘时将输出另存新文件。逐例误差没有日期权重，不能将全部案例简单平均替代 `score`。原始依据供 Codex 比较成功与失败时阅读，不是自动生成的因果解释；报告本身不拟合、调整方法或晋升模型。
+
+比较两个方法时，将 `forecast-report` 输出保存为新文件，再调用 `compare-forecasts`。默认仅选择 `forward_on_time`；可用 `--group forward_late` 或 `--group replay` 显式切换，不合并这些组。只配对相同基金和目标日、均已结算且基准日、信息截止、提交截止及两日净值完全一致的记录。`pairs` 保留双方预测／结算 ID，`excluded` 列出仅一方预测、未结算、日期／截止不一致及净值更正未同步等原因；不会悄悄缩小样本后声称全部预测有改善。
+
+`point_estimates.direction_accuracy_gain` 为候选减参照的方向准确率，`brier_improvement` 为参照减候选的 Brier 分数，正数均表示候选较好。两项先在每个共同目标日期内平均，再对日期等权。少量案例也可输出描述性差值；没有可比案例时返回 `no_comparable_cases`、空列表和 `point_estimates=null`，不填零。选择数量只是此报告中对应组的记录数，不是计划预测覆盖率。入口复用原比较函数，不计算显著性或区间，不自动选择方法；共同样本上的改善也不能消除选择性出预测的偏差。输出 `source_sha256` 绑定本次读取的报告字节，原报告和账本不改写。
 
 研究入口支持价格特征和额外数值舆情特征：
 

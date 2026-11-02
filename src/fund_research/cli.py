@@ -6,6 +6,7 @@ settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成�
 compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
 case-report 读取已保存的开发折预测并复盘成功与失败案例，不重新拟合或读取测试案例。
 forecast-report 复用 Ledger 的评分和最新结算，列出登记预测的原始依据与逐例反馈，不写账本。
+compare-forecasts 读取固定报告，在同组共同案例上比较两个方法，保留未配对原因及输入哈希。
 probability-report 复用同一开发案例校验，按固定概率箱检查置信程度及常数概率参照，
 只输出诊断和输入文件哈希，不改写实验排名、模型概率或历史成绩。
 search-run 登记实际检索调用及可见结果，evidence 可引用具体结果序号；不另写搜索器。
@@ -783,6 +784,30 @@ def compare(
         raise ValueError("实验结果文件必须是 JSON 对象")
     result = record.get("result", record)
     output(compare_result(result, block_size=block_size, reps=reps, seed=seed))
+
+
+@app.command("compare-forecasts")
+@friendly_errors
+def compare_forecasts(
+    report_file: Path,
+    candidate_method: Annotated[str, typer.Option(help="候选方法 ID")],
+    reference_method: Annotated[str, typer.Option(help="参照方法 ID")],
+    group: Annotated[
+        str, typer.Option(help="forward_on_time、forward_late 或 replay")
+    ] = "forward_on_time",
+):
+    """在已保存 forecast-report 的共同可比案例上比较方法，不训练或晋升。"""
+    from .forecast_comparison import compare_forecast_cases
+
+    payload = report_file.read_bytes()
+    report = compare_forecast_cases(
+        json.loads(payload),
+        candidate_method_id=candidate_method,
+        reference_method_id=reference_method,
+        group=group,
+    )
+    report["source_sha256"] = sha256(payload).hexdigest()
+    output(report)
 
 
 @app.command("case-report")
