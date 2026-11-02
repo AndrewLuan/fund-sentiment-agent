@@ -22,6 +22,7 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 | `model-predict data/model.joblib data/nav-NEW.csv` | 使用本项目训练产物计算最新概率；不确定目标日期、不登记预测 |
 | `audit-gdelt data/archive.zip --destination data/archive-audit` | 使用 DuckDB 检查本地 GKG 归档，导出有效记录与完整坏行诊断 |
 | `records KIND` | 读取 search_runs、evidence、methods、predictions、outcomes 或 experiments 等账本 |
+| `evidence-coverage` | 只读统计材料层级、声明账号与来源ID，帮助选择下一批来源；保留重复 |
 
 每条命令前加 `uv run fund-research`。`--config PATH`、`--data-dir PATH` 是全局参数，应放在子命令之前。存储路径默认相对于配置文件所在 `config/` 的上一级项目根目录；`fetch-nav` 的输出路径相对于当前目录。数据与模型写在 `.gitignore` 排除的目录，GitHub 托管源码、设计和依赖锁，不自动备份运行资料。
 
@@ -152,6 +153,21 @@ uv run fund-research case-report data/development-result.json --summary-only
 需要检查概率是否过于自信时，使用 `probability-report RESULT.json`。它先复用同一开发案例校验，再比较模型、该折频率基线和固定 `p_up=0.5` 的评分，按十个固定概率区间汇总平均预测与实际上涨比例。原始案例在整个候选内按目标日等权；分箱保留这组权重，不能把不同箱内的基金重新按日期放大。空箱仍输出，均值为 `null`；未完成候选保留部分状态，不自动排名。
 
 固定 0.5 参照的 Brier 为 0.25；按当前 `p_up >= 0.5` 的规则，其方向判断是全部上涨，准确率并非恒为 50%。报告也给出相对于 0.5 的概率偏离项和与标签的对齐项，以核对 Brier 的代数关系。这不是 Murphy 校准分解，不拟合校准器、不改写旧预测。输入文件哈希与诊断代码哈希随报告保存；所有观察仍属于开发反馈。
+
+## 查看已采集材料的范围
+
+```sh
+uv run fund-research --data-dir data/research/ledger evidence-coverage
+uv run fund-research --data-dir data/research/ledger evidence-coverage \
+  --as-of 2026-11-02T20:00:00+08:00 \
+  --observed-since 2026-11-02T00:00:00+08:00 --fund 161725
+```
+
+`--as-of` 默认当前UTC，显式时间必须带时区。只有获取时间与登记时间均不晚于截止的证据可选入；`--observed-since` 限定获取起点，包含边界。这个窗口不是原帖发布时间窗口。`--fund` 只匹配已有 `related_funds` 标签；正文出现代码不会自动入选，缺少标签也不证明无关。
+
+输出保留全部选入证据ID，按URL的精确host汇总材料层级和来源类型。账号键与来源记录键分别使用host及原始ID；同名账号不合并，跨host不推断身份，空白ID记为缺失。`repeated_source_record_entries` 是已知来源键的额外表示条数，不证明正文相同，也不会删除重复。条数和账号键数量都不是独立投资者人数或全网覆盖率。
+
+`published_at` 未填就计为未知，不从 `source_times` 猜日期。`published_before_observed_since_records` 仅描述已明确发布时间的旧材料；没有采集起点时为null。输入哈希绑定全部规范化Evidence记录及其顺序，区别于原账本文件字节哈希。此命令不采集、不标注、不训练、不改写账本；按需使用，不能将补齐字段设为下一轮广域采集的前置条件。
 
 ## 从证据生成舆情特征
 

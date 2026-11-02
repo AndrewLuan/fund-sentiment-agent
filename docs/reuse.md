@@ -168,3 +168,8 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 两个视频均返回HTTP200/APIcode0，但响应字节完全相同，`replies=null`，页码、页大小和数量全为0。另用requests按包内公开视频元信息入口核对ID与评论数，两次均HTTP412；未重试。因此只确认包调用及关闭完成，无法认证有效空页，更不能填入零情绪。本轮共4次数据HTTP请求，未取得评论；包下载和依赖安装另计。原76条证据保持不变，四份数据响应已登记为未确认或失败的检索记录。
 
 源码、依赖清单与安装核验在本地 [bilibili-release-audit](../data/research/bilibili-release-audit/download.json)，单次探针、冻结协议及结果在 [bilibili-comment-probe](../data/research/bilibili-comment-probe/verification.json)。探针没有接入正式采集；本批停止尝试这些端点，继续其他可读来源。
+
+
+### 采集材料概览
+
+现有舆情聚合面向已标注基金快照，不能直接显示未标注材料的来源层级和账号缺失。`coverage.py` 复用原 `Evidence`/Pydantic校验、Ledger只读入口及pandas分组计数，仅新增截止选择与统计字段。声明键的唯一数量只是诊断，全部重复证据仍保留；没有另写采集器、身份匹配或去重流水线。[命令与字段](usage.md#查看已采集材料的范围)。

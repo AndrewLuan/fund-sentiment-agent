@@ -8,6 +8,8 @@ case-report 读取已保存的开发折预测并复盘成功与失败案例，�
 probability-report 复用同一开发案例校验，按固定概率箱检查置信程度及常数概率参照，
 只输出诊断和输入文件哈希，不改写实验排名、模型概率或历史成绩。
 search-run 登记实际检索调用及可见结果，evidence 可引用具体结果序号；不另写搜索器。
+evidence-coverage 读取账本并汇总材料层级、声明账号及来源ID，保留重复和日期未知，
+只用于后续采集判断，不认证人数、来源完整性或基金情绪。
 audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和全部解析拒绝项。
 prepare-epu/prepare-titles 共用本地净值裁剪与带哈希的导出交接；标题适配只计算字面词频，
 来源路径相对调用者提供的清单解析，完整清单进入 provenance，不下载或补齐缺失文件。
@@ -19,7 +21,7 @@ fetch-events 仅取得基金事件页；audit-nav 将本地事件来源与指定
 """
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from functools import wraps
 from hashlib import sha256
 from io import BytesIO, StringIO
@@ -567,6 +569,29 @@ def score(ctx: typer.Context, expected_count: int | None = None):
 def records(ctx: typer.Context, kind: str):
     """读取 search_runs、证据、方法、预测、结果、实验、annotations 或 sentiment_snapshots。"""
     output(ledger(ctx).records(kind))
+
+
+@app.command("evidence-coverage")
+@friendly_errors
+def evidence_coverage(
+    ctx: typer.Context,
+    as_of: Annotated[str | None, typer.Option(help="带时区的可用截止，默认当前UTC")] = None,
+    observed_since: Annotated[
+        str | None, typer.Option(help="带时区的采集起点；不是原帖发布时间")
+    ] = None,
+    fund: Annotated[str | None, typer.Option(help="仅筛选 related_funds 中的六位基金代码")] = None,
+):
+    """只读材料概览；账号数不等于独立投资者人数，重复证据保留。"""
+    from .coverage import summarize_evidence_coverage
+
+    output(
+        summarize_evidence_coverage(
+            ledger(ctx).records("evidence"),
+            as_of=as_of if as_of is not None else datetime.now(timezone.utc),
+            observed_since=observed_since,
+            fund_code=fund,
+        )
+    )
 
 
 @app.command("model-predict")

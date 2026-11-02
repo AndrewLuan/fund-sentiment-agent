@@ -1,0 +1,129 @@
+"""汇总账本中实际选入的证据，帮助 Codex 选择后续小批次来源。
+
+CoverageRequest 固定带时区的可用截止、可选采集起点与显式基金标签。
+summarize_evidence_coverage 复用 Evidence/Pydantic 校验，按获取与登记时间选取，
+用 pandas 分组及计数展示来源、材料层级、已声明账号和来源ID；不删除重复证据。
+账号及来源ID按 URL host 分域，仅统计调用者已提供字段，名字不作为账号身份。
+原始 source_times 不提升为 published_at；采集窗口不等于帖子发布时间窗口。
+输入列表的规范化 JSON 哈希和选中证据ID随结果保留。重复 evidence_id 拒绝，
+但不同 evidence_id 的相同正文、来源ID或URL全部保留，不认证独立人群或完整性。
+本模块无网络、账本写入、训练与语义推断；cli 的 evidence-coverage 使用此入口。
+"""
+
+import json
+from datetime import datetime
+from hashlib import sha256
+from typing import Self
+
+import pandas as pd
+from pydantic import AwareDatetime, TypeAdapter, model_validator
+
+from .models import Evidence, FundCode, Record
+
+
+class CoverageRequest(Record):
+    as_of: AwareDatetime
+    observed_since: AwareDatetime | None = None
+    fund_code: FundCode | None = None
+
+    @model_validator(mode="after")
+    def interval(self) -> Self:
+        if self.observed_since is not None and self.observed_since > self.as_of:
+            raise ValueError("observed_since 不能晚于 as_of")
+        return self
+
+
+def _summary(frame: pd.DataFrame, observed_since: datetime | None) -> dict:
+    """统计已选记录；去重仅用于描述声明键数量，不修改证据选择。"""
+    authors = frame[["source_host", "author_id"]].dropna()
+    sources = frame[["source_host", "source_record_id"]].dropna()
+    published = pd.to_datetime(frame["published_at"], utc=True)
+    return {
+        "evidence_records": len(frame),
+        "content_scopes": {
+            str(k): int(v) for k, v in frame.groupby("content_scope").size().items()
+        },
+        "source_kinds": {str(k): int(v) for k, v in frame.groupby("source_kind").size().items()},
+        "declared_account_keys": len(authors.drop_duplicates()),
+        "records_without_account_id": len(frame) - len(authors),
+        "declared_source_record_keys": len(sources.drop_duplicates()),
+        "repeated_source_record_entries": len(sources) - len(sources.drop_duplicates()),
+        "records_without_source_record_id": len(frame) - len(sources),
+        "known_published_at_records": int(published.notna().sum()),
+        "unknown_published_at_records": int(published.isna().sum()),
+        "published_before_observed_since_records": (
+            int((published < observed_since).sum()) if observed_since is not None else None
+        ),
+    }
+
+
+def summarize_evidence_coverage(
+    records: list[Evidence | dict],
+    *,
+    as_of: datetime | str,
+    observed_since: datetime | str | None = None,
+    fund_code: str | None = None,
+) -> dict:
+    """返回全部合格证据ID及分域计数；基金筛选仅使用 related_funds 显式标签。"""
+    request = CoverageRequest(as_of=as_of, observed_since=observed_since, fund_code=fund_code)
+    evidence = TypeAdapter(list[Evidence]).validate_python(records)
+    ids = [e.evidence_id for e in evidence]
+    if len(ids) != len(set(ids)):
+        raise ValueError("evidence_id 不能重复；不同证据ID的重复内容仍保留")
+    selected = [
+        e
+        for e in evidence
+        if e.observed_at <= request.as_of
+        and e.recorded_at <= request.as_of
+        and (request.observed_since is None or e.observed_at >= request.observed_since)
+        and (request.fund_code is None or request.fund_code in e.related_funds)
+    ]
+    rows = []
+    for e in selected:
+        provenance = e.provenance
+        author_id = provenance.author.source_id if provenance and provenance.author else None
+        source_id = provenance.source_record_id if provenance else None
+        rows.append(
+            {
+                "source_host": e.url.host,
+                "author_id": author_id if author_id and author_id.strip() else None,
+                "source_record_id": source_id if source_id and source_id.strip() else None,
+                "content_scope": provenance.content_scope if provenance else "unknown",
+                "source_kind": e.source_kind,
+                "published_at": e.published_at,
+            }
+        )
+    frame = pd.DataFrame(
+        rows,
+        columns=[
+            "source_host",
+            "author_id",
+            "source_record_id",
+            "content_scope",
+            "source_kind",
+            "published_at",
+        ],
+    )
+    normalized = [e.model_dump(mode="json") for e in evidence]
+    return {
+        "selection": request.model_dump(mode="json"),
+        "input_records": len(evidence),
+        "excluded_records": len(evidence) - len(selected),
+        "input_records_sha256": sha256(
+            json.dumps(normalized, ensure_ascii=False, sort_keys=True).encode()
+        ).hexdigest(),
+        "hash_scope": "All normalized Evidence records in input order, not ledger file bytes",
+        "selected_evidence_ids": [e.evidence_id for e in selected],
+        "summary": _summary(frame, request.observed_since),
+        "by_source_host": [
+            {"source_host": host, **_summary(group, request.observed_since)}
+            for host, group in frame.groupby("source_host", sort=True)
+        ],
+        "interpretation": [
+            "Counts describe selected evidence, not independent people or whole-market coverage.",
+            "Account and source keys are declared IDs scoped by exact URL host; names do not merge identities.",
+            "Repeated evidence is retained; a repeated source key does not prove identical text.",
+            "The observation window is not a publication window; raw source_times remain uninterpreted.",
+            "Fund selection uses explicit related_funds only; omitted tags do not establish irrelevance.",
+        ],
+    }
