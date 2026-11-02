@@ -1380,3 +1380,18 @@ B站原页412、知乎403均未重试，搜索简介不冒充视频或完整回�
 反向调整的改善全部来自一个全上涨日；其准确率并未超过恒定0.5。不能将它解释为稳定的逆向规律，也不能算八次独立验证。完整三日窗口的参照另存，舆情缺失日不混入共同评分；不采用候选，不改原标签。
 
 计算复用现有特征、日期切分、sklearn DummyClassifier和评分入口，未新增采集框架或价格模型。51份冻结文件、12条原始净值结果、训练窗口和逐例概率均已核对；账本由244条证据增至250条，旧记录前缀保持不变。运行有一条pandas拼接全空列的FutureWarning，当前输出已独立重算，没有修改冻结执行后重跑。实验ID为 `a2342dfc-40b0-4ed1-8dd6-53499179738e`；[协议](../data/research/august-native-risk/protocol.json)、[标签](../data/research/august-native-risk/labels.json)、[结果](../data/research/august-native-risk/fit-result.json)和[核验](../data/research/august-native-risk/verification.json)保存在本地忽略目录。下一轮应扩大观点和来源类型，不再围绕同一长帖增加样本。
+
+
+## 行业观点小批次：先分清价格对象，再讨论基金关联
+
+本轮不读取净值或训练分类器，目标是取得不同的行业语境。两次搜索保留33条结果，四个网页／HTTP位置取得新浪和知乎的四页正文，登记6条作者材料或被报道者摘录。B站查询未返回合适的原帖，不声称已覆盖B站投资者。账本从250条增至256条；这些材料主要是媒体、创作者与行业评论者，尚未取得新的读者评论样本。
+
+[新浪的白酒持仓报道](https://finance.sina.com.cn/roll/2026-09-10/doc-iniriafa3071473.shtml)同时呈现资金长期配置、节前股价预期修复及经营端尚未恢复。正文对资金动机的解释属于报道归因，持仓变动没有在本轮独立核验。两位行业评论者的观点分别保留，不能算作两位基金持有人。[另一篇创作者文章](https://finance.sina.com.cn/money/fund/jjzl/2025-06-21/doc-infavith5236422.shtml)既警告未必见底，也提出三至五年以上的条件配置建议；不同期限的判断不压成一个看多或看空标签。
+
+此次[知乎定投回答](https://www.zhihu.com/question/30900479/answer/929969071)能够读到正文，但工具返回没有作者名和发布时间，保持未知。它按风险偏好区分沪深300宽基与白酒行业指数，属于通用配置建议；讲解中的三个人物故事没有被登记为三位投资者，条件止盈规则也不当作当天已卖出。
+
+[知乎购酒指南](https://zhuanlan.zhihu.com/p/2047252743438459038)说明了另一种误判风险：多数涨跌和囤货表述针对瓶装酒的活动价，同一段又夹有公司股价与经营评论。原文指称的财报问题未核验，不当作事实；商品目标价也不转换为股票目标价。页面给出的是编辑时间，未补造首次发布时间。该文可作为渠道与消费语境材料，不能直接当作基金持有者情绪。
+
+本轮按来源保留原文，另外记录判断对象、条件、期限与基金关联缺口，并把同文多对象规则补入[标注说明](../.agents/skills/fund-research/references/annotation.md)。提到指数或基金名称不等于确定研究队列中的份额代码；本轮没有强行生成相关性数值，也未把白酒观点分配给其他主动基金。下一步应复用已有基金资料与原始报告核实关联，再决定哪些信息可以形成逐基金特征。
+
+HTML提取、逐行摘录、支持句和原账本前缀均已核验，旧实验与预测记录未改变。[协议](../data/research/sector-viewpoints/protocol.json)、[新浪审阅](../data/research/sector-viewpoints/sina-review.json)、[知乎审阅](../data/research/sector-viewpoints/zhihu-review.json)和[核验](../data/research/sector-viewpoints/verification.json)保存在本地研究目录。继续复用现有网页、BeautifulSoup与账本入口，未增加爬虫框架或LLM调用。
