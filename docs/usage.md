@@ -590,3 +590,5 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 三个固定候选与原风险分类器相同，只有训练原文进入TF-IDF和分类器；理由、日期、来源和审阅标签不参与训练。输出逐例概率、混淆矩阵、Macro F1及Log loss，案例ID使用 `case_id`。大量负例时高准确率可能来自全判负类，先查看漏检和误报。只有一条正例不能估计稳定召回，更不能据此选阈值。
 
 这是一项已审阅案例的开发诊断，不是按时间划分的验证。`market_risk.evaluate_transfer` 仍要求完整日期且训练早于评价；不得用本入口替代历史金融实验的截止检查。运行与失败保存复用既有 `run_attitude_research.main`；本轮实例在 `data/research/reviewed-risk-execution`，已完成目录不可重跑，没有模型导出或自动采用。
+
+后续个人讨论诊断保存在 `data/research/personal-exit-small-batch`，仍使用原训练资料与参数，标签在输出前冻结。该批明确风险表达仍有漏检，不能把分类结果为 `absent` 的原文自动删除或排除出Codex审阅。分类准确率只描述所选语义案例，与基金涨跌评分分开报告。

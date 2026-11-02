@@ -1498,3 +1498,21 @@ HTML提取、逐行摘录、支持句和原账本前缀均已核验，旧实验�
 [bilibili课程页](https://www.bilibili.com/video/BV1tkRbYuE8h/)只取得作者、简介、页面日期和目录。目录中的第一人称赎回问题属于教学标题，不能作为观众留言或作者操作记录；没有取得视频转写或评论。更多平台入口不自动意味着更多独立投资者。
 
 本轮登记5份摘录：转载分析1份、采访中的受访者表述2份、机构说法1份、视频元数据1份。账本从275条增至280条，旧记录和实验未改写。新增[标注说明](../.agents/skills/fund-research/references/annotation.md)要求区分申赎统计的单位、总量／净量、分母及范围，并保留采访中的说话者层级。本轮未训练或评分，基金方向数值全部留空；实际目标仍为空，日程关闭。摘录、日期上下文、URL与哈希已核验，见本地[协议](../data/research/cross-platform-exit-context/protocol.json)、[审阅](../data/research/cross-platform-exit-context/review.json)和[核验](../data/research/cross-platform-exit-context/verification.json)。
+
+## 个人讨论小批诊断：已有小模型仍会漏掉明确的风险表达
+
+接续上一轮媒体与课程资料，本轮从公开个人讨论取少量原话。一次搜索返回12条结果，打开两个Reddit讨论页，选5条不同语境的正文；没有补齐长串回复。搜索摘要给出绝对日期，而打开页面只显示相对日期，两个版本均保存，本轮5条日期均留空，不用于历史金融回测。
+
+[家庭资金求助帖](https://www.reddit.com/r/China_irl/comments/1ijsd7j)中的作者表达了获知基金亏损后的恐慌并劝母亲赎回；这是对他人的建议，不证明已经卖出，具体基金也未知。一条回复指出基金身份缺失，并按期限和风险偏好给出配置建议。[另一讨论页](https://www.reddit.com/r/China_irl/comments/1fsi6oj)包含ARKK被套后的绝望、上涨后卖出抵税的计划、对继续加仓的风险警告，以及做空基金机制的泛化解释。税务动机不抹去原话中的损失焦虑，机制解释也不自动成为作者的看空观点。所有产品收益及机制说法均未核验。
+
+按原广义风险定义，当前Codex在查看模型输出前将5例暂定为3例 `present`、2例 `absent`。沿用原93条训练资料，其中89条有确定标签（76例absent、13例present）；复用原加载器、sklearn三候选及120秒独占运行器，不调整参数、阈值或训练标签。模型仅接收正文，作者、理由和相对日期不入模。
+
+| 固定候选 | 识别出的正例／3 | 误报／2 | 本批文本分类准确率 |
+| --- | --- | --- | --- |
+| 训练频率参照 | 0 | 0 | 40% |
+| 字符TF-IDF逻辑回归 | 0 | 0 | 40% |
+| 字符TF-IDF ComplementNB | 1 | 0 | 60% |
+
+ComplementNB只识别出加仓风险警告，仍漏掉家庭损失焦虑和ARKK回本绝望；逻辑回归全部判为absent。这些结果不足以采用任何候选，更不支持用“模型判无风险”过滤原文。5例是有意挑选的开发诊断，不能估计全网情绪比例、独立泛化能力或基金涨跌准确率；没有日期和基金对象的材料继续保留，不为运行收益回测补造它们。
+
+原50项输入／代码冻结通过校验，10份摘录及正文与工具原行吻合，分类指标从保存预测重新计算一致。证据账本从280条增至285条，追加一项开发诊断，旧记录不改写。协议、标签、冻结、失败案例与结果见本地[研究目录](../data/research/personal-exit-small-batch/diagnostic-protocol.json)、[逐条判断](../data/research/personal-exit-small-batch/annotations.json)、[结果](../data/research/personal-exit-small-batch/fit-result.json)和[核验](../data/research/personal-exit-small-batch/verification.json)。没有导出或自动采用模型，实际目标和日程保持未启用。
