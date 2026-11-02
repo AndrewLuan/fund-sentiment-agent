@@ -540,3 +540,13 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 当前700条检查点为 `annotations-0700.json` 与 `verification-0700.json`，原300/500条文件保持不变。新增判断复用同一规则；核验先确认冻结输入、样本、前一快照及批次未变，再检查新增索引、身份、引文与实际保存时间。原2,170条独立重选证据仍由未变化的哈希绑定。后续复用本地 `verify-checkpoint.py PREVIOUS_COUNT EXPECTED_COUNT`，两个计数必须与保存记录一致，已有输出不能覆盖重跑；原300/500条核验代码也保留。
 
 `time-context-notes-0700.json` 关联此前两份时间记录，补充盘后文字在周日上午出现、旧公告引用及各日期字段的区别。旧疑点未因补充说明自动解决，后续金融使用仍需独立协议。`semantic-case-notes-0500.json` 和 `semantic-case-notes-0700.json` 是标注后的说明案例，不用于挑选训练/验证样本。
+
+## 研究单条买卖动作
+
+当原帖明确自述买卖、但未给出可判断的后市情绪时，可用研究模块 `autoresearch/classic-261028-2237/run_action_case_research.py` 检查动作信号。`ActionCase` 保存基金、基准／目标日、证据ID、原文哈希、来源时间、支持片段和人工声明的 `buy/sell`。买入映射为+1，卖出为−1；这是动作方向，不是恐慌或情绪标注。文字包含支持片段与已有基金标签只证明输入绑定，不能认证语义、成交或基金归属。
+
+`prepare_case(history, evidence, case)` 用已有价格特征模块构造训练和单例目标；训练标签日期严格早于基准日，并要求目标是该基金下一条净值。当前研究约定为2026年前、基准日23:00截止，来源时间须为已保留的同日无时区字符串；实际时区及历史可用性仍由协议声明为档案假设。未读搜索摘要、缺失时间、错误基金关联或哈希会拒绝。
+
+`load_samples(DATA)` 要求新目录中的 `protocol.json`、`case.json` 和 `run-freeze.json`。清单使用仓库相对路径，绑定证据、NAV、入口、模型／证据契约及共享运行器源码。协议显式写 `selection_closed: true`、`signal_kind: self_reported_action`、`probability_step: 0.1`、`max_compute_seconds: 120`，以及 `nav_path/evidence_path/blindness/source_scope`。`evaluate` 直接调用原价格模型及评分器，保留开发状态并补充动作口径；没有自动晋升或模型导出。
+
+实际运行通过现有 `run_attitude_research.main` 注入该加载器和评价器，沿用独占记录、硬时限与失败留存。`data/research/consumer-action-case/run.py` 是已完成示例，不能再次拟合到同一目录。它只验证一个档案案例，不表示前向预测成绩；新增实验需封存新选择及输入，不能借改变动作口径重写旧情绪或历史结果。

@@ -222,3 +222,5 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 后续跨平台退出小批次已用同一入口处理3份新返回，原来源头数量分别为19、3、1。调用者声明部分读取范围，转换模块保留标题头及重复URL，再由现有账本登记11份选定摘录；未复制来源投影或修改解析器。[来源与交接核验](../data/research/overseas-exit-batch/independent-verification.json)。
 
 基金关联单例演练直接复用 `run_small_window_sentiment.load_samples/evaluate`：其日期列表也能接收单个日期，无需新写训练或评分逻辑。中文日期用pandas显式格式转换，原始字符串与归一值同时保留，追加证据只选择一次。首次清单路径校验失败后，仅修正输入路径交接，原冻结及失败记录保留，未修改共享研究源码。[输入与结果核验](../data/research/fund-linked-single-case/evaluation/evaluation-verification.json)。
+
+消费基金动作案例需要解除旧加载器固定161725的限制，并把动作与情绪口径分开。新增 `run_action_case_research` 只组合已有Pydantic证据契约、哈希读取和 `experiment.build_features`，再调用原 `run_small_window_sentiment.evaluate`；没有新模型、评分器或运行循环。旧窗口源码保持不变。人工判断决定动作及基金关联，代码只检查已封存的引用、时间和下一条净值，不认证交易或理解文本。[动作入口说明](usage.md#研究单条买卖动作)。

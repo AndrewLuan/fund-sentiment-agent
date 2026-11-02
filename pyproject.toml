@@ -53,6 +53,7 @@ testpaths = [
   "autoresearch/classic-261028-2237/test_run_lexicon_research.py",
   "autoresearch/classic-261028-2237/test_run_attitude_research.py",
   "autoresearch/classic-261028-2237/test_run_attitude_test_research.py",
+  "autoresearch/classic-261028-2237/test_run_action_case_research.py",
   "autoresearch/classic-261028-2237/zenodo-collection-plan/test_driver.py",
   "autoresearch/classic-261028-2237/gdelt-probe/test_boundary_codec.py",
   "autoresearch/classic-261028-2237/fund-relevance-probe/test_probe.py",

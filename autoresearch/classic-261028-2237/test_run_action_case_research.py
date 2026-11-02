@@ -1,0 +1,121 @@
+"""用合成行情验证动作案例的基金隔离、训练时间边界和原文绑定。
+
+改变目标收益不能改变训练帧或截止前特征；同页其他基金、错日期、晚发和摘要拒绝。
+不访问金融接口，不读取真实研究净值，不训练模型或变更研究参数。
+"""
+
+from copy import deepcopy
+from hashlib import sha256
+
+import pandas as pd
+import pytest
+import run_action_case_research as action
+
+from fund_research.ledger import Ledger
+from fund_research.models import EvidenceInput
+
+
+@pytest.fixture
+def inputs(tmp_path):
+    dates = pd.bdate_range("2025-01-02", periods=30)
+    history = pd.DataFrame(
+        {
+            "fund_code": "110022",
+            "nav_date": dates,
+            "unit_nav": [1 + i * 0.001 + (0.01 if i % 2 else 0) for i in range(30)],
+        }
+    )
+    base, target = dates[25], dates[26]
+    time = str(base.date()) + " 17:30:00"
+    evidence = (
+        Ledger(tmp_path / "ledger")
+        .add_evidence(
+            EvidenceInput(
+                url="https://example.org/fund/110022",
+                title="卖出自述",
+                content="今天卖出了，之后再看。",
+                query="offline synthetic case",
+                observed_at="2026-01-01T00:00:00Z",
+                related_funds=["110022"],
+                source_kind="forum_original_post_excerpt",
+                provenance={
+                    "content_scope": "excerpt",
+                    "source_times": [{"role": "publication", "text": time}],
+                },
+            )
+        )
+        .model_dump(mode="json")
+    )
+    case = {
+        "fund_code": "110022",
+        "base_date": str(base.date()),
+        "target_date": str(target.date()),
+        "evidence_id": evidence["evidence_id"],
+        "content_sha256": sha256(evidence["content"].encode()).hexdigest(),
+        "source_time": time,
+        "support": "今天卖出了",
+        "action": "sell",
+    }
+    return history, evidence, case
+
+
+def test_target_and_other_fund_changes_do_not_leak_into_training(inputs):
+    history, evidence, case = inputs
+    train, test = action.prepare_case(history, evidence, case)
+    changed = history.copy()
+    changed.loc[changed.nav_date.eq(pd.Timestamp(case["target_date"])), "unit_nav"] = 20
+    other = history.assign(fund_code="000001", unit_nav=100)
+    train2, test2 = action.prepare_case(pd.concat([changed, other]), evidence, case)
+    pd.testing.assert_frame_equal(train, train2)
+    pd.testing.assert_frame_equal(
+        test[action.experiment.PRICE_FEATURES], test2[action.experiment.PRICE_FEATURES]
+    )
+    assert train.target_nav_date.max() < pd.Timestamp(case["base_date"])
+    assert test.target_return.iloc[0] != test2.target_return.iloc[0]
+    assert test.mean_label.tolist() == [-1]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("fund_code", "000001"),
+        ("support", "我一直买入"),
+        ("content_sha256", "bad"),
+        ("target_date", "2025-02-20"),
+        ("target_date", "2026-01-02"),
+        ("base_date", "2025-01-04"),
+    ],
+)
+def test_wrong_bindings_or_dates_rejected(inputs, field, value):
+    history, evidence, case = inputs
+    with pytest.raises(ValueError):
+        action.prepare_case(history, evidence, {**case, field: value})
+
+
+@pytest.mark.parametrize("time", ["23:01:00", "23:00:01", "22:00:00+00:00"])
+def test_late_or_aware_source_time_not_silently_reinterpreted(inputs, time):
+    history, evidence, case = inputs
+    evidence = deepcopy(evidence)
+    time = case["base_date"] + " " + time
+    evidence["provenance"]["source_times"][0]["text"] = time
+    with pytest.raises(ValueError, match="截止"):
+        action.prepare_case(history, evidence, {**case, "source_time": time})
+
+
+def test_search_snippet_cannot_be_original_action_case(inputs):
+    history, evidence, case = inputs
+    with pytest.raises(ValueError, match="原文"):
+        action.prepare_case(history, {**evidence, "source_kind": "search_snippet"}, case)
+
+
+def test_buy_action_is_separate_from_text_sentiment(inputs):
+    history, evidence, case = inputs
+    evidence = {**evidence, "content": "今天买入了一些，但我还是担心亏损。"}
+    case = {
+        **case,
+        "action": "buy",
+        "support": "今天买入了一些",
+        "content_sha256": sha256(evidence["content"].encode()).hexdigest(),
+    }
+    _, test = action.prepare_case(history, evidence, case)
+    assert test.mean_label.tolist() == [1]  # 动作方向不因担心亏损而翻转。
