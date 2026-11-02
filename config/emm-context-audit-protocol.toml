@@ -1,0 +1,30 @@
+# 固定小样本用于来源语境检查，不用于估计总体情绪或基金预测成绩。
+[source]
+contract = "config/emm-forum-source-protocol.toml"
+contract_sha256 = "6dece917931fd4b65218b0de7f247e94497799712693d61dfad6c0465e6364e8"
+revision = "5a7a5e6b327a2374e5902bed0b0c65aa519ac297"
+
+[selection]
+per_workbook = 3
+expected_total = 30
+boundary = "Earliest and latest timestamp; ties select lowest Excel row number (header is row 1)."
+interior = "Of remaining rows, minimum SHA256 of UTF-8 seed + | + stock code + | + decimal Excel row; tie by row."
+seed = "emm-context-audit-20261102"
+replace_blank = false
+deduplicate = false
+returns_used = false
+selection_scope = "All ten source workbooks, no sentiment keyword or financial outcome filter. Boundary examples from 000573 were already viewed; this is development research."
+
+[text]
+scope = "Title + newline + body, first 1000 Unicode code points; no strip or HTML normalization."
+prefix_characters = 1000
+retain = "Original title/body lengths, full concatenation SHA256, displayed prefix SHA256, truncation, raw file SHA256 and Excel row."
+empty = "Keep empty title/body; both blank is unresolved, not neutral."
+
+[review]
+labeler = "Current Codex session; provisional judgments, no external LLM."
+fields = ["record_id", "genre", "broad_risk", "risk_quote", "exit_expression", "date_evidence", "rationale"]
+broad_risk = "Present only for visible current/prospective downside warning or loss-linked distress, including attributed actual expression; absent for neutral price facts, generic advice or historical-only emotion; unresolved when context is insufficient."
+date_evidence = "Check visible internal chronological clues against the source timestamp; no detected conflict is not date verification. No timezone or edit history is inferred."
+exit_expression = "Separate self intention/completed action, advice and reports; do not interpret every sell as panic or closing a short as selling a long."
+purpose = "Assess whether original investor expression and usable context exist. No prevalence estimate, classifier fitting, financial target reads or historical availability certification."
