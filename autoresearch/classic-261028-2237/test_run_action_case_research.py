@@ -1,6 +1,7 @@
 """用合成行情验证动作案例的基金隔离、训练时间边界和原文绑定。
 
 改变目标收益不能改变训练帧或截止前特征；同页其他基金、错日期、晚发和摘要拒绝。
+来源时间须明确为首发；晚修改、时间缺失及冲突不能绕过历史截止检查。
 不访问金融接口，不读取真实研究净值，不训练模型或变更研究参数。
 """
 
@@ -119,3 +120,61 @@ def test_buy_action_is_separate_from_text_sentiment(inputs):
     }
     _, test = action.prepare_case(history, evidence, case)
     assert test.mean_label.tolist() == [1]  # 动作方向不因担心亏损而翻转。
+
+
+@pytest.mark.parametrize("role", ["modification", "unspecified", "unknown"])
+def test_selected_time_must_be_publication(inputs, role):
+    history, evidence, case = inputs
+    evidence["provenance"]["source_times"][0]["role"] = role
+    with pytest.raises(ValueError, match="首发"):
+        action.prepare_case(history, evidence, case)
+
+
+@pytest.mark.parametrize(
+    "time",
+    ["23:00:01", "16:00:00", "23:00:00+08:00", "次日修改", "NaT", "2025-02-06"],
+)
+def test_modification_must_be_unambiguous_and_between_publication_and_cutoff(inputs, time):
+    history, evidence, case = inputs
+    text = case["base_date"] + " " + time if ":" in time else time
+    evidence["provenance"]["source_times"].append({"role": "modification", "text": text})
+    with pytest.raises(ValueError):
+        action.prepare_case(history, evidence, case)
+
+
+def test_next_day_modification_cannot_use_original_publication(inputs):
+    history, evidence, case = inputs
+    evidence["provenance"]["source_times"].append(
+        {"role": "modification", "text": case["target_date"] + " 09:00:00"}
+    )
+    with pytest.raises(ValueError, match="修改"):
+        action.prepare_case(history, evidence, case)
+
+
+@pytest.mark.parametrize("time", ["17:30:00", "22:00", "23:00:00"])
+def test_modification_at_or_before_cutoff_preserves_inputs(inputs, time):
+    history, evidence, case = inputs
+    original = action.prepare_case(history, evidence, case)
+    evidence["provenance"]["source_times"].extend(
+        [{"role": "modification", "text": case["base_date"] + " " + time}] * 2
+    )
+    updated = action.prepare_case(history, evidence, case)
+    for before, after in zip(original, updated, strict=True):
+        pd.testing.assert_frame_equal(before, after)
+
+
+def test_conflicting_publication_times_rejected(inputs):
+    history, evidence, case = inputs
+    evidence["provenance"]["source_times"].append(
+        {"role": "publication", "text": case["base_date"] + " 18:00:00"}
+    )
+    with pytest.raises(ValueError, match="首发"):
+        action.prepare_case(history, evidence, case)
+
+
+@pytest.mark.parametrize("time", ["NaT", "2025-02-06", "2025", "yesterday"])
+def test_incomplete_publication_time_rejected(inputs, time):
+    history, evidence, case = inputs
+    evidence["provenance"]["source_times"][0]["text"] = time
+    with pytest.raises(ValueError):
+        action.prepare_case(history, evidence, {**case, "source_time": time})

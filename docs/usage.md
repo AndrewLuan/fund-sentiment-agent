@@ -571,11 +571,15 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 
 当原帖明确自述买卖、但未给出可判断的后市情绪时，可用研究模块 `autoresearch/classic-261028-2237/run_action_case_research.py` 检查动作信号。`ActionCase` 保存基金、基准／目标日、证据ID、原文哈希、来源时间、支持片段和人工声明的 `buy/sell`。买入映射为+1，卖出为−1；这是动作方向，不是恐慌或情绪标注。文字包含支持片段与已有基金标签只证明输入绑定，不能认证语义、成交或基金归属。
 
-`prepare_case(history, evidence, case)` 用已有价格特征模块构造训练和单例目标；训练标签日期严格早于基准日，并要求目标是该基金下一条净值。当前研究约定为2026年前、基准日23:00截止，来源时间须为已保留的同日无时区字符串；实际时区及历史可用性仍由协议声明为档案假设。未读搜索摘要、缺失时间、错误基金关联或哈希会拒绝。
+`prepare_case(history, evidence, case)` 用已有价格特征模块构造训练和单例目标；训练标签日期严格早于基准日，并要求目标是该基金下一条净值。当前研究约定为2026年前、基准日23:00截止，所选时间必须绑定 `publication`，且所有明确首发时间解析后相同。日期时间仅接受 `YYYY-MM-DD HH:MM[:SS]` 或以 `T` 分隔的同类无时区格式；不补午夜、不推断相对时间或时区。首发须同日且不晚于截止；全部 `modification` 时间须能解析并位于首发至截止之间，包含端点。修改时间缺失格式、早于首发或晚于截止均拒绝。
+
+`unknown/unspecified` 仍作为原始元数据保留，但不能用作首发。无修改记录不表示网页从未修改；实际时区及历史版本可用性仍需协议声明为档案假设。未读搜索摘要、缺失时间、错误基金关联或哈希会拒绝。这些检查不把回顾文章中的年份当作发布时间，也不能认证作者自述发生于当时。
 
 `load_samples(DATA)` 要求新目录中的 `protocol.json`、`case.json` 和 `run-freeze.json`。清单使用仓库相对路径，绑定证据、NAV、入口、模型／证据契约及共享运行器源码。协议显式写 `selection_closed: true`、`signal_kind: self_reported_action`、`probability_step: 0.1`、`max_compute_seconds: 120`，以及 `nav_path/evidence_path/blindness/source_scope`。`evaluate` 直接调用原价格模型及评分器，保留开发状态并补充动作口径；没有自动晋升或模型导出。
 
 实际运行通过现有 `run_attitude_research.main` 注入该加载器和评价器，沿用独占记录、硬时限与失败留存。`data/research/consumer-action-case/run.py` 是已完成示例，不能再次拟合到同一目录。它只验证一个档案案例，不表示前向预测成绩；新增实验需封存新选择及输入，不能借改变动作口径重写旧情绪或历史结果。
+
+时间检查更新后，旧动作实验冻结的源码哈希与当前入口不同是预期行为；保留旧冻结和结果，不重新绑定或覆盖。早期 `run_small_window_sentiment.py` 的专用加载器未增加此检查，仅保留为原实验实现，不能据此宣称新来源已通过时间核验；动作入口只复用其评价函数。
 
 ## 检查已审阅的风险表达案例
 

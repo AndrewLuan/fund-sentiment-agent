@@ -2,6 +2,8 @@
 
 ActionCase 用 Pydantic 保存人工动作判断、原文哈希和日期；prepare_case 核对证据
 关联及来源时间，复用 experiment.build_features，仅用基准日前已完成标签训练。
+_source_timestamp 复用标准库解析明确到分钟或秒的本地日期，不补缺失时刻。
+首发须同日且一致，所有明确修改须在首发至截止之间；未知角色不能作首发。
 动作方向不是情绪或恐慌标签，字符串支持检查也不认证作者成交或历史可用性。
 load_samples 复用原哈希读取器；evaluate 复用原价格模型、固定概率修正及评分器。
 既有独占运行器负责预算和失败留存；本入口不联网、不调用LLM、不导出模型。
@@ -9,7 +11,7 @@ load_samples 复用原哈希读取器；evaluate 复用原价格模型、固定�
 """
 
 import json
-from datetime import date
+from datetime import date, datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -37,6 +39,17 @@ class ActionCase(Record):
     action: Literal["buy", "sell"]
 
 
+def _source_timestamp(text: str) -> pd.Timestamp:
+    """仅解析研究协议支持的无时区绝对时刻，不推断相对时间或午夜。"""
+    for separator in (" ", "T"):
+        for clock in ("%H:%M:%S", "%H:%M"):
+            try:
+                return pd.Timestamp(datetime.strptime(text, "%Y-%m-%d" + separator + clock))
+            except ValueError:
+                continue
+    raise ValueError("来源时间不完整或格式不支持，无法核对截止")
+
+
 def prepare_case(history: pd.DataFrame, evidence: dict, case: dict):
     """校验单例后返回原评分器需要的训练、目标帧；不拟合或推断文本含义。"""
     case = ActionCase.model_validate(case)
@@ -52,17 +65,27 @@ def prepare_case(history: pd.DataFrame, evidence: dict, case: dict):
     prior.require(
         evidence.provenance is not None
         and evidence.provenance.content_scope == "excerpt"
-        and evidence.source_kind != "search_snippet"
-        and case.source_time in [x.text for x in evidence.provenance.source_times],
+        and evidence.source_kind != "search_snippet",
         "缺少已读原文或原始时间绑定",
     )
-    source_time = pd.Timestamp(case.source_time)
+    publication_times = [
+        x.text for x in evidence.provenance.source_times if x.role == "publication"
+    ]
+    prior.require(case.source_time in publication_times, "缺少明确首发时间绑定")
+    source_time = _source_timestamp(case.source_time)
+    cutoff = pd.Timestamp(str(case.base_date) + " 23:00:00")
     prior.require(
-        source_time.tzinfo is None
-        and source_time.date() == case.base_date
-        and source_time <= pd.Timestamp(str(case.base_date) + " 23:00:00"),
+        source_time.date() == case.base_date and source_time <= cutoff,
         "来源日期不符或晚于截止",
     )
+    for text in publication_times:
+        prior.require(_source_timestamp(text) == source_time, "首发时间存在冲突")
+    for item in evidence.provenance.source_times:
+        if item.role == "modification":
+            prior.require(
+                source_time <= _source_timestamp(item.text) <= cutoff,
+                "修改时间早于首发或晚于截止",
+            )
     selected = history.loc[
         history.fund_code.eq(case.fund_code)
         & pd.to_datetime(history.nav_date).le(pd.Timestamp(case.target_date))
