@@ -1,0 +1,56 @@
+# 当前Codex直接检查训练期语境；不拟合、不使用基金结果挑选或标注。
+[source]
+events = "data/research/emm-text/events.jsonl"
+preparation = "data/research/emm-text/preparation-result.json"
+dates = "data/research/emm-text/dates.json"
+financial_freeze = "data/research/emm-text/run-freeze.json"
+first_training_base = "2015-09-29"
+last_training_base = "2016-05-18"
+expected_training_dates = 136
+temporal_integrity = "unverified"
+
+[selection]
+seed = "emm-contextual-risk-pilot-20261102"
+days = 10
+stocks_per_day = 10
+rows_per_stock_day = 1
+expected_rows = 100
+day_rule = "Take10 smallest SHA256(UTF8 seed + |day| + YYYY-MM-DD) among136 first-fold training dates; ties by date. Display chronologically."
+row_rule = "Within each selected date and each10stocks, take minimum SHA256(UTF8 seed + |post| + record_id); ties by record_id. Display by base date,stock."
+blank_replacement = false
+deduplicate = false
+financial_outcomes_used = false
+keywords_used = false
+model_errors_used = false
+
+[scope]
+text = "Full title + newline + body, first1000Unicode code points; preserve original lengths,full SHA256,prefix SHA256,truncation and Excel row. No HTML normalization."
+prefix_characters = 1000
+source_metadata = "Display stock file code and source time as context, not proof of exact entity, original availability or actual fund holding. Do not display returns,model probabilities or old labels."
+
+[annotation]
+annotator = "current_codex_session"
+provisional = true
+genres = ["investor_comment", "investor_question", "news_or_repost", "corporate_disclosure", "promotion", "noninvestment", "unresolved"]
+speakers = ["author", "reported", "mixed", "unclear", "not_applicable"]
+timings = ["current_or_prospective", "historical_only", "generic", "unclear", "not_applicable"]
+labels = ["present", "absent", "unresolved"]
+signals = ["risk_warning", "loss_distress", "fear_exit", "cheaper_entry"]
+risk_warning = "Visible current/prospective downside or loss warning for financial assets, including explicit bearish forecast. Neutral past-price facts, generic principles, conditional cheaper-entry wishes alone are absent. Attribute institutional/quoted warning separately from author."
+loss_distress = "Visible current loss-linked negative affect, not merely numeric loss facts, insulting management, frustration at missing gains, or past stories. Attribution must be clear."
+fear_exit = "Explicit current fear/urgency of further financial loss tied to intended/completed reduction of LONG exposure or advice/actual report of such exit. Do not infer fear from all selling, stop-loss discipline, profit-taking, rotation, closing shorts or cheaper-entry wishes. Missing motive/side/context may remain unresolved."
+cheaper_entry = "Explicit current wish or plan to buy at a lower price; distinguish from a forecast of falling prices or fear-driven selling."
+exit_kinds = ["none", "self_intended", "self_completed", "advice_others", "reported_others", "unclear"]
+exit_sides = ["long", "short", "unspecified", "not_applicable"]
+evidence = "Each present signal needs an exact visible substring quote; absent/unresolved have empty positive quote. Present requires current_or_prospective timing and identifiable speaker. Fear_exit also requires nonempty exit kind and long side. Quote equality verifies linkage, not semantic truth."
+reason = "Explain object,attribution,negation/irony,timing and exit motive; do not silently infer fund mapping or next-day forecast."
+unknown = "Blank material, missing image/context or unresolved irony stays unresolved for affected signals, not zero-filled. Mixed statements may support multiple signals."
+
+[interpretation]
+fit = false
+financial_scores = false
+independent_truth = false
+natural_prevalence = false
+historical_snapshot_export = false
+purpose = "Pilot semantic observability of context-aware risk/exit and opposing buying wishes; not a test of financial predictivity or whole-web panic."
+next_decision = "Inspect support,unknowns and genre mix before proposing daily feature expansion; keep this fixed sample and all prior labels/results unchanged."

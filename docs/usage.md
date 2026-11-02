@@ -467,3 +467,9 @@ result = count_lexicon_texts(
 若协议显式设置 `candidate.text_logistic_c`，共享评价器将其传给现有sklearn逻辑回归；默认值1.0保持原行为，纯行情对照保持C=1。该参数影响文本与价格组合模型的全部系数，并非单独缩小文本权重。非正数、无穷值、布尔值与字符串均拒绝，纯数值/HGB路径也不接受非默认文本参数。结果保存实际分类器与文本参数。
 
 [单一正则化协议](../config/emm-regularized-text-protocol.toml)固定C=0.1，使用独立目录 `data/research/emm-regularized-text/`，以符号链接复用原日频全文和日期文件，另存方法、准备说明与运行冻结。金融样本和折哈希必须与原实验相同；已经看过的80个验证日继续标为开发资料。它不是在验证集上校准概率或搜索最优C，也不覆盖原结果。
+
+### 检查有语境的风险与退出表达
+
+[100条试标注协议](../config/emm-contextual-risk-pilot.toml)固定训练期抽样、原文范围与四类信号，不访问金融结果。`data/research/emm-contextual-risk-pilot/` 保存事前冻结、样本、五批逐条判断和汇总。`labels.py` 复用Pydantic校验体裁、归属、时态与正例引文；它不生成判断、不调用模型。`annotations.json` 的哈希绑定完整样本；旧批次与标签保持不变。
+
+`risk_warning`、`loss_distress`、`fear_exit` 与 `cheaper_entry` 分别记录存在、未见或未知。`fear_exit` 需要明确多头方向和退出渠道；卖出事实、主力心理推测、平空、获利轮动与过去恐慌不会自动变成当前恐慌。逐条依据同时说明实际讨论对象，文件股票代码不替代实体核验。源日期、今天的判断时间及历史可用性假设仍分别保存；这些标签不作为过去已存在的正式舆情快照。
