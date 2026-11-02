@@ -1,9 +1,11 @@
 """广义风险跨社区研究的冻结交接，计算与执行均复用现有入口。
 
-load_samples 通过 checked_bytes 核对代码、协议、四份原样本/标注和预检；_frame
+load_samples 通过 checked_bytes 核对代码、显式协议、原样本/标注和预检；_frame
 只做两种既有记录Schema的字段投影，绑定逐条ID、日期、标签和正文哈希。参数与
 集合身份改变在 fit-started 前拒绝。main 调用原独占运行器及 market_risk，保留
 文件锁、1200秒硬时限和失败，不重选样本、调整阈值、重跑或导出模型。
+_training_frame 可按协议拼接多个已冻结批次，核对各批和总行数、确定标签数、
+主题交叉与最终日期；不去除重复原文。protocol_path 缺省仍使用原单批协议。
 ROOT/DATA/PROTOCOL 定位唯一checkout与本次忽略目录；无网络、净值输入或LLM。
 """
 
@@ -75,13 +77,41 @@ def _frame(files, spec, role):
     return pd.DataFrame(rows)
 
 
-def load_samples(data_dir=None):
+def _training_frame(files, spec):
+    if "cohorts" not in spec:
+        return _frame(files, spec, "train")
+    prior.require(
+        isinstance(spec["cohorts"], list)
+        and bool(spec["cohorts"])
+        and not {"samples", "annotations"} & spec.keys(),
+        "训练批次声明为空或混用单批来源",
+    )
+    frames, seen = [], set()
+    for cohort in spec["cohorts"]:
+        frame = _frame(files, cohort, "train")
+        prior.require(
+            int(frame.label.ne("unresolved").sum()) == cohort["resolved_rows"],
+            "训练批次确定标签数改变",
+        )
+        ids = set(frame.topic_id)
+        prior.require(not seen & ids, "训练批次主题重叠")
+        seen.update(ids)
+        frames.append(frame)
+    train = pd.concat(frames, ignore_index=True)
+    prior.require(len(train) == spec["rows"], "训练批次合计行数改变")
+    prior.require(train.source_date.max() == spec["last_training_date"], "训练批次截止日期改变")
+    return train
+
+
+def load_samples(data_dir=None, *, protocol_path=PROTOCOL):
     data = DATA if data_dir is None else Path(data_dir).resolve()
     freeze = prior.strict_json((data / "run-freeze.json").read_bytes())
     files = {name: prior.checked_bytes(ROOT / name, h) for name, h in freeze["files"].items()}
     preflight_path = str(data.relative_to(ROOT) / "preflight.json")
-    prior.require(CODE_FILES | {PROTOCOL, preflight_path} <= files.keys(), "跨社区冻结缺少必要文件")
-    protocol = tomllib.loads(files[PROTOCOL].decode())
+    prior.require(
+        CODE_FILES | {protocol_path, preflight_path} <= files.keys(), "跨社区冻结缺少必要文件"
+    )
+    protocol = tomllib.loads(files[protocol_path].decode())
     diagnostic = protocol["diagnostic"]
     prior.require(
         diagnostic["labels"] == market_risk.LABELS
@@ -104,7 +134,7 @@ def load_samples(data_dir=None):
         "跨社区评估约定改变",
     )
     frames, audit = market_risk.prepare_split(
-        *(_frame(files, protocol[role], role) for role in ("train", "later"))
+        _training_frame(files, protocol["train"]), _frame(files, protocol["later"], "later")
     )
     for role, frame in zip(("train", "later"), frames, strict=True):
         prior.require(
@@ -123,11 +153,11 @@ def load_samples(data_dir=None):
     return frames, freeze
 
 
-def main(data_dir=None):
+def main(data_dir=None, *, protocol_path=PROTOCOL):
     data = DATA if data_dir is None else Path(data_dir).resolve()
     return runner.main(
         data_dir=data,
-        loader=lambda: load_samples(data),
+        loader=lambda: load_samples(data, protocol_path=protocol_path),
         evaluator=lambda frames: market_risk.evaluate_transfer(*frames),
         task_name=market_risk.TASK,
     )

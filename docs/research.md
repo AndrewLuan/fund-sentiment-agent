@@ -645,3 +645,21 @@ Pydantic校验全部字段、身份与支持引文，pandas独立复核两个候
 全部63条通过Pydantic字段校验、身份/日期/原文哈希与正例引文定位；pandas从完整225条中独立重选，顺序和正文完全一致。六个冻结文件哈希未变，旧标签及失败实验保留。[标注](../data/research/market-risk-training-expansion/annotations.json)、[核验](../data/research/market-risk-training-expansion/verification.json)、[判断](../data/research/market-risk-training-expansion/assessment.json)。方法 `c7a4630986dd6bb14be37323be636d721507aa41e36fa0181d153b6fc7dcbdad`，新标注SHA256 `fea9a75c1e6241a6522b7978604ef920db8b4002b90eec57b453cbdd045090dd`。
 
 合计93条材料有13条存在、76条未见、4条未知。本轮没有拟合或读取基金收益；新增材料主要补负例语境，是否改善误报尚未知。下一步另存扩充训练协议，复用原固定候选与跨社区评价入口；原42条后续材料已经用于开发，不能重新称为未见测试。
+
+## 扩充训练后的迁移：误报减少，但正例全部漏检
+
+按[独立协议](../config/market-risk-expanded-transfer-protocol.toml)完成一次固定实验。93条训练材料中的89条确定标签进入拟合，后续42条中的38条进入评分；原文、原标签及未知记录保留。三种候选、参数、评价材料和argmax规则不变，没有搜索阈值。三者均未达到“宏F1超过频率基线且至少识别一个正例”的继续条件。
+
+| 候选 | 宏F1 | 正例识别 | 误报 | Log loss |
+| --- | ---: | ---: | ---: | ---: |
+| 训练频率 | 0.4795 | 0/3 | 0 | 0.297307 |
+| 字符逻辑回归 | 0.4795 | 0/3 | 0 | 0.295992 |
+| ComplementNB | 0.4412 | 0/3 | 5 | 0.576637 |
+
+ComplementNB纠正了原来的17条误报，又新增1条误报，合计从21条降至5条；同时原来的2条正确正例均转为漏检。剩余误报仍包含平空加现货、一般跟随交易原则和社交回应。训练正类比例从11/28变成13/89，频率基线的概率损失也随之降低，不能把新旧Log loss之差全归因于语义识别改善。逻辑回归略优于新频率基线的Log loss仍未满足既定继续条件。
+
+新词表有8,236项。用原sklearn字符分析器及文档频次重建的词表索引哈希，与两种实际拟合模型一致，无须重新训练。38条评价材料现在都有非零特征；原先完全未覆盖的“我发现我有毒，买啥啥跌”有3个保留片段，却仍被漏检。增加词表覆盖没有解决这组材料上的识别问题。[结果](../data/research/market-risk-expanded-transfer/fit-result.json)、[逐条变化](../data/research/market-risk-expanded-transfer/comparison.json)、[核验](../data/research/market-risk-expanded-transfer/fit-verification.json)。
+
+核对28个冻结文件、全部行身份、概率顺序、混淆矩阵和指标，确认后续输入哈希与原实验相同。方法 `e580d4b3d0f959ab614df1cdd98b2491b6459479a5601fc1097280dc2d70cd5f`，实验 `9639673c-796d-4e41-b2b0-728b48a50fec`，结果SHA256 `638428bcdb1fb1577e5614d646702cccfeacae8e18d15417e11161ae3fc024d4`。原运行器仅增加显式协议和多批来源交接，训练计算不变；1,186项本地离线测试通过。本轮不导出或采用模型，结束在这3条后续正例上反复补同源样本的路线。
+
+下一步先检查带日期的多来源投资讨论覆盖，并考虑由当前Codex直接判断语义。已有两帖的183条日期合格正文仅覆盖46个源日期，按次自然日作为基准日，与四基金净值日历共同匹配35日，达不到现有120日最低训练要求。该预检只读净值日期和基金代码，没有读取收益；不会把未观察日期填成中性舆情或为这两帖降低门槛。[日期可行性](../data/research/market-risk-expanded-transfer/source-date-feasibility.json)。这些分类和日期结果都不是基金预测成绩。

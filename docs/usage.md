@@ -444,4 +444,8 @@ result = count_lexicon_texts(
 
 `autoresearch/classic-261028-2237/run_market_risk_transfer.py` 按[固定协议](../config/market-risk-transfer-protocol.toml)核对两套原始标注、样本、代码与预检，再调用同一独占运行器。实际输入、20文件冻结、结果与无重拟合核验位于 `data/research/market-risk-transfer/`。首次运行已完成且未通过继续条件，该目录不能重跑；修改方法须另行冻结。`vocabulary-coverage.json` 使用原sklearn字符分析器及文档频次核对词表，没有重新训练或改写概率。
 
-其后按[补充标注协议](../config/market-risk-training-expansion.toml)完成训练截止前的另外63条判断，位于 `data/research/market-risk-training-expansion/`。新记录保留原225条中的行号、主题ID、日期及正文哈希，字段 `market_risk_expression` 独立于旧本人亏损标签；共有2条存在、59条未见、2条未知。原30条标签不变。当前只是标注结果，尚未合并交给拟合入口；扩充训练须另存协议、明确两批来源的投影，并冻结新运行目录。
+其后按[补充标注协议](../config/market-risk-training-expansion.toml)完成训练截止前的另外63条判断，位于 `data/research/market-risk-training-expansion/`。新记录保留原225条中的行号、主题ID、日期及正文哈希，字段 `market_risk_expression` 独立于旧本人亏损标签；共有2条存在、59条未见、2条未知。原30条标签不变。两批来源独立保存，扩充实验通过新协议声明各自投影，并使用新的冻结运行目录。
+
+扩充实验现已完成，使用 `main(data_dir=Path("data/research/market-risk-expanded-transfer"), protocol_path="config/market-risk-expanded-transfer-protocol.toml")`。新协议的 `train.cohorts` 逐批声明原文、标签及哈希，运行器按声明顺序拼接，并核对各批确定标签数、总行数、截止日期和批次间主题重叠；保留不同主题的重复文本。单批协议与默认入口行为不变。代码更新不回写旧冻结，复现旧实验应使用其方法快照或Git提交。
+
+本次结果再次未通过继续条件，运行目录不可重跑。`comparison.json` 保存与原结果的全部类别变化，`vocabulary-coverage.json` 只用分析器核对实际词表覆盖；不改变分类概率或标签。后续研究先解决来源覆盖，不在这3条正例上调整阈值。

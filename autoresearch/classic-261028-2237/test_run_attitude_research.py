@@ -6,6 +6,7 @@
 收益薄适配用合成净值检查来源日期、晚到拒绝和无记录日不补齐，失败保留已完成候选。
 亏损焦虑适配用合成二分类标签检查原文绑定、候选协议、日期折与冻结源码拒绝，
 跨社区适配另核对两种源Schema、日期身份及重绑哈希后的逐条原文一致性；
+多批训练测试沿用risk_sandbox，验证显式新协议、批次计数/主题重叠/截止拒绝和旧入口兼容；
 只准备输入，不在测试中读取或拟合真实研究材料。
 """
 
@@ -526,3 +527,88 @@ def test_market_risk_loader_rejects_changes_before_fit(risk_sandbox, change):
     with pytest.raises(ValueError):
         risk_driver.main(data)
     assert not (data / "fit-started.json").exists()
+
+
+@pytest.fixture
+def expanded_risk_sandbox(risk_sandbox):
+    data, expected, freeze = risk_sandbox
+    root = data.parent
+    original = (root / risk_driver.PROTOCOL).read_text()
+    parts = ["[train]", "rows = 6", "resolved_rows = 6", 'last_training_date = "2015-01-01"']
+    for index, bounds in enumerate((slice(0, 3), slice(3, 6))):
+        parts.append("[[train.cohorts]]")
+        for kind in ("samples", "annotations"):
+            values = json.loads((data / f"train-{kind}.json").read_text())[bounds]
+            name = f"study/cohort-{index}-{kind}.json"
+            (root / name).write_text(json.dumps(values))
+            digest = sha256((root / name).read_bytes()).hexdigest()
+            freeze["files"][name] = digest
+            parts += [f'{kind} = "{name}"', f'{kind}_sha256 = "{digest}"']
+        parts += ["rows = 3", "resolved_rows = 3"]
+    protocol = "config/expanded-risk.toml"
+    (root / protocol).write_text("\n".join(parts) + "\n[later]" + original.split("[later]", 1)[1])
+    freeze["files"][protocol] = sha256((root / protocol).read_bytes()).hexdigest()
+    (data / "run-freeze.json").write_text(json.dumps(freeze))
+    return data, expected, freeze, protocol
+
+
+def test_expanded_risk_loader_preserves_order_and_default_entry(expanded_risk_sandbox):
+    data, expected, _, protocol = expanded_risk_sandbox
+    for options in ({}, {"protocol_path": protocol}):
+        frames, _ = risk_driver.load_samples(data, **options)
+        for actual, reference in zip(frames, expected, strict=True):
+            pd.testing.assert_frame_equal(actual, reference)
+    assert not (data / "fit-started.json").exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "empty",
+        "ambiguous",
+        "total",
+        "resolved",
+        "cutoff",
+        "overlap",
+        "annotation",
+        "unbound_protocol",
+    ],
+)
+def test_expanded_risk_rejects_invalid_cohorts_before_fit(expanded_risk_sandbox, change):
+    data, _, freeze, protocol = expanded_risk_sandbox
+    root = data.parent
+    path = root / protocol
+    text = path.read_text()
+    if change == "empty":
+        text = "[train]\ncohorts = []\n[later]" + text.split("[later]", 1)[1]
+    elif change == "ambiguous":
+        text = text.replace("[train]", '[train]\nsamples = "ambiguous"')
+    elif change == "total":
+        text = text.replace("rows = 6", "rows = 7", 1)
+    elif change == "resolved":
+        text = text.replace("resolved_rows = 3", "resolved_rows = 2", 1)
+    elif change == "cutoff":
+        text = text.replace(
+            'last_training_date = "2015-01-01"', 'last_training_date = "2016-01-01"'
+        )
+    elif change in ("overlap", "annotation"):
+        for kind in ("samples", "annotations") if change == "overlap" else ("annotations",):
+            name = f"study/cohort-1-{kind}.json"
+            values = json.loads((root / name).read_text())
+            if change == "overlap":
+                values[0]["topic_id"] = 1
+            else:
+                values[0]["text_sha256"] = "0" * 64
+            (root / name).write_text(json.dumps(values))
+            digest = sha256((root / name).read_bytes()).hexdigest()
+            text = text.replace(freeze["files"][name], digest)
+            freeze["files"][name] = digest
+    path.write_text(text)
+    freeze["files"][protocol] = sha256(path.read_bytes()).hexdigest()
+    if change == "unbound_protocol":
+        del freeze["files"][protocol]
+    (data / "run-freeze.json").write_text(json.dumps(freeze))
+    with pytest.raises(ValueError):
+        risk_driver.main(data, protocol_path=protocol)
+    assert not (data / "fit-started.json").exists()
+    assert not (data / "fit-result.json").exists()

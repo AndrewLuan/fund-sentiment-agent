@@ -1,0 +1,67 @@
+# 固定补充训练语境的跨社区诊断；模型、评价材料和判定规则保持原设定。
+[train]
+rows = 93
+resolved_rows = 89
+last_training_date = "2016-03-16"
+combination = "Original30 then additional63 in each frozen source order; no row removal,oversampling or label changes. Reject topic-ID overlap between cohorts; preserve repeated text within training."
+
+[[train.cohorts]]
+samples = "data/research/loss-distress-early-census/samples.json"
+samples_sha256 = "d1735791b5a174cfe57f9cd847209c423e1d66db5a0737fcfbbd76b176335531"
+annotations = "data/research/market-risk-pilot/annotations.json"
+annotations_sha256 = "b6ecab059363c4bd7ec686e9664972f5b418fee7860f76fc65d9b9f4b1ad80c3"
+rows = 30
+resolved_rows = 28
+
+[[train.cohorts]]
+samples = "data/research/market-risk-training-expansion/samples.json"
+samples_sha256 = "b984c16bfb40e0e2708522fa8ff0b329ff50dff9ca53ce05b6335424a164c4b9"
+annotations = "data/research/market-risk-training-expansion/annotations.json"
+annotations_sha256 = "fea9a75c1e6241a6522b7978604ef920db8b4002b90eec57b453cbdd045090dd"
+rows = 63
+resolved_rows = 61
+
+[later]
+samples = "data/research/market-risk-cross-source/annotation/samples.json"
+samples_sha256 = "22dba991b6fe6c0664328e8184872ce3b0cd8eaf7e529dc99cb853d07346db0c"
+annotations = "data/research/market-risk-cross-source/annotation/annotations.json"
+annotations_sha256 = "b08b1fc67b8ac57f5e6f1f1be25bda144e70bbe5be30f6e7ea1f13927c58abf8"
+rows = 42
+resolved_rows = 38
+scope = "Fixed Jisilu full bodies,displayed dates2018-02-09 through2020-01-12;3present35absent4unresolved;one main body exceeds old1000-character scope"
+
+[diagnostic]
+labels = ["absent", "present"]
+candidates = ["training_prior", "char_tfidf_logistic", "char_tfidf_complement"]
+parameters = "Existing fixed attitude.TEXT_PARAMETERS,CLASSIFIER_PARAMETERS and ComplementNB params; snapshot before fit"
+class_weight = "none"
+minimum_train_per_class = 3
+prediction_rule = "argmax of probabilities in declared label order; no threshold search"
+primary_metric = "macro_f1"
+secondary_metrics = ["present_recall", "present_precision", "log_loss", "accuracy", "confusion_matrix"]
+continue_condition = "Candidate macroF1 strictly exceeds training_prior and detects at least one of the three later-source positives; criterion only motivates further research,never automatic adoption"
+max_seconds = 1200
+parameter_search = false
+threshold_search = false
+financial_outcomes = false
+model_export = false
+auto_adoption = false
+retry_failed_fit = false
+
+[interpretation]
+evaluation_status = "development_reuse"
+source_chronology = "unverified_archive_assumption"
+independent_human_validation = false
+fund_return_prediction = false
+limitations = "Both provisional label sets already inspected during development; new reported-channel wording clarifies attribution. Different communities,selection rules,text-length scopes and class prevalence. Later positives all from one thread;three positives have very low support. Not an untouched test or financial validation."
+unknown_labels = "Retain in input and leakage checks; exclude from fitting/scoring only"
+duplicates = "Keep repeats within sets; reject any exact text or integerID crossing sets,including unresolved rows. These actual source IDs do not collide; preserve source namespace in provenance."
+
+
+[comparison]
+previous_result = "data/research/market-risk-transfer/fit-result.json"
+previous_result_sha256 = "556cd96c91276c043d2f55b253aefc5e80ba061c24398710b3d7188f46308b34"
+hypothesis = "Adding fixed preboundary negative contexts may reduce generic/historical/noninvestment false positives; only2newpositiveexamples,so sensitivity improvement is uncertain."
+change = "Training cohort only; same42later sources,38resolved,3positives,parameters and argmax. Assess all3candidates; no model export or financial feature generation."
+case_review = "After scoring,preserve all later predictions and compare identities/errors with old result; no relabeling or threshold adjustment. All cases development reuse."
+stop_this_line_if_failed = "Do not keep expanding same noisy forum pool or tuning thresholds on these3 positives. Reconsider source coverage and direct source reasoning before more classifier fits."
