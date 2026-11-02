@@ -454,6 +454,12 @@ result = count_lexicon_texts(
 
 [来源契约](../config/emm-forum-source-protocol.toml)绑定作者仓库固定提交下的10份原始 `.xls`。本地 `data/research/dated-investor-source-search/emm/` 保存采集前协议、HTTP回执、Git blob/SHA256、原表与读取审计；`calamine-collection-audit.json` 为当前完整结构审计，早期xlrd失败保留在 `first-audit-failure.json` 和 `collection/600605.audit.json`，不覆盖。
 
-读取复用pandas的 `read_excel(path, engine="calamine", dtype=object, keep_default_na=False)`，临时依赖为 `python-calamine==0.9.0`。原始字段包括作者、标题、正文、完整时间、阅读数、评论数与月日；日期字符串校验不补时区或获取时间。重复和空字段全部保留。`coverage-assessment.json` 仅做日期预检；此来源尚未接入CLI预测、聚合或训练。实际文本抽样和金融评价必须另存协议，不能将现有发布者标签或分数直接作为本项目恐慌特征。
+读取复用pandas的 `read_excel(path, engine="calamine", dtype=object, keep_default_na=False)`，现有锁文件包含 `python-calamine==0.9.0`。原始字段包括作者、标题、正文、完整时间、阅读数、评论数与月日；日期字符串校验不认证时区或获取时间。重复和空字段全部保留。`coverage-assessment.json` 仅做日期预检；日频研究有下述独立入口，尚未接入正式预测。实际文本抽样和金融评价须各自冻结协议，不能将现有发布者标签或分数直接作为本项目恐慌特征。
 
 已完成的30条语境检查使用[独立协议](../config/emm-context-audit-protocol.toml)。本地 `context-audit/` 保存事前方法与哈希冻结、`sample.py`、`samples.json`、`reviews.json` 和独立核验。采样保留Excel原行号与标题/正文边界；空内容不会被替换，原表保持不变。逐条判断只针对实际展示范围，不能作为整份语料的标签，也不能把新闻中的机构警告计为作者本人恐慌。该目录已有结果，脚本独占写入，勿覆盖重跑。
+
+### 研究EMM日频全文
+
+[全文协议](../config/emm-text-research-protocol.toml)固定10份原表、217个共同日期、四只既有研究基金，以及两折各40日的验证窗口。`fund_research.emm_archive.read_workbooks(files, local_paths, temporal_integrity="unverified")` 读取并核验全部工作簿；`daily_text(events, base_dates=..., stocks=...)` 按显式日期保留完整原文、重复和空字段。二者无下载、写盘或训练副作用。时间采用北京时间及源日期下一自然日12点可用的档案假设，缺少任一股票源行直接失败，不前填。
+
+本地 `data/research/emm-text/` 保存事前方法、准备冻结、`events.jsonl`、`daily.jsonl`、原始行身份和日期清单。生成实际金融样本后冻结全部输入与折哈希，再由 `autoresearch/classic-261028-2237/run_emm_text_research.py` 复用既有评价器。默认运行目录为绝对路径；程序化传入其他目录时也使用绝对路径。已有 `started.json/result.json/failure.json` 的运行不能覆盖重跑。累计阅读数、评论数、语义试标注和作者姓名不进入模型；共享文本不表示基金真实持仓或全网舆情。

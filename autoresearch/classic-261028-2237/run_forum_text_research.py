@@ -10,6 +10,8 @@ main 复用 filelock、hard_deadline、evaluate 与独占结果写入，保存�
 没有网络、LLM、正式预测或模型导出，既有历史资料只形成 development_reuse 结果。
 protocol_path 可显式指定新的冻结协议，默认保留原文本协议；新目录和新协议须一起
 传入，协议路径也必须在冻结清单中，避免为新的候选范围复制整个训练入口。
+main 的 contract_loader 可显式注入另一来源的冻结核验器；默认仍用V2EX核验。
+共享锁、独占输出、失败保留和评价器不变，调用者不能省略其来源身份核验。
 """
 
 import json
@@ -115,14 +117,15 @@ def load_contract(data: Path = DATA, *, protocol_path: str = PROTOCOL):
     return samples, contract
 
 
-def main(data: Path = DATA, *, protocol_path: str = PROTOCOL):
+def main(data: Path = DATA, *, protocol_path: str = PROTOCOL, contract_loader=None):
     result = {}
     with FileLock(str(data / "run.lock"), timeout=0):
         shared.require(
             not any((data / p).exists() for p in ("started.json", "result.json", "failure.json")),
             "已有运行记录",
         )
-        samples, contract = load_contract(data, protocol_path=protocol_path)
+        loader = load_contract if contract_loader is None else contract_loader
+        samples, contract = loader(data, protocol_path=protocol_path)
         began = time.monotonic()
         shared.prior.write_exclusive(
             data / "started.json",

@@ -131,4 +131,6 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 
 [EMM原始数据](https://github.com/irfanICMLL/EMM-for-stock-prediction/tree/5a7a5e6b327a2374e5902bed0b0c65aa519ac297/sentiment_analysis/data/POSTS)的取得与核验复用GitHub连接器、requests流式下载、hashlib和pandas，未复制上游Python 2或MATLAB训练流程。现有xlrd在600605文件上失败后，采用[pandas官方支持的calamine引擎](https://pandas.pydata.org/docs/reference/api/pandas.read_excel.html)读取；其余9份与xlrd逐单元格一致。
 
-`python-calamine==0.9.0` 通过已有 `.venv/bin/uv run --no-sync --with python-calamine==0.9.0` 临时环境使用，尚未加入项目运行依赖。读取参数为 `engine="calamine", dtype=object, keep_default_na=False`，避免把原文中的NA等字面文本自动变成缺失。原始表和原失败均保留，不自行编写Excel解析器。此阶段只有来源审计，后续日频交接与语义抽样仍需独立协议。[范围与局限](research.md#新原文来源10只股票的139677条历史讨论记录)。
+首次来源审计通过uv临时环境使用 `python-calamine==0.9.0`；日频接入后已将此版本加入项目依赖与锁文件。读取参数为 `engine="calamine", dtype=object, keep_default_na=False`，避免把原文中的NA等字面文本自动变成缺失。原始表和原失败均保留，不自行编写Excel解析器。[来源范围与局限](research.md#新原文来源10只股票的139677条历史讨论记录)。
+
+新增 `emm_archive` 只补多工作簿身份、结构与日频交接。原有 `forum_archive` 读取嵌套JSON主题，不能直接读取这些Excel文件；原有论坛运行器的来源核验也绑定V2EX。新的 `run_emm_text_research` 提供独立来源核验，并注入已有论坛运行器，继续使用同一锁、预算、失败留存、价格特征、TF-IDF、逻辑回归和评分模块。共享评价器仅新增 `validation_dates` 参数传递，缺省切分保持原行为；没有另建训练器，也没有使用上游情绪分数。
