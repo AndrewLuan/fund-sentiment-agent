@@ -247,3 +247,5 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 两份2025年一季报的[持仓清单](../config/research-holdings-2025q1.json)继续复用缓存PDF、requests、Poppler与同一选择器。现有入口不提取PDF表格，因此本轮只对三个已视觉核对的表格作有限行适配，没有新增通用PDF框架。原始行和分组保留；来源哈希、四舍五入权重及截止边界单独核验，没有更换模型、聚合器或预测流程。
 
 编号网页摘录复用 `prepare_web_capture`、既有来源边界检查器及Pydantic契约。旧入口能生成来源清单，但不能按行截取，研究脚本曾各自重写切分。新增 `extract_web_excerpt` 只补显式行区间、缺失／歧义检查和哈希交接；标准库处理项目已观察的工具格式，不解析网站HTML，不新增爬虫、SDK或LLM。它已用于本轮雪球原帖／回复与B站元数据，详情见[使用说明](usage.md#从实际工具返回准备检索草稿)。
+
+固定概率混合研究直接读取已冻结的日更预测，用 `numpy.average` 计算事先指定的两个0.5权重，复用 `experiment._metrics`、`comparison.compare_result` 和原独占运行器。它不需要新的训练器、集成学习框架或优化器，也未增加生产入口；协议见[price-prior-blend.toml](../config/price-prior-blend.toml)。本地一次性脚本与执行源码哈希随研究冻结保存，原模型不重新拟合，失败候选保留结果并拒绝采用。
