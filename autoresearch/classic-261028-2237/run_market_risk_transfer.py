@@ -7,6 +7,8 @@ load_samples 通过 checked_bytes 核对代码、显式协议、原样本/标注
 _training_frame 可按协议拼接多个已冻结批次，核对各批和总行数、确定标签数、
 主题交叉与最终日期；不去除重复原文。protocol_path 缺省仍使用原单批协议。
 ROOT/DATA/PROTOCOL 定位唯一checkout与本次忽略目录；无网络、净值输入或LLM。
+candidate_set须同时由调用参数与冻结协议声明；可比较原逻辑回归和balanced候选，
+不读取评价标签来决定权重，也不改变旧协议的固定候选默认行为。
 """
 
 import json
@@ -103,7 +105,7 @@ def _training_frame(files, spec):
     return train
 
 
-def load_samples(data_dir=None, *, protocol_path=PROTOCOL):
+def load_samples(data_dir=None, *, protocol_path=PROTOCOL, candidate_set="fixed"):
     data = DATA if data_dir is None else Path(data_dir).resolve()
     freeze = prior.strict_json((data / "run-freeze.json").read_bytes())
     files = {name: prior.checked_bytes(ROOT / name, h) for name, h in freeze["files"].items()}
@@ -114,8 +116,10 @@ def load_samples(data_dir=None, *, protocol_path=PROTOCOL):
     protocol = tomllib.loads(files[protocol_path].decode())
     diagnostic = protocol["diagnostic"]
     prior.require(
-        diagnostic["labels"] == market_risk.LABELS
-        and diagnostic["candidates"] == list(market_risk.CANDIDATES)
+        candidate_set in market_risk.CANDIDATE_SETS
+        and diagnostic.get("candidate_set", "fixed") == candidate_set
+        and diagnostic["labels"] == market_risk.LABELS
+        and diagnostic["candidates"] == list(market_risk.CANDIDATE_SETS[candidate_set])
         and diagnostic["class_weight"] == "none"
         and diagnostic["minimum_train_per_class"] == 3
         and diagnostic["max_seconds"] == 1200
@@ -153,12 +157,14 @@ def load_samples(data_dir=None, *, protocol_path=PROTOCOL):
     return frames, freeze
 
 
-def main(data_dir=None, *, protocol_path=PROTOCOL):
+def main(data_dir=None, *, protocol_path=PROTOCOL, candidate_set="fixed"):
     data = DATA if data_dir is None else Path(data_dir).resolve()
     return runner.main(
         data_dir=data,
-        loader=lambda: load_samples(data, protocol_path=protocol_path),
-        evaluator=lambda frames: market_risk.evaluate_transfer(*frames),
+        loader=lambda: load_samples(data, protocol_path=protocol_path, candidate_set=candidate_set),
+        evaluator=lambda frames: market_risk.evaluate_transfer(
+            *frames, candidate_set=candidate_set
+        ),
         task_name=market_risk.TASK,
     )
 

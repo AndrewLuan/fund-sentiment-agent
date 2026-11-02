@@ -11,6 +11,8 @@ unresolved 保留在覆盖统计中，不当作负类；训练各类至少三条
 评分复用 sklearn，词表/IDF/分类器只在训练资料拟合，理由与来源元数据不入模。
 可显式选择 balanced 类别权重；只按确定训练标签计算，由 sklearn 负责加权拟合，
 训练频率基线不加权，结果记录该选项与实际训练权重以区分方法。
+共享评价器也支持显式balanced逻辑回归候选，与未加权候选同场比较；每个逻辑回归
+各自记录实际权重，均只使用训练标签，不以评价集类别比例确定权重。
 candidate_set="include_complement" 可追加共享的固定ComplementNB，保留原两个
 对照与词表记录；该比较不允许同时启用balanced，以免隐式叠加方法变化。
 返回候选分数、逐例分类与哈希；候选失败保留先前结果，不自动换参数或重跑。
@@ -173,6 +175,18 @@ def _evaluate_split(train, test, *, labels, class_weight, candidate_set, candida
                 estimator = build_candidate(name)
                 if name == "char_tfidf_logistic":
                     estimator.set_params(classifier__class_weight=class_weight)
+                if name in ("char_tfidf_logistic", "char_tfidf_logistic_balanced"):
+                    actual_weight = estimator.named_steps["classifier"].class_weight
+                    candidate["classifier_class_weight"] = actual_weight
+                    candidate["training_class_weights"] = dict(
+                        zip(
+                            labels,
+                            compute_class_weight(
+                                actual_weight, classes=np.array(labels), y=fitting.label
+                            ).tolist(),
+                            strict=True,
+                        )
+                    )
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", ConvergenceWarning)
                     estimator.fit(fitting.text, fitting.label)
@@ -215,7 +229,11 @@ def _evaluate_split(train, test, *, labels, class_weight, candidate_set, candida
                         scoring.itertuples(), predicted, probabilities, strict=True
                     )
                 ]
-                if name in ("char_tfidf_logistic", "char_tfidf_complement"):
+                if name in (
+                    "char_tfidf_logistic",
+                    "char_tfidf_logistic_balanced",
+                    "char_tfidf_complement",
+                ):
                     vectorizer = estimator.named_steps["text"]
                     candidate["vocabulary_size"] = len(vectorizer.vocabulary_)
                     candidate["vocabulary_sha256"] = sha256(

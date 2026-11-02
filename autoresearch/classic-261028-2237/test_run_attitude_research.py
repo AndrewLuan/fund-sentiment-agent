@@ -6,6 +6,7 @@
 收益薄适配用合成净值检查来源日期、晚到拒绝和无记录日不补齐，失败保留已完成候选。
 亏损焦虑适配用合成二分类标签检查原文绑定、候选协议、日期折与冻结源码拒绝，
 跨社区适配另核对两种源Schema、日期身份及重绑哈希后的逐条原文一致性；
+权重对照须与冻结协议及调用参数一致，再检查运行器实际选择balanced候选；
 多批训练测试沿用risk_sandbox，验证显式新协议、批次计数/主题重叠/截止拒绝和旧入口兼容；
 只准备输入，不在测试中读取或拟合真实研究材料。
 """
@@ -492,6 +493,26 @@ def test_market_risk_loader_projects_both_sources_without_fitting(risk_sandbox):
     for actual, reference in zip(frames, expected, strict=True):
         pd.testing.assert_frame_equal(actual, reference)
     assert not (data / "fit-started.json").exists()
+
+
+def test_market_risk_weight_choice_requires_matching_frozen_protocol(risk_sandbox):
+    data, _, freeze = risk_sandbox
+    with pytest.raises(ValueError, match="约定改变"):
+        risk_driver.load_samples(data, candidate_set="weight_comparison")
+    protocol = data.parent / risk_driver.PROTOCOL
+    protocol.write_text(
+        protocol.read_text()
+        .replace("[diagnostic]", '[diagnostic]\ncandidate_set = "weight_comparison"')
+        .replace('"char_tfidf_complement"]', '"char_tfidf_logistic_balanced"]')
+    )
+    freeze["files"][risk_driver.PROTOCOL] = sha256(protocol.read_bytes()).hexdigest()
+    (data / "run-freeze.json").write_text(json.dumps(freeze))
+    with pytest.raises(ValueError, match="约定改变"):
+        risk_driver.load_samples(data)
+    result = risk_driver.main(data, candidate_set="weight_comparison")
+    assert result["status"] == "completed"
+    assert result["candidates"][-1]["name"] == "char_tfidf_logistic_balanced"
+    assert result["candidates"][-1]["classifier_class_weight"] == "balanced"
 
 
 @pytest.mark.parametrize("change", ["code", "annotation", "split", "candidates"])

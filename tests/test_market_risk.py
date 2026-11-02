@@ -2,6 +2,7 @@
 
 检查标签Schema、未知行泄漏、少数类数量及重复保留。真实小型sklearn拟合验证
 概率顺序、只在训练文本学习词表、后续标签不影响拟合结果；故障保留先完成候选。
+显式权重对照检查训练频率推导的权重、与未加权候选相同的词表及不同概率。
 本测试只验证计算契约，不将合成分数解释为识别能力或基金预测成绩。
 """
 
@@ -57,7 +58,10 @@ def test_sparse_training_cannot_be_repaired_by_later_positives(samples):
         market_risk.evaluate_transfer(train, later)
 
 
-def test_binary_probabilities_unknown_coverage_and_label_independence(samples, monkeypatch):
+@pytest.mark.parametrize("candidate_set", ["fixed", "weight_comparison"])
+def test_binary_probabilities_unknown_coverage_and_label_independence(
+    samples, monkeypatch, candidate_set
+):
     train, later = samples
     train = pd.concat([train, train.iloc[:1].assign(topic_id=9)], ignore_index=True)
     original = expression.build_candidate
@@ -69,7 +73,7 @@ def test_binary_probabilities_unknown_coverage_and_label_independence(samples, m
         return estimator
 
     monkeypatch.setattr(expression, "build_candidate", capture)
-    result = market_risk.evaluate_transfer(train, later)
+    result = market_risk.evaluate_transfer(train, later, candidate_set=candidate_set)
     assert result["status"] == "completed"
     assert result["task"] == market_risk.TASK
     assert result["evaluation_status"] == "development_reuse"
@@ -86,12 +90,29 @@ def test_binary_probabilities_unknown_coverage_and_label_independence(samples, m
         expected = expected[:, [list(estimator.classes_).index(c) for c in market_risk.LABELS]]
         np.testing.assert_allclose(actual, expected)
     later.loc[:1, "label"] = ["absent", "present"]
-    changed = market_risk.evaluate_transfer(train, later)
+    changed = market_risk.evaluate_transfer(train, later, candidate_set=candidate_set)
     for before, after in zip(result["candidates"], changed["candidates"], strict=True):
         assert [p["probabilities"] for p in before["predictions"]] == [
             p["probabilities"] for p in after["predictions"]
         ]
         assert before.get("vocabulary_sha256") == after.get("vocabulary_sha256")
+    if candidate_set == "weight_comparison":
+        unweighted, balanced = result["candidates"][1:]
+        assert unweighted["classifier_class_weight"] is None
+        assert balanced["classifier_class_weight"] == "balanced"
+        assert balanced["training_class_weights"] == pytest.approx(
+            {"absent": 7 / 8, "present": 7 / 6}
+        )
+        assert unweighted["vocabulary_sha256"] == balanced["vocabulary_sha256"]
+        assert (
+            unweighted["predictions"][0]["probabilities"]
+            != balanced["predictions"][0]["probabilities"]
+        )
+
+
+def test_unknown_candidate_set_rejected(samples):
+    with pytest.raises(ValueError, match="候选集合"):
+        market_risk.evaluate_transfer(*samples, candidate_set="tune_on_later_labels")
 
 
 def test_failure_keeps_completed_prior(samples, monkeypatch):

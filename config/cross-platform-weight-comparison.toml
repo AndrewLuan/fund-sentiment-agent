@@ -1,0 +1,56 @@
+# 三平台新8条原文上比较训练类别权重；不修改旧标签或使用金融结果。
+[train]
+rows = 93
+resolved_rows = 89
+last_training_date = "2016-03-16"
+combination = "Original30 then additional63 in each frozen source order; no row removal,oversampling or label changes. Reject topic-ID overlap between cohorts; preserve repeated text within training."
+
+[[train.cohorts]]
+samples = "data/research/loss-distress-early-census/samples.json"
+samples_sha256 = "d1735791b5a174cfe57f9cd847209c423e1d66db5a0737fcfbbd76b176335531"
+annotations = "data/research/market-risk-pilot/annotations.json"
+annotations_sha256 = "b6ecab059363c4bd7ec686e9664972f5b418fee7860f76fc65d9b9f4b1ad80c3"
+rows = 30
+resolved_rows = 28
+
+[[train.cohorts]]
+samples = "data/research/market-risk-training-expansion/samples.json"
+samples_sha256 = "b984c16bfb40e0e2708522fa8ff0b329ff50dff9ca53ce05b6335424a164c4b9"
+annotations = "data/research/market-risk-training-expansion/annotations.json"
+annotations_sha256 = "fea9a75c1e6241a6522b7978604ef920db8b4002b90eec57b453cbdd045090dd"
+rows = 63
+resolved_rows = 61
+
+[later]
+samples = "data/research/cross-platform-weight-comparison/samples.json"
+samples_sha256 = "ad715179c97ac4252fe6572f20d5f13d704a9f6f15b9a94916afaa0e907ba414"
+annotations = "data/research/cross-platform-weight-comparison/annotations.json"
+annotations_sha256 = "db9c033bc98c9e06c119ef014e87ea3cad365ac40a34c0152b087ee835d6a206"
+rows = 8
+resolved_rows = 7
+scope = "Next2 replies on each prior page1/2/3 and last2 original hot-feed details;2present5absent1unresolved. DatesOct30-Nov2,2026. Prior themes/authors/quotes can overlap, but no prior evaluation postID or exact body reused."
+
+[diagnostic]
+candidate_set = "weight_comparison"
+labels = ["absent", "present"]
+candidates = ["training_prior", "char_tfidf_logistic", "char_tfidf_logistic_balanced"]
+class_weight = "none"
+weight_scope = "Explicit balanced candidate only; sklearn n_train/(n_classes*class_count) on89resolved training rows. Original logistic remains unweighted; shared argmax,features and C1."
+minimum_train_per_class = 3
+max_seconds = 1200
+parameter_search = false
+threshold_search = false
+financial_outcomes = false
+model_export = false
+auto_adoption = false
+retry_failed_fit = false
+
+[interpretation]
+evaluation_status = "development_reuse"
+source_chronology = "unverified_archive_assumption"
+independent_human_validation = false
+fund_return_prediction = false
+text_scope = "Whole available bodies including quotes; one historical case15048characters retained. Compare identical inputs; no image reading."
+limitations = "Only7scored provisional labels,nonrandom source selection,shared threads with prior study. Source display may be modification date. Improvement cannot establish financial prediction or generalization."
+previous_cases = "Previous8model-scored cases excluded by postID and exact text; no threshold chosen on previous7scores."
+next_decision = "Review all errors and class tradeoff. No automatic adoption,threshold search,rewriting labels or rerun. Keep inference/reference concepts separate."

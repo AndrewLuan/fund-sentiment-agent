@@ -446,6 +446,8 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 
 ### 检验风险表达分类的跨社区迁移
 
+`market_risk.evaluate_transfer(..., candidate_set="weight_comparison")` 可显式并列比较训练频率、原字符逻辑回归和balanced字符逻辑回归。运行器 `run_market_risk_transfer.main` 的同名参数必须与冻结协议 `diagnostic.candidate_set` 及候选清单一致；缺省仍使用原固定候选。balanced权重只由确定训练标签计算，每个逻辑回归分别记录实际权重，共用相同特征与argmax。调用时不传另一套阈值；该入口仍只做语义研究，不导出模型或采用候选。示例协议见 [cross-platform-weight-comparison.toml](../config/cross-platform-weight-comparison.toml)。
+
 `market_risk.prepare_split(train, later)` 校验 `topic_id/source_date/text/label`，标签为absent/present/unresolved，返回两个集合与身份审计。日期必须严格分开，未知标签仍参与跨集合ID/原文重叠检查；每个确定训练类别至少3条。`evaluate_transfer(train, later)` 复用共享固定切分引擎，返回三种候选的概率、类别指标及词表哈希，明确标为开发分类，不是基金预测。
 
 `autoresearch/classic-261028-2237/run_market_risk_transfer.py` 按[固定协议](../config/market-risk-transfer-protocol.toml)核对两套原始标注、样本、代码与预检，再调用同一独占运行器。实际输入、20文件冻结、结果与无重拟合核验位于 `data/research/market-risk-transfer/`。首次运行已完成且未通过继续条件，该目录不能重跑；修改方法须另行冻结。`vocabulary-coverage.json` 使用原sklearn字符分析器及文档频次核对词表，没有重新训练或改写概率。

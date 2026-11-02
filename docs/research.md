@@ -12,6 +12,8 @@
 
 [当前跨平台语义检查](#当前跨平台小样本的风险表达检查)复用旧分类器评价8条固定原文（7条可评分）。ComplementNB只识别出3条风险表达中的1条，漏掉两条亏损相关负面感受；暂不用于自动筛选材料。这不是基金涨跌准确率。
 
+[另一批8条原文的类别权重对照](#类别权重未解决新小样本的漏检)中，原逻辑回归与balanced候选均漏掉2条风险表达。保留此次失败结果，不在这批材料上调阈值或回改标签。
+
 ## 首轮协议：查看效果前固定
 
 协议见 [research-protocol.toml](../config/research-protocol.toml)。样本为 `000001`、`000051`、`110022`、`161725`，使用 2015–2025 年可取得的单位净值。2026 年资料暂不用于训练、选择或效果计算。原始数据与 SHA-256 清单保存在忽略上传的 `data/research/initial-cohort/`。
@@ -888,3 +890,22 @@ ComplementNB识别出了关于长期阴跌的直接警告，漏掉两条作者�
 这7条由当前Codex给出暂定参考标签，材料此前已阅读，且来源非随机；结果只用于开发诊断。当前决定是保留直接阅读原文，不用旧模型筛除“未命中”材料，不在这7条上调整阈值或改标签。风险警告、亏损感受和退出意图继续分开记录；这些语义信息是否预测基金次日涨跌，仍需独立金融对照。
 
 协议见 [current-cross-platform-risk-protocol.toml](../config/current-cross-platform-risk-protocol.toml)。拟合复用已有入口，耗时约0.25秒；18个冻结文件哈希复核通过，全部评分与逐条预测经sklearn重算一致。结果、个案及核验在本地 [fit-result.json](../data/research/current-cross-platform-risk/fit-result.json)、[case-review.json](../data/research/current-cross-platform-risk/case-review.json) 和 [verification.json](../data/research/current-cross-platform-risk/verification.json)。拟合方法 `dab8413476da277a3306226dea6e33e0ad8cf221736a5c44924a36ae191f1e8c`。
+
+
+## 类别权重未解决新小样本的漏检
+
+为检验旧训练集13条风险表达、76条非风险表达的不平衡是否影响识别，在同一训练数据上比较频率基线、原逻辑回归和sklearn balanced逻辑回归。加权候选只改变类别权重，实际权重为风险3.423、非风险0.586；两个逻辑回归的词表、特征、C及argmax规则一致。没有在上一批7条评分案例上调阈值。
+
+先固定新8条原文：此前V2EX页面接下来的2条回复、两篇集思录各接下来的2条回复，以及原雪球热门列表最后2条的详情。帖子ID和完全相同正文均不与上一批重合，但部分主题、作者或引用可能重合，因此不是独立人群抽样。可见日期为10月30日至11月2日，个别日期是修改时间。正文保留，包括一篇15,048字符的历史投资案例及未读图片占位；不因文章长或标签未知而换样本。
+
+当前Codex在拟合前固定2条present、5条absent、1条unresolved。两条参考风险分别是本人理财亏损抱怨和当前信用风险担忧；抽象讨论中的低开情景保留未知。历史投资案例和公司治理批评未因负面词较多就标为当前亏损情绪。
+
+| 候选 | 判对数 | 检出风险 | 误报非风险 | Macro-F1 | Log loss |
+| --- | --- | --- | --- | --- | --- |
+| 训练频率 | 5/7 | 0/2 | 0/5 | 0.417 | 0.662 |
+| 原逻辑回归 | 5/7 | 0/2 | 0/5 | 0.417 | 0.654 |
+| balanced逻辑回归 | 5/7 | 0/2 | 0/5 | 0.417 | 0.625 |
+
+加权提高了两条风险材料的风险概率，但仍未检出；部分非风险材料的概率还高于其中一条风险材料。概率评分略有改善，分类结果完全未变，仅靠类别权重未解决本批漏检。不采用该候选，不据这7条调低阈值；继续保留当前Codex对说话者、时态、资产对象和亏损感受的直接判断。结果只有小样本暂定标签支持，不能外推语义泛化或基金预测表现。
+
+实现复用既有候选工厂与研究运行器，显式配置须与冻结协议一致，逐候选保存实际训练权重。全套离线测试1,264项通过，另有99条既存警告；18个冻结文件、实际权重、相同词表、标签时间及全部指标复核通过。原59条证据字节未变，追加8条正文表示；其中2条与先前摘要属于同一源帖。协议见 [cross-platform-weight-comparison.toml](../config/cross-platform-weight-comparison.toml)，本地结果与个案见 [fit-result.json](../data/research/cross-platform-weight-comparison/fit-result.json)、[case-review.json](../data/research/cross-platform-weight-comparison/case-review.json)。方法 `9b4c3cb4a78f05c2c634c6de93535f1c5c9fda12076868af61292ac3f4ee76e1`。没有读取金融结果、导出模型或改动真实监控配置。

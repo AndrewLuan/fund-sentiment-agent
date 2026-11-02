@@ -5,6 +5,8 @@ validate_samples 保留每条 title/label，拒绝空文本、未知标签和缺
 build_candidate 返回现有 sklearn TF-IDF/LogisticRegression 或 DummyClassifier；
 显式 char_tfidf_complement 则复用相同向量器、替换为固定 ComplementNB，供投资表达
 诊断与后续评价共用。默认 CANDIDATES 不变，发布者态度评价不隐式加入该候选。
+char_tfidf_logistic_balanced复用原管道，仅启用sklearn按训练类别频率计算的权重，
+供显式风险表达对照使用；不会隐式改变默认分类器。
 evaluate_development 用 cross_val_predict 完成训练折内词表学习与三分类 OOF，
 metrics 使用 sklearn 的 macro-F1、accuracy、log_loss 和 confusion_matrix。
 evaluate_publisher_test 在全部发布者训练行上拟合，再对固定测试行评分；完全相同的
@@ -100,6 +102,10 @@ def build_candidate(name: str):
             classifier=ComplementNB(
                 alpha=1.0, force_alpha=True, fit_prior=True, class_prior=None, norm=False
             )
+        )
+    if name == "char_tfidf_logistic_balanced":
+        return build_candidate("char_tfidf_logistic").set_params(
+            classifier__class_weight="balanced"
         )
     raise ValueError("未知情绪分类候选")
 
