@@ -478,4 +478,6 @@ result = count_lexicon_texts(
 
 继续时先调用 `progress()` 查看计数、`pending(10)` 读取下一批原文，再用 `row(index, ...)` 与 `save(indices, rows)` 保存会话明确判断。不要重跑已保存批次或将未读材料填为未见。阶段快照 `annotations-0300.json` 与 `verification-0300.json` 固定前300条的结果；后续使用新的检查点文件，不覆盖它们。`time-context-notes-0300.json` 保存观点参考日疑点；下一次金融使用前须复核并另立协议，不能仅凭帖子源时间推断正文“今天”所指日期。
 
-当前500条检查点为 `annotations-0500.json` 与 `verification-0500.json`。新增200条复用同一规则；核验先确认原输入、样本、300条快照及批次未变，再检查新增索引、身份、引文与实际保存时间。原2,170条独立重选证据仍由未变化的哈希绑定。`time-context-notes-0500.json` 仅补新发现的公告日期差异，旧疑点仍未解决；`semantic-case-notes-0500.json` 是标注后的说明案例，不用于挑选训练/验证样本。
+当前700条检查点为 `annotations-0700.json` 与 `verification-0700.json`，原300/500条文件保持不变。新增判断复用同一规则；核验先确认冻结输入、样本、前一快照及批次未变，再检查新增索引、身份、引文与实际保存时间。原2,170条独立重选证据仍由未变化的哈希绑定。后续复用本地 `verify-checkpoint.py PREVIOUS_COUNT EXPECTED_COUNT`，两个计数必须与保存记录一致，已有输出不能覆盖重跑；原300/500条核验代码也保留。
+
+`time-context-notes-0700.json` 关联此前两份时间记录，补充盘后文字在周日上午出现、旧公告引用及各日期字段的区别。旧疑点未因补充说明自动解决，后续金融使用仍需独立协议。`semantic-case-notes-0500.json` 和 `semantic-case-notes-0700.json` 是标注后的说明案例，不用于挑选训练/验证样本。
