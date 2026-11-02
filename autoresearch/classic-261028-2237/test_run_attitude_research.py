@@ -2,6 +2,7 @@
 
 不读取真实标题或价格，不改变分类器参数；计算入口仅在失败留存测试中替换。
 新任务复用入口时，计算前异常的失败文件也须保留调用方声明的任务名。
+可选计算预算检查真实计时器设置和清理；非法预算不加载资料或生成拟合记录。
 投资表达变更协议覆盖独立balanced和ComplementNB选项，混用或清单不符须拒绝。
 收益薄适配用合成净值检查来源日期、晚到拒绝和无记录日不补齐，失败保留已完成候选。
 亏损焦虑适配用合成二分类标签检查原文绑定、候选协议、日期折与冻结源码拒绝，
@@ -12,6 +13,7 @@
 """
 
 import json
+import signal
 from hashlib import sha256
 
 import pandas as pd
@@ -74,6 +76,35 @@ def test_injected_task_identity_survives_evaluator_exception(sandbox):
     saved = json.loads((sandbox / "fit-failure.json").read_text())
     assert saved["task"] == "provisional_investor_expression_classification"
     assert saved["status"] == "failed"
+
+
+@pytest.mark.parametrize("budget", [0, -1, True, "1", float("inf"), float("nan")])
+def test_invalid_compute_budget_rejected_before_loading(sandbox, budget):
+    with pytest.raises(ValueError, match="预算"):
+        driver.main(
+            data_dir=sandbox,
+            loader=lambda: pytest.fail("must not read input"),
+            max_seconds=budget,
+        )
+    assert not list(sandbox.glob("fit-*.json"))
+
+
+def test_explicit_compute_budget_is_active_and_timer_is_cleared(sandbox):
+    def evaluate(_):
+        remaining, interval = signal.getitimer(signal.ITIMER_REAL)
+        assert 0 < remaining <= 10
+        assert interval == 0
+        return {"status": "completed"}
+
+    driver.main(
+        data_dir=sandbox,
+        loader=lambda: (None, {"method_id": "synthetic"}),
+        evaluator=evaluate,
+        max_seconds=10,
+    )
+    saved = json.loads((sandbox / "fit-result.json").read_text())
+    assert saved["max_seconds"] == 10
+    assert signal.getitimer(signal.ITIMER_REAL) == (0, 0)
 
 
 @pytest.mark.parametrize("mismatch", [False, True])

@@ -5,6 +5,8 @@ load_samples 读取新目录的 freeze 与 preflight，用原 checked_bytes 核�
 调用 attitude.evaluate_development；失败保留已完成候选，不重试、不导出模型。
 main 可接收显式 data_dir/loader/evaluator，使官方测试入口复用相同独占写入、时限
 与失败留存；默认参数仍执行原开发研究，运行目录不得复用已存在的拟合记录。
+max_seconds 可为短窗口研究设置更短的计算硬时限；默认1200秒不变，非法预算在
+读取输入或保存开始记录前拒绝。预算及实际耗时分别留存，不自动重试超时研究。
 task_name 可为新的分类适配器声明任务名，确保计算入口抛错前的失败记录也不会
 误标成原发布者态度任务；缺省保持原名，不改变现有来源或训练行为。
 无下载或 LLM；默认分类语料没有日期，非时间验证。显式注入的档案研究加载器与
@@ -12,6 +14,7 @@ task_name 可为新的分类适配器声明任务名，确保计算入口抛错�
 """
 
 import json
+import math
 import time
 import tomllib
 from datetime import datetime, timezone
@@ -74,7 +77,15 @@ def main(
     loader=None,
     evaluator=None,
     task_name="publisher_attitude_label_classification",
+    max_seconds=1200,
 ):
+    prior.require(
+        not isinstance(max_seconds, bool)
+        and isinstance(max_seconds, (int, float))
+        and math.isfinite(max_seconds)
+        and max_seconds > 0,
+        "计算预算必须为有限正数秒数",
+    )
     data = DATA if data_dir is None else Path(data_dir)
     load = load_samples if loader is None else loader
     evaluate = attitude.evaluate_development if evaluator is None else evaluator
@@ -94,10 +105,11 @@ def main(
         result = {
             "task": task_name,
             "method_id": freeze["method_id"],
+            "max_seconds": max_seconds,
         }
         started = time.monotonic()
         try:
-            with shared.collection.hard_deadline(started + 1200):
+            with shared.collection.hard_deadline(started + max_seconds):
                 result.update(evaluate(samples))
             prior.require(result["status"] == "completed", "情绪分类候选未全部完成")
             result["elapsed_seconds"] = time.monotonic() - started

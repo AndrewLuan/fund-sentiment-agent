@@ -188,3 +188,7 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 协议、源码和40条原始返回在本地 [current-author-entry](../data/research/current-author-entry/verification.json)；本轮未增加项目依赖，也未启用轮询。
 
 列表离线交接现由 `eastmoney_evidence.extract_eastmoney_author_list` 提供。原帖子入口只认识 `text/description`，不认识此接口的响应状态、`post_content`、独立问答和转述字段，因此新增字段适配；验证继续用Pydantic，HTML解析继续用 `extract_html_evidence`。没有新建网络客户端、时间解析器或情绪模型。完整原响应和重复行保留，坏行导致本次交接失败，不沿用客户端“失败返回空数组”的行为。[字段说明](usage.md#整理社区-html-证据)。
+
+### 短窗口舆情方向演练
+
+[短窗口研究入口](../autoresearch/classic-261028-2237/run_small_window_sentiment.py)复用 `experiment.build_features/_pipeline/_metrics`、pandas按日期聚合及numpy概率裁剪，不另写特征算法、优化器或评分器。原交叉验证入口面向长序列候选训练，不能直接表达“固定价格模型＋预先指定方向修正”的五日演练，因此只增加冻结资料与共同日期交接。运行锁、独占结果和失败留存继续使用 `run_attitude_research.main`；新增可选 `max_seconds`，默认1200秒保持不变，本批指定120秒。实际HTTP和网页原响应已留存，编码失败后的原始字节读取复用requests，正文提取复用BeautifulSoup及 `extract_html_evidence`。入口需要本地原资料和冻结文件；该批已完成，再次执行会拒绝重跑，不能修改旧冻结来冒充新实验。
