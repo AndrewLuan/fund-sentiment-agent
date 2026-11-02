@@ -909,3 +909,8 @@ ComplementNB识别出了关于长期阴跌的直接警告，漏掉两条作者�
 加权提高了两条风险材料的风险概率，但仍未检出；部分非风险材料的概率还高于其中一条风险材料。概率评分略有改善，分类结果完全未变，仅靠类别权重未解决本批漏检。不采用该候选，不据这7条调低阈值；继续保留当前Codex对说话者、时态、资产对象和亏损感受的直接判断。结果只有小样本暂定标签支持，不能外推语义泛化或基金预测表现。
 
 实现复用既有候选工厂与研究运行器，显式配置须与冻结协议一致，逐候选保存实际训练权重。全套离线测试1,264项通过，另有99条既存警告；18个冻结文件、实际权重、相同词表、标签时间及全部指标复核通过。原59条证据字节未变，追加8条正文表示；其中2条与先前摘要属于同一源帖。协议见 [cross-platform-weight-comparison.toml](../config/cross-platform-weight-comparison.toml)，本地结果与个案见 [fit-result.json](../data/research/cross-platform-weight-comparison/fit-result.json)、[case-review.json](../data/research/cross-platform-weight-comparison/case-review.json)。方法 `9b4c3cb4a78f05c2c634c6de93535f1c5c9fda12076868af61292ac3f4ee76e1`。没有读取金融结果、导出模型或改动真实监控配置。
+
+
+## 跨平台材料的基金关联检查
+
+两批16条正文现已补充资产对象、说话者和期限解释。材料涉及A股、美股、城投债、银行理财、未具名公司及历史故事，不能共享一个未经关联的基金情绪分数。优先继续补足相关来源与具体对象，不扩大旧固定语料或调分类阈值。[逐类发现、官方基金依据与下一轮选择](source-context.md)。
