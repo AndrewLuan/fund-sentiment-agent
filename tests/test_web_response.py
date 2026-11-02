@@ -1,0 +1,162 @@
+"""离线验证网页工具字符串的来源检查，不访问网络或使用真实帖子。
+
+复现正文长横线和多行标题导致的漏项，检查重复、错误块、字符区间、CRLF与哈希。
+模糊分隔符及未知格式应失败；结果比较只核对标题/URL，不冒充正文与全网完整性。
+CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错误的非零退出。
+"""
+
+import json
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from fund_research.cli import app
+from fund_research.models import MAX_RAW_RESPONSE_BYTES
+from fund_research.web_response import inspect_web_response
+
+SEP = "-" * 80 + "\n"
+CONFIG = Path(__file__).resolve().parents[1] / "config/project.toml"
+
+
+def block(title="标题", url="https://example.org/a", body="L0: 正文", ref="sample0"):
+    return f"{title} ({url})\n\ue200cite\ue202{ref}\ue201 [wordlim: 200]\n{body}"
+
+
+def test_multiline_titles_and_long_horizontal_rule_preserve_all_sources():
+    pieces = [
+        block(body="L0: 正文\nL1: " + "-" * 103 + "\nL2: 更多文字"),
+        block(title="一\n二\n" * 10 + "多行标题", ref="sample1"),
+        block("Internal Error", "", "URL unavailable", "sample2"),
+    ]
+    raw = SEP.join(pieces)
+    result = inspect_web_response(raw)
+    assert result["source_count"] == 3
+    assert result["sources"][1]["title"] == "一\n二\n" * 10 + "多行标题"
+    assert result["sources"][2]["url"] is None
+    assert result["sources"][2]["header_status"] == "missing_url"
+    for source, piece in zip(result["sources"], pieces, strict=True):
+        start, end = source["raw_character_span"]
+        assert raw[start:end] == piece
+        assert source["raw_block_sha256"] == sha256(piece.encode()).hexdigest()
+    assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+    assert result["raw_response_bytes"] == len(raw.encode())
+    assert result["source_readability"] == result["search_completeness"] == "unverified"
+
+
+def test_repeated_urls_and_titles_are_not_deduplicated():
+    raw = SEP.join([block(), block(), block("另一标题", ref="sample1")])
+    assert inspect_web_response(raw)["source_count"] == 3
+    supplied = [{"url": "https://example.org/a", "title": "标题"}] * 2
+    output = inspect_web_response(raw, results=supplied)
+    assert output["results_audit"]["matches"] is False
+    assert output["results_audit"]["mismatch_indices"] == [2]
+    supplied.append({"url": "https://example.org/a", "title": "另一标题"})
+    assert inspect_web_response(raw, results=supplied)["results_audit"]["matches"] is True
+
+
+def test_inventory_order_and_titles_are_checked_but_snippets_are_not():
+    raw = SEP.join([block("第一"), block("第二", ref="sample1")])
+    supplied = [
+        {"url": "https://example.org/a", "title": "第二"},
+        {"url": "https://example.org/a", "title": "第一"},
+    ]
+    assert inspect_web_response(raw, results=supplied)["results_audit"]["mismatch_indices"] == [
+        0,
+        1,
+    ]
+    supplied.reverse()
+    supplied[0]["snippet"] = "此函数没有核验这个字段"
+    audit = inspect_web_response(raw, results=supplied)["results_audit"]
+    assert audit["matches"] is True
+    assert audit["snippets_checked"] is False
+
+
+def test_error_without_url_is_kept_outside_expected_url_results():
+    raw = SEP.join([block(), block("Internal Error", "", "unavailable", "sample1")])
+    result = inspect_web_response(raw, results=[{"title": "标题", "url": "https://example.org/a"}])
+    assert result["source_count"] == 2
+    assert result["results_audit"]["expected_url_header_count"] == 1
+    assert result["results_audit"]["matches"] is True
+
+
+def test_exact_horizontal_rule_in_body_is_ambiguous_not_silently_split():
+    raw = SEP.join([block(body="L0: 正文\nL1: " + SEP + "L2: 后文"), block(ref="sample1")])
+    with pytest.raises(ValueError, match="多个候选"):
+        inspect_web_response(raw)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "unrecognized output",
+        None,
+        {},
+        "\ud800",
+        block() + "\n" + block(ref="sample1"),
+        block() + "\nL1: \ue200cite\ue202embedded\ue201",
+        "L0: bad title\n" + block(),
+        block(url="https://"),
+        "a" * (MAX_RAW_RESPONSE_BYTES + 1),
+    ],
+)
+def test_unknown_malformed_or_oversized_input_rejected(raw):
+    with pytest.raises(ValueError):
+        inspect_web_response(raw)
+
+
+def test_crlf_and_unicode_offsets_refer_to_original_string():
+    raw = SEP.join([block(title="甲😀"), block(title="乙", ref="sample1")]).replace("\n", "\r\n")
+    result = inspect_web_response(raw)
+    assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+    assert "\r\n" in raw[slice(*result["sources"][0]["raw_character_span"])]
+    assert result["sources"][1]["title"] == "乙"
+
+
+def test_extra_provided_result_is_reported():
+    audit = inspect_web_response(
+        block(),
+        results=[
+            {"url": "https://example.org/a", "title": "标题"},
+            {"url": "https://example.org/extra"},
+        ],
+    )["results_audit"]
+    assert audit["mismatch_indices"] == [1]
+
+
+@pytest.mark.parametrize("results", [{}, [None], [{"url": "not-a-url"}]])
+def test_invalid_result_schema_rejected(results):
+    with pytest.raises(ValueError):
+        inspect_web_response(block(), results=results)
+
+
+def test_cli_inspects_without_writing_ledger(tmp_path):
+    payload = tmp_path / "capture.json"
+    raw = block().replace("\n", "\r\n")
+    payload.write_text(json.dumps({"raw_response": raw}))
+    data = tmp_path / "ledger"
+    result = CliRunner().invoke(
+        app,
+        [
+            "--config",
+            str(CONFIG),
+            "--data-dir",
+            str(data),
+            "inspect-web-response",
+            str(payload),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+    assert not data.exists()
+
+
+@pytest.mark.parametrize("payload", [{}, [], {"raw_response": "unknown"}])
+def test_cli_missing_or_unrecognized_response_fails(tmp_path, payload):
+    path = tmp_path / "capture.json"
+    path.write_text(json.dumps(payload))
+    result = CliRunner().invoke(app, ["--config", str(CONFIG), "inspect-web-response", str(path)])
+    assert result.exit_code != 0
+    assert "Invalid value" in result.output

@@ -12,6 +12,7 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 | `audit-nav data/nav.csv --event-directory DIR --start-date DATE --end-date DATE --destination DIR` | 将指定日期内的净值与本地事件来源关联，不改动净值或预测目标 |
 | `schema search` / `schema evidence` / `schema forecast` | 输出 JSON Schema；Codex 据此准备输入 JSON |
 | `search-run data/search.json` | 登记实际检索调用、可见结果和失败说明；不执行搜索，保留重复查询与 URL |
+| `inspect-web-response data/search.json` | 只读检查已保存工具字符串的来源边界，以及可选清单中的标题／URL顺序 |
 | `evidence data/source.json` | 保存 URL、查询、摘录、获取时间和相关基金；重复采集保留 |
 | `method NAME --file PATH --hypothesis TEXT` | 保存方法文本并返回 `method_id`；多个文件重复传 `--file`；修改候选可用 `--parent ID` |
 | `forecast data/forecast.json --snapshot data/nav-DATE.csv` | 验证并固化预测和输入快照 |
@@ -43,6 +44,14 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 可选 `raw_response` 保存工具实际返回的字符串。先直接捕获返回值，再整理结果，避免手工转录漏项；不要将响应塞入查询 `parameters`。原样保留空白、换行、Unicode 和重复内容，严格 UTF-8 编码最多 1 MiB。账本自动生成 `raw_response_sha256` 和 `raw_response_bytes`，输入不能提供这两个字段。`null` 表示未保存，空字符串表示确实保存了空返回；旧记录按未保存读取，不补写原文件。三种调用状态均可附原文。这里校验的是工具返回文本，不是网页或 HTTP 响应体，也不自动核对 `results` 是否完整。超过上限应保留另存文件及限制说明，不能默默截断。
 
 `records search_runs` 可复盘查询与可见结果。成功、空结果和失败记录都应如实保留；未登记的调用、工具未显示的结果和未读取的网页仍属未知。跨日比较前检查检索范围、时间窗、可见结果上限和选入证据的规则是否一致，不能将结果条数直接解释为公众情绪的总体比例。
+
+### 检查网页工具返回的来源边界
+
+`uv run fund-research inspect-web-response data/search.json` 接收含 `raw_response` 的 JSON，也可直接读取保存过的单条检索记录。可选 `results` 会与原串中有 URL 的来源标题逐项比较；重复保留，不检查摘要。检查成功输出 `sources` 的原字符串字符区间 `[start, end)`、各块哈希及 `results_audit`。清单不匹配时正常输出 `matches=false` 和差异位置；这些位置可能包含漏项导致的后续错位，不等于缺失条数。没有提供清单时 `results_audit=null`。
+
+入口只支持本项目已观察到的 Codex 网页工具文本格式。它识别工具引用与来源头，支持多行标题，保留缺 URL 的错误块；不把正文长横线直接当来源分界。多个可能边界、未知格式、坏 URL 或超过1 MiB会非零退出，保留原文件人工核对。字符区间不是字节偏移，输入换行和 Unicode 均原样参与哈希。
+
+该命令不联网、不登记、不改写历史清单，也不自动生成调用时间、结果状态或证据。结构及清单匹配仍不证明全文可读、工具实际执行、全网召回或历史可用性。旧记录发现漏项时另存带原记录ID和原文区间的关联清单；不要重新登记成一次搜索或覆盖旧文件。
 
 登记方法时传入项目 Skill、相关研究代码或提示词文件。模型训练产物应把生成的 `.joblib.json` 清单也登记，清单记录模型哈希；正式预测用账本返回的 `method_id`，模型产物自己的 ID 作为方法内容保留。账本保存完整文本，不只保存会变化的路径。
 

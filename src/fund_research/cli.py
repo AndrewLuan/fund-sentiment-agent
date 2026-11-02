@@ -8,6 +8,7 @@ case-report 读取已保存的开发折预测并复盘成功与失败案例，�
 probability-report 复用同一开发案例校验，按固定概率箱检查置信程度及常数概率参照，
 只输出诊断和输入文件哈希，不改写实验排名、模型概率或历史成绩。
 search-run 登记实际检索调用及可见结果，evidence 可引用具体结果序号；不另写搜索器。
+inspect-web-response 只读检查已保存工具字符串的来源边界和可选结果清单，不登记或改写账本。
 evidence-coverage 读取账本并汇总材料层级、声明账号及来源ID，保留重复和日期未知，
 只用于后续采集判断，不认证人数、来源完整性或基金情绪。
 audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和全部解析拒绝项。
@@ -197,6 +198,18 @@ def search_run(ctx: typer.Context, path: Path):
         .add_search_run(SearchRunInput.model_validate(read_json(path)))
         .model_dump(mode="json")
     )
+
+
+@app.command("inspect-web-response")
+@friendly_errors
+def inspect_web_response_command(path: Path):
+    """检查 JSON 中的 raw_response 和可选 results；输出边界，不执行搜索或写账本。"""
+    from .web_response import inspect_web_response
+
+    payload = read_json(path)
+    if not isinstance(payload, dict) or "raw_response" not in payload:
+        raise ValueError("输入 JSON 必须包含 raw_response")
+    output(inspect_web_response(payload["raw_response"], results=payload.get("results")))
 
 
 @app.command("fetch-events")

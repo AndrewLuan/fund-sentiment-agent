@@ -1,0 +1,102 @@
+"""功能概述：检查已保存的 Codex 网页工具字符串，辅助小批次来源交接。
+
+inspect_web_response 复用标准正则、SHA256 和 Pydantic URL/结果契约，识别当前
+已观察到的“标题(URL)、工具引用、正文”格式；不按正文横线直接分割。多行标题
+不设行数上限，来源顺序及重复保留，缺 URL 的错误块单列。字节上限复用 models。
+引用之间若有多个可能分隔符、缺失边界或未知格式则报错，不能认证无歧义的解析。
+返回来源字符区间和哈希，供调用者核对原串；可对比既有 results 的标题/URL顺序，
+只报告差异，不补写或修改搜索记录。工具样式可以变化，此入口不是通用网页解析器。
+cli 的 inspect-web-response 调用本模块；不联网、执行网页内容、解析时间或写账本。
+结构匹配不证明调用真实性、网页可读性、结果完整召回或历史可用性。
+"""
+
+import re
+from hashlib import sha256
+
+from pydantic import HttpUrl, TypeAdapter
+
+from .models import MAX_RAW_RESPONSE_BYTES, SearchResult
+
+_CITATION = re.compile(r"^\ue200cite\ue202[^\r\n\ue201]+\ue201[^\r\n]*", re.MULTILINE)
+_SEPARATOR = re.compile(r"(?<!-)-{80}(?!-)\r?\n")
+_HEADER = re.compile(r"(?P<title>.*?) \((?P<url>https?://[^\r\n]+|)\)\r?\n\Z", re.DOTALL)
+_URL = TypeAdapter(HttpUrl)
+_RESULTS = TypeAdapter(list[SearchResult])
+
+
+def inspect_web_response(raw_response: str, *, results: list[dict] | None = None) -> dict:
+    """只读检查已知工具格式；有歧义时拒绝猜边界，results 是可选调用者清单。"""
+    if not isinstance(raw_response, str):
+        raise ValueError("raw_response 必须为实际工具返回的字符串")
+    raw_bytes = raw_response.encode("utf-8", errors="strict")
+    if len(raw_bytes) > MAX_RAW_RESPONSE_BYTES:
+        raise ValueError("raw_response 超过 1 MiB，不能截断后检查")
+    citations = list(_CITATION.finditer(raw_response))
+    if not citations or len(citations) != raw_response.count("\ue200cite\ue202"):
+        raise ValueError("未识别完整工具引用格式；保留原串并人工检查")
+
+    boundaries = []
+    for previous, current in zip(citations, citations[1:]):
+        candidates = list(_SEPARATOR.finditer(raw_response, previous.end(), current.start()))
+        if len(candidates) != 1:
+            raise ValueError("来源边界缺失或有多个候选；不能只按横线猜测")
+        boundaries.append(candidates[0])
+
+    sources = []
+    for index, citation in enumerate(citations):
+        start = boundaries[index - 1].end() if index else 0
+        end = boundaries[index].start() if index < len(boundaries) else len(raw_response)
+        header = raw_response[start : citation.start()]
+        match = _HEADER.fullmatch(header)
+        if not match or re.search(r"^L\d+:", header, re.MULTILINE):
+            raise ValueError("来源标题/URL边界不符合已知格式，不能静默丢弃片段")
+        url = match["url"]
+        if url:
+            _URL.validate_python(url)
+        block = raw_response[start:end]
+        sources.append(
+            {
+                "source_index": index,
+                "title": match["title"].strip(),
+                "url": url or None,
+                "header_status": "url_present" if url else "missing_url",
+                "raw_character_span": [start, end],
+                "header_character_span": [start, citation.start()],
+                "raw_block_sha256": sha256(block.encode("utf-8")).hexdigest(),
+            }
+        )
+
+    audit = None
+    if results is not None:
+        supplied = _RESULTS.validate_python(results)
+        expected = [s for s in sources if s["url"] is not None]
+        mismatch = []
+        for index in range(max(len(supplied), len(expected))):
+            actual_pair = (
+                (str(supplied[index].url), supplied[index].title) if index < len(supplied) else None
+            )
+            expected_pair = (
+                (str(_URL.validate_python(expected[index]["url"])), expected[index]["title"])
+                if index < len(expected)
+                else None
+            )
+            if actual_pair != expected_pair:
+                mismatch.append(index)
+        audit = {
+            "scope": "ordered_header_urls_and_titles_only",
+            "provided_count": len(supplied),
+            "expected_url_header_count": len(expected),
+            "matches": not mismatch,
+            "mismatch_indices": mismatch,
+            "snippets_checked": False,
+        }
+    return {
+        "raw_response_sha256": sha256(raw_bytes).hexdigest(),
+        "raw_response_bytes": len(raw_bytes),
+        "source_count": len(sources),
+        "sources": sources,
+        "results_audit": audit,
+        "coverage_scope": "supplied_tool_string_only",
+        "source_readability": "unverified",
+        "search_completeness": "unverified",
+    }
