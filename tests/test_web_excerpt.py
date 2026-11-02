@@ -1,0 +1,101 @@
+"""验证编号网页摘录的来源隔离和失败边界，不访问网页或账本。
+
+复用真实入口及合成多来源返回，检查错误块、重复来源、CRLF、空行和重复正文。
+缺失行、重复行号、倒序、不明续行与搜索摘要均不得静默形成证据。
+"""
+
+from copy import deepcopy
+from hashlib import sha256
+
+import pytest
+
+from fund_research.web_capture import extract_web_excerpt
+
+SEP = "-" * 80 + "\n"
+
+
+def block(body, url="https://example.org/a"):
+    return f"标题 ({url})\n\ue200cite\ue202source\ue201 [wordlim: 200]\n{body}\n"
+
+
+def capture(raw):
+    return {
+        "started_at": "2025-01-01T01:00:00+08:00",
+        "completed_at": "2025-01-01T01:00:01+08:00",
+        "parameters": {"open": [{"ref_id": "https://example.org/a"}]},
+        "result": raw,
+    }
+
+
+def extract(raw, **kwargs):
+    return extract_web_excerpt(
+        capture(raw), **dict(source_index=0, start_line=0, end_line=1, outcome="completed") | kwargs
+    )
+
+
+def test_source_mapping_preserves_duplicate_url_content_blanks_and_raw_hash():
+    raw = SEP.join(
+        [block("error", ""), block("L0: 别人的话"), block("L5: 😀原话\nL6: \nL7: 😀原话")]
+    ).replace("\n", "\r\n")
+    original = capture(raw)
+    saved = deepcopy(original)
+    actual = extract_web_excerpt(
+        original, source_index=2, start_line=5, end_line=8, outcome="partial", error="首块失败"
+    )
+    assert actual["content"] == "😀原话\n\n😀原话"
+    assert actual["source_index"] == 2 and actual["search_result_index"] == 1
+    assert actual["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+    assert actual["content_sha256"] == sha256(actual["content"].encode()).hexdigest()
+    assert actual["line_interval"] == [5, 8]
+    assert actual["full_text_verified"] is False
+    assert original == saved
+
+
+@pytest.mark.parametrize(
+    "body,kwargs,message",
+    [
+        ("L0: a\nL2: c", {"end_line": 3}, "缺行"),
+        ("L0: a", {"start_line": 1, "end_line": 2}, "缺行"),
+        ("L0: a\nL0: b", {}, "重复或倒序"),
+        ("L0: a\nL2: b\nL1: c", {}, "重复或倒序"),
+        ("L0: a\n未编号续行", {}, "不明续行"),
+        ("plain text", {}, "缺行"),
+        ("L0: a", {"end_line": 10**15}, "缺行"),
+    ],
+)
+def test_incomplete_or_ambiguous_numbering_fails(body, kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        extract(block(body), **kwargs)
+
+
+def test_gap_outside_selected_range_does_not_claim_whole_page_complete():
+    actual = extract(block("L0: other\nL20: selected\nL21: next"), start_line=20, end_line=22)
+    assert actual["content"] == "selected\nnext"
+    assert actual["content_scope"] == "excerpt"
+    assert actual["full_text_verified"] is False
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"source_index": -1},
+        {"source_index": 1},
+        {"start_line": -1},
+        {"end_line": 0},
+        {"source_index": True},
+        {"start_line": "0"},
+        {"end_line": 1.5},
+    ],
+)
+def test_invalid_source_and_window_fail(kwargs):
+    with pytest.raises(ValueError):
+        extract(block("L0: a"), **kwargs)
+
+
+def test_error_block_cannot_become_evidence_and_search_cannot_become_page():
+    with pytest.raises(ValueError, match="错误来源"):
+        extract(block("L0: error", ""), outcome="failed", error="读取失败")
+    original = capture(block("L0: search snippet"))
+    original["parameters"] = {"search_query": [{"q": "q"}]}
+    with pytest.raises(ValueError, match="搜索摘要"):
+        extract_web_excerpt(original, source_index=0, start_line=0, end_line=1, outcome="completed")

@@ -65,6 +65,10 @@ uv run fund-research search-run data/search-draft.json
 
 默认报告含可直接登记的 `search_run`、`source_map` 和既有检查器的 `inspection`。映射中的 `source_index` 是原返回块序号，`search_result_index` 是登记清单序号；无 URL 的错误块对应 `null`，仍完整留在 `raw_response` 中。搜索 `snippet` 保留标题头之后的原始工具片段，含引用与元数据；页面读取的 `snippet` 为空，正文仍在原串，后续按实际阅读范围准备证据。重复 URL 和标题保留，不把有 URL 或清单匹配当作已读正文、独立人群或历史可用性证明。
 
+已保存编号页面时，可用同模块的 `extract_web_excerpt(capture, source_index=0, start_line=10, end_line=17, outcome="completed")` 提取第一来源的L10至L16。部分失败调用仍需显式传入 `outcome="partial", error="实际原因"`。函数复用来源边界和序号映射，拒绝搜索摘要、错误来源、缺行、重复或倒序行号以及不明续行；同一URL的多个返回块仍分别处理。选定范围外的缺行不阻止局部摘录，但整个页面始终不认证为完整正文。
+
+返回保留URL、标题、获取时间、半开行区间和原返回／来源片段／摘录的三个哈希。`content` 只去掉L编号和其后的一个分隔空格，并统一行分隔为LF；空行和重复文字保留。网页工具文字不是原始HTML。作者、发布时间、引用关系、视频元数据还是评论正文仍需人工核对；输出不直接写账本或生成标签。
+
 ### 检查网页工具返回的来源边界
 
 `uv run fund-research inspect-web-response data/search.json` 接收含 `raw_response` 的 JSON，也可直接读取保存过的单条检索记录。可选 `results` 会与原串中有 URL 的来源标题逐项比较；重复保留，不检查摘要。检查成功输出 `sources` 的原字符串字符区间 `[start, end)`、各块哈希及 `results_audit`。清单不匹配时正常输出 `matches=false` 和差异位置；这些位置可能包含漏项导致的后续错位，不等于缺失条数。没有提供清单时 `results_audit=null`。

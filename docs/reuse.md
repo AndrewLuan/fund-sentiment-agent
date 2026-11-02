@@ -245,3 +245,5 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 基金身份与投资范围核对复用requests取原文件、Poppler提取和渲染、现有Ledger登记来源；新增内容仅为[研究参照清单](../config/research-fund-identities.json)和材料关联审阅。`exposure.HoldingsSnapshot`需要实际持仓与可用时间，本轮产品概要不能满足这个契约，因此没有将投资目标伪装成持仓，也没有重写快照选择器或新增产品爬虫。清单由当前Codex按需查阅，不是自动运行配置。
 
 两份2025年一季报的[持仓清单](../config/research-holdings-2025q1.json)继续复用缓存PDF、requests、Poppler与同一选择器。现有入口不提取PDF表格，因此本轮只对三个已视觉核对的表格作有限行适配，没有新增通用PDF框架。原始行和分组保留；来源哈希、四舍五入权重及截止边界单独核验，没有更换模型、聚合器或预测流程。
+
+编号网页摘录复用 `prepare_web_capture`、既有来源边界检查器及Pydantic契约。旧入口能生成来源清单，但不能按行截取，研究脚本曾各自重写切分。新增 `extract_web_excerpt` 只补显式行区间、缺失／歧义检查和哈希交接；标准库处理项目已观察的工具格式，不解析网站HTML，不新增爬虫、SDK或LLM。它已用于本轮雪球原帖／回复与B站元数据，详情见[使用说明](usage.md#从实际工具返回准备检索草稿)。
