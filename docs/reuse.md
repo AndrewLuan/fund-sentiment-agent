@@ -232,3 +232,7 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 现有 `case-report` 要求实验开发折元数据，不能接收日常预测和延迟结算；`score` 只有聚合指标。新增 `Ledger.forecast_report` 和 `forecast-report` CLI 只补两类记录的只读关联与逐例字段。沿用原 `Forecast/Outcome` 契约、FileLock、最新结算选择、`Ledger.score` 和 sklearn 指标，不把正式预测包装成实验折、不另建评分器或训练流程。汇总与案例在同一锁内读取，原始依据和引用完整保留。[用法](usage.md#结果与研究反馈)。
 
 两个方法的原始 `score` 可能覆盖不同日期和基金。`forecast_comparison.compare_forecast_cases` 只补报告中的方法选择、共同案例关联和不匹配原因，继续使用 `Forecast/Outcome`、`comparison._paired_frame/_daily_differences/_mean_differences`；后者沿用 sklearn 的日期等权分数差。适配内部字段不赋予正式预测“实验测试集”身份，不另写指标、Bootstrap 或模型选择器，也不为小样本输出点估计强制补足长序列。CLI 只读取已保存报告并附哈希，没有新依赖、网络或账本写入。
+
+## 近期价格窗口研究
+
+现有实验入口固定使用扩展训练折，旧近期先验入口只拟合常数频率。`run_recent_price_research` 仅补固定252目标日的训练子集与三候选交接：先调用既有开发投影和 `reconstruct_folds` 复原原价格案例，再使用 `experiment._pipeline/_metrics`、sklearn DummyClassifier及原独占运行器。原方法代码和分折不改，不新增优化器、数据源或生产候选。结果及拒绝采用的判断见[研究记录](research.md#缩短价格模型训练窗口本轮未改善预测)。

@@ -1,0 +1,35 @@
+# 固定比较近期价格关系与原扩展训练窗口；已见开发资料，不是新留出评价。
+[source]
+previous_result = "autoresearch/classic-261028-2237/event-mask-development.json"
+previous_candidate = "price_only"
+nav = "data/research/initial-cohort/nav.csv"
+nav_sha256 = "09f2c4ff8997e4e200b844bf1c346b6139fbe35ccf1f9236c66a4463278099e1"
+fund_codes = ["000001", "000051", "110022", "161725"]
+development_last_target_date = "2023-10-20"
+reserved_from = "2026-01-01"
+expected_validation_cases = 6408
+expected_validation_target_dates = 1602
+
+[candidate]
+names = ["expanding_price", "recent252_price", "recent252_prior"]
+recent_target_dates = 252
+estimator = "existing experiment._pipeline logistic C=1"
+features = ["return_1", "return_3", "return_5", "volatility_5"]
+within_fold_updates = false
+window_search = false
+
+[evaluation]
+mode = "development_only"
+status = "development_reuse"
+primary_metric = "brier_score"
+weighting = "equal_target_dates"
+original_frequency_brier = 0.25141986189525756
+max_seconds = 120
+promote_automatically = false
+create_model_artifact = false
+test_predictions = false
+decision = "Recent price must improve Brier over expanding price and both frequency references plus constant0.5 to warrant follow-up. Any gain remains nonblind development evidence; do not tune window on these results."
+
+[interpretation]
+hypothesis = "Older price-return relations may weaken a current estimate; a fixed recent training window may improve next-NAV probability. Recent prior separates prevalence shifts from use of price features."
+limitations = "Same previously exposed development cases; original NAV target and corporate-action jumps retained. No verified historical release times; no sentiment effect measured. Fixed at fold start, not daily online retraining."
