@@ -341,6 +341,8 @@ selection = select_holdings_snapshots(
 
 东方财富 `postCenterList` 的已解码响应可用 `fund_research.eastmoney_evidence.extract_eastmoney_author_list(source_response)` 整理。它不请求网络，保留完整 `source_response`、逐行 `source_record`、原顺序及重复。`re` 必须为布尔真，`result` 必须为列表；缺失结果、失败或任一坏行都会报错。成功的空数组仅代表这次来源响应，不能证明作者没有帖子。`source_count` 原样保留，不解释为总帖子数。
 
+新浪 `comment5 /page/info` 响应可用 `fund_research.sina_evidence.extract_sina_comments(source_response, expected_channel="cj", expected_newsid="页面声明的ID")` 离线整理。预期绑定值来自已读取的页面；函数检查 API 成功状态、新闻及评论行绑定，分别保留 `cmntlist` 和 `hot_list` 的位置及重复，原响应和未知字段仍在输出中。源计数不等于已读评论或独立人数；缺失正文不借用新闻标题。原始时间不推断时区、历史可用性或基金归属。新接口的“非法请求”、缺失列表及坏行会报错，不填成零情绪。材料按未认证全文的摘录交接，其他嵌套回复仍留在原响应中，未作为逐条评论解析。[协议核验](reuse.md#新浪评论的协议复用与离线交接)。
+
 每行分别解析 `post_content/post_abstract/post_title`、`source_post_content/source_post_title`、`ask_question/ask_answer`。`selected_text` 优先使用非空 `post_content`，其次 `post_abstract`；标题、引用和答复不填补缺失内容。问答并列出现时仍需人工判断各自说话者。全部列表材料标为 `excerpt`，全文及说话者归属保持 `unverified`。`source_time_fields` 保留日期原文，不推断时区、历史可用时间或 `post_last_time` 的含义。源图片地址保留但不下载；未知字段（包括 `qa`、基金标签及文章来源ID）保存在原记录中，不自动关联基金或生成证据URL。
 
 已核验的[雪球客户端复用路径](reuse.md#雪球原始数据客户端的复用核验)只使用数据HTTP入口。接入其他工具前继续检查其真实调用链；带“面向模型输出”的文本格式化并不表示有LLM调用，但匿名客户端也可能默认读取本地登录凭证。当前探针取到的是搜索返回的正文与来源标记，没有另取帖子详情、评论或图片，也未证明旧帖从未修改。请求写 `sort=time` 后仍应核对实际逐条时间，不能据此假定分页严格有序。

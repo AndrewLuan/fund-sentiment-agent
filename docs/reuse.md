@@ -192,3 +192,11 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 ### 短窗口舆情方向演练
 
 [短窗口研究入口](../autoresearch/classic-261028-2237/run_small_window_sentiment.py)复用 `experiment.build_features/_pipeline/_metrics`、pandas按日期聚合及numpy概率裁剪，不另写特征算法、优化器或评分器。原交叉验证入口面向长序列候选训练，不能直接表达“固定价格模型＋预先指定方向修正”的五日演练，因此只增加冻结资料与共同日期交接。运行锁、独占结果和失败留存继续使用 `run_attitude_research.main`；新增可选 `max_seconds`，默认1200秒保持不变，本批指定120秒。实际HTTP和网页原响应已留存，编码失败后的原始字节读取复用requests，正文提取复用BeautifulSoup及 `extract_html_evidence`。入口需要本地原资料和冻结文件；该批已完成，再次执行会拒绝重跑，不能修改旧冻结来冒充新实验。
+
+## 新浪评论的协议复用与离线交接
+
+先查现有客户端，再测试页面声明。核验了 [NCspider 的新浪入口](https://github.com/build2last/NCspider/blob/fd0067fa1199effa78aa3379b1ebddb8f55ae73c/news/spiders/sina.py)（MIT、Python 2/Scrapy）及 [News-Collector 的评论函数](https://github.com/mazicwong/News-Collector/blob/30915477fd46030fdea10fabcae401fedf021789/website/getcomments.py)。两者均使用 `comment5.news.sina.com.cn/page/info` 与 `channel/newsid`；前者解析失败后静默跳过，后者只取热评并重新格式化字段，GitHub许可证入口未识别其许可证。没有安装、执行或复制源码，只复用已核验的请求协议。RSSHub一次代码搜索未命中该端点，不据此断言没有其他路由。
+
+一篇已保存的新浪移动文章还声明了 `cmnt.sina.cn/aj/v2/list`。单次请求得到HTTP 200，但API返回“非法请求”，随即停止该入口；它不是成功的空评论。两个基金相关文章通过旧协议返回成功、新闻ID匹配、列表为空。再从财经专题实际链接选择一篇收盘报道，仅查第一页，得到4条普通列表评论和1条重复热评。源 `total=33/show=4`、嵌套回复与本次读取范围分别保留，不按总数补齐样本。
+
+项目已有 requests、标准 JSON、Pydantic 与 BeautifulSoup，无需引入另一套爬虫框架。新增 `sina_evidence.extract_sina_comments` 只补离线契约：核对页面绑定、拒绝失败或坏行、保留两个列表和原始字段，正文继续复用 `extract_html_evidence`。网络请求、发现来源、语义判断和账本仍走已有入口；不解析其他嵌套回复，不自动产生情绪标签。真实响应逐项核验与合成测试分别留证，原始账号及响应仅存本地忽略目录。[本批核验](../data/research/sina-comment-probe/verification.json)。

@@ -47,6 +47,8 @@ description: 在本项目内使用 Codex 搜集基金相关广域舆情，结合
 
 接口帖子可用 `evidence_text.extract_post_evidence` 区分正文、摘要与缺失，保留原字段。`truncated=false` 不证明全文，摘要回退也不改变材料类型；具体语境判断见[标注起点](references/annotation.md)。
 
+新浪评论已有[离线交接](../../../docs/usage.md)：取得页面声明的新闻ID后，用 `sina_evidence.extract_sina_comments` 核对响应绑定并分别保留普通列表与热评。热评重复不删除，也不算新增参与者；源总数不是已读量。只做少量可读性检查，接口失败后转向其他来源，不用翻页补齐样本。
+
 先用 `uv run fund-research status` 查看配置。按当前任务需要读取 [使用说明](../../../docs/usage.md)，其中列出取数、证据、方法、预测、结算、评分与实验的实际命令。广域发现来源继续使用 Codex 已有搜索工具；不要再写一套检索 Agent 或额外模型调用链。
 
 恢复研究时可读取 `records experiments`、`records predictions` 和 `score` 的结果，决定继续假设、补数据还是结算。方法修改用 `method` 保存新快照并关联父方法；小模型使用 `experiment` 训练、`model-predict` 计算概率。新指标可以由 Codex 编写为数值特征 CSV，交给同一 sklearn 评估入口，避免自行实现训练器与评分函数。
