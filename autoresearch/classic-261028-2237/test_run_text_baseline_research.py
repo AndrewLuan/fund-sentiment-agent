@@ -3,6 +3,7 @@
 主要职责：fixture生成价格、来源、审计、方法和冻结；验证身份漂移、完整来源、
 时间守卫、同样本配对、预算失败保留及独占运行。所有文本和价格均现场构造。
 另验证显式两折与40日验证窗口配置传入两个候选，仍满足120日训练及标签purge。
+显式文本C只传给文本组合候选，结果记录实际参数，价格对照保持1.0。
 代码库关系：动态载入相邻driver，复用项目特征/指标及已有原型；不读真实NAV、
 语料或实验结果，仅拟合合成资料，不改生产/冻结文件，不调用网络或模型API。
 输入输出与副作用：仅pytest tmp_path持久化；同步FileLock与假时钟测试不启动线程。
@@ -454,10 +455,15 @@ def test_deadline_after_returned_candidate_stops_next_fit_and_keeps_cases(frozen
 
 
 @pytest.mark.parametrize("validation_dates", [None, 40])
-def test_explicit_two_folds_used_by_both_candidates_with_label_purge(frozen, validation_dates):
+@pytest.mark.parametrize("text_c", [1.0, 0.1])
+def test_explicit_two_folds_used_by_both_candidates_with_label_purge(
+    frozen, validation_dates, text_c
+):
     project, _, prices = frozen
     contract = driver.load_frozen_contract(project)
     contract["protocol"]["evaluation"].update(n_splits=2, min_train_dates=120)
+    if text_c != 1.0:
+        contract["protocol"]["candidate"]["text_logistic_c"] = text_c
     if validation_dates is not None:
         contract["protocol"]["evaluation"]["validation_dates"] = validation_dates
     daily = {
@@ -470,6 +476,12 @@ def test_explicit_two_folds_used_by_both_candidates_with_label_purge(frozen, val
     result = driver.evaluate(samples, contract, time.monotonic() + 60)
     assert result["status"] == "completed"
     assert len(result["validation_folds"]) == 2
+    assert result["candidates"][0]["classifier_parameters"]["C"] == 1.0
+    assert result["candidates"][0]["text_parameters"] is None
+    assert result["candidates"][1]["classifier_parameters"]["C"] == text_c
+    assert result["candidates"][1]["text_parameters"] == json.loads(
+        json.dumps(driver.prototype.TEXT_PARAMETERS)
+    )
     for candidate in result["candidates"]:
         assert len(candidate["folds"]) == 2
         assert len(candidate["oof_predictions"]) == sum(len(val) for _, val in expected)

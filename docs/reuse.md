@@ -134,3 +134,5 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 首次来源审计通过uv临时环境使用 `python-calamine==0.9.0`；日频接入后已将此版本加入项目依赖与锁文件。读取参数为 `engine="calamine", dtype=object, keep_default_na=False`，避免把原文中的NA等字面文本自动变成缺失。原始表和原失败均保留，不自行编写Excel解析器。[来源范围与局限](research.md#新原文来源10只股票的139677条历史讨论记录)。
 
 新增 `emm_archive` 只补多工作簿身份、结构与日频交接。原有 `forum_archive` 读取嵌套JSON主题，不能直接读取这些Excel文件；原有论坛运行器的来源核验也绑定V2EX。新的 `run_emm_text_research` 提供独立来源核验，并注入已有论坛运行器，继续使用同一锁、预算、失败留存、价格特征、TF-IDF、逻辑回归和评分模块。共享评价器仅新增 `validation_dates` 参数传递，缺省切分保持原行为；没有另建训练器，也没有使用上游情绪分数。
+
+正则化研究同样使用现有sklearn `LogisticRegression.C`，只新增显式参数传递与结果记录。原入口将C固定为1，无法表达新假设；不为此复制训练循环或手写概率校准。对照C和文本模型C分别记录，旧协议缺少新字段时保持原设置。

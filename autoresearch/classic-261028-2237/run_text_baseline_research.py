@@ -12,6 +12,8 @@
 evaluate 从显式协议读取 n_splits/min_train_dates/validation_dates，缺省保持3折/120日
 和 sklearn 默认等长验证窗口；显式窗口交给同一底层分折器，计划与实际
 两个候选使用相同参数，日期分组、gap和purge仍由原 text_baseline.make_folds 实现。
+candidate.text_logistic_c 可显式改变文本组合模型的整体正则强度，缺省1.0；
+价格对照仍为1.0。结果保留底层返回的分类器和文本参数，不自行调参或校准。
 """
 
 from __future__ import annotations
@@ -610,6 +612,9 @@ def evaluate(
                 min_train_dates=min_train_dates,
                 validation_dates=validation_dates,
                 include_text=include_text,
+                text_logistic_c=protocol.get("candidate", {}).get("text_logistic_c", 1.0)
+                if include_text
+                else 1.0,
             )
             complete = output["status"] == "completed"
             candidate = {
@@ -625,6 +630,8 @@ def evaluate(
                 "oof_predictions": output["oof_predictions"],
                 "folds": output["folds"],
                 "validation_metrics": output["validation_metrics"],
+                "classifier_parameters": output["classifier_parameters"],
+                "text_parameters": output["text_parameters"],
                 "error": output["error"],
             }
             result["candidates"].append(candidate)

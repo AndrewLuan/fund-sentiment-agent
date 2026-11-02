@@ -6,6 +6,7 @@
 不会改参数或按合成结果选择候选。断言关注泄漏与失败保留，不验证真实预测能力。
 固定验证窗口与expression_列复用同一时间切分，检查同日四基金不分开和purge。
 数值 HGB 扩展沿用相同训练折检查，并核对原固定树参数与文本/未知估计器拒绝。
+文本C扩展验证默认结果兼容、每折实际fit参数及非法值在拟合前拒绝，纯行情不受影响。
 代码库关系：importlib 仅载入相邻 text_baseline.py；所有拟合使用本文件合成数据，
 价格特征和评分复用 experiment，测试不读取真实 NAV、语料、冻结或历史结果。
 输入输出与副作用：无网络、模型 API、磁盘数据或正式模型写入；monkeypatch 仅在
@@ -58,6 +59,49 @@ def synthetic():
     samples[driver.TEXT_COLUMN] = samples.base_nav_date.map(daily_text)
     samples[driver.SOURCE_COLUMN] = True
     return samples
+
+
+@pytest.mark.parametrize("value", [False, True, 0, -1, float("nan"), float("inf"), "0.1", None])
+def test_invalid_text_regularization_rejected_before_build(synthetic, monkeypatch, value):
+    monkeypatch.setattr(driver, "build_pipeline", lambda **kw: pytest.fail("unexpected fit"))
+    with pytest.raises(ValueError, match="text_logistic_c"):
+        driver.evaluate_development(synthetic, text_logistic_c=value)
+
+
+@pytest.mark.parametrize("estimator", ["logistic", "hist_gradient_boosting"])
+def test_numeric_model_rejects_text_regularization(synthetic, estimator):
+    with pytest.raises(ValueError, match="仅用于文本"):
+        driver.evaluate_development(
+            synthetic, include_text=False, estimator=estimator, text_logistic_c=0.1
+        )
+
+
+def test_explicit_default_text_c_keeps_predictions_and_actual_fit_uses_requested_c(
+    synthetic, monkeypatch
+):
+    original = LogisticRegression.fit
+    seen = []
+
+    def capture(self, x, y, *args, **kwargs):
+        seen.append(self.C)
+        return original(self, x, y, *args, **kwargs)
+
+    monkeypatch.setattr(LogisticRegression, "fit", capture)
+    default = driver.evaluate_development(synthetic)
+    explicit = driver.evaluate_development(synthetic, text_logistic_c=1.0)
+    assert default["status"] == explicit["status"] == "completed"
+    for key in ("oof_predictions", "validation_metrics", "folds", "classifier_parameters"):
+        assert default[key] == explicit[key]
+    assert seen == [1.0] * 6
+    seen.clear()
+    stronger = driver.evaluate_development(synthetic, text_logistic_c=0.1)
+    assert stronger["status"] == "completed"
+    assert seen == [0.1] * 3
+    assert stronger["classifier_parameters"]["C"] == 0.1
+    assert [r["p_up"] for r in stronger["oof_predictions"]] != [
+        r["p_up"] for r in default["oof_predictions"]
+    ]
+    assert driver.build_pipeline(include_text=False).named_steps["classifier"].C == 1.0
 
 
 def test_shared_text_and_source_empty_are_preserved_without_mutating_input(synthetic):

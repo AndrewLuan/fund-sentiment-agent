@@ -463,3 +463,7 @@ result = count_lexicon_texts(
 [全文协议](../config/emm-text-research-protocol.toml)固定10份原表、217个共同日期、四只既有研究基金，以及两折各40日的验证窗口。`fund_research.emm_archive.read_workbooks(files, local_paths, temporal_integrity="unverified")` 读取并核验全部工作簿；`daily_text(events, base_dates=..., stocks=...)` 按显式日期保留完整原文、重复和空字段。二者无下载、写盘或训练副作用。时间采用北京时间及源日期下一自然日12点可用的档案假设，缺少任一股票源行直接失败，不前填。
 
 本地 `data/research/emm-text/` 保存事前方法、准备冻结、`events.jsonl`、`daily.jsonl`、原始行身份和日期清单。生成实际金融样本后冻结全部输入与折哈希，再由 `autoresearch/classic-261028-2237/run_emm_text_research.py` 复用既有评价器。默认运行目录为绝对路径；程序化传入其他目录时也使用绝对路径。已有 `started.json/result.json/failure.json` 的运行不能覆盖重跑。累计阅读数、评论数、语义试标注和作者姓名不进入模型；共享文本不表示基金真实持仓或全网舆情。
+
+若协议显式设置 `candidate.text_logistic_c`，共享评价器将其传给现有sklearn逻辑回归；默认值1.0保持原行为，纯行情对照保持C=1。该参数影响文本与价格组合模型的全部系数，并非单独缩小文本权重。非正数、无穷值、布尔值与字符串均拒绝，纯数值/HGB路径也不接受非默认文本参数。结果保存实际分类器与文本参数。
+
+[单一正则化协议](../config/emm-regularized-text-protocol.toml)固定C=0.1，使用独立目录 `data/research/emm-regularized-text/`，以符号链接复用原日频全文和日期文件，另存方法、准备说明与运行冻结。金融样本和折哈希必须与原实验相同；已经看过的80个验证日继续标为开发资料。它不是在验证集上校准概率或搜索最优C，也不覆盖原结果。

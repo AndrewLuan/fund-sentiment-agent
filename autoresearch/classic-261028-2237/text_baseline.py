@@ -1,6 +1,9 @@
 """功能概述：原始日频文本与价格的内存研究原型，仅用合成数据验证接口。
 
 数值扩展：extra_numeric_columns 显式保留 lex_ 或 expression_ 前缀特征，只用于 include_text=False；
+text_logistic_c 仅显式调整文本加价格逻辑回归的整体L2强度，默认1.0保持原行为；
+纯数值和HGB路径拒绝非默认值。参数在拟合前校验，结果记录实际传入的C，
+不在验证结果上搜索或缩放概率；同一个C作用于组合模型全部系数。
 允许 NaN 留给训练折内 imputer，拒绝无穷值和元数据列。默认文本路径保持原行为。
 estimator 可显式选择现有固定参数 HGB，仅用于数值输入；结果保存估计器与参数，
 各折仍新建同一 Pipeline。默认 logistic 与旧文本研究兼容，不支持文本转稠密后喂树。
@@ -82,17 +85,28 @@ def _check_estimator(estimator: str, include_text: bool) -> None:
         raise ValueError("树模型仅允许 include_text=False")
 
 
-def build_pipeline(*, include_text: bool = True, estimator: str = "logistic") -> Pipeline:
+def _check_text_c(value: float, include_text: bool) -> None:
+    if type(value) not in (int, float) or not np.isfinite(value) or value <= 0:
+        raise ValueError("text_logistic_c 必须为有限正数")
+    if not include_text and value != 1.0:
+        raise ValueError("text_logistic_c 非默认值仅用于文本组合模型")
+
+
+def build_pipeline(
+    *, include_text: bool = True, estimator: str = "logistic", text_logistic_c: float = 1.0
+) -> Pipeline:
     """创建固定候选；logistic 保持原标准化，HGB 使用既有填补器且不读取文本。"""
     if type(include_text) is not bool:
         raise ValueError("include_text 必须是布尔值")
     _check_estimator(estimator, include_text)
+    _check_text_c(text_logistic_c, include_text)
     price = experiment._pipeline(estimator)
     if estimator == "hist_gradient_boosting":
         return price
     classifier = clone(price.named_steps["classifier"]).set_params(solver="lbfgs", l1_ratio=0.0)
     if not include_text:
         return Pipeline([*price.steps[:-1], ("classifier", classifier)])
+    classifier.set_params(C=float(text_logistic_c))
     columns = ColumnTransformer(
         [
             ("price", price[:-1], experiment.PRICE_FEATURES.copy()),
@@ -229,11 +243,13 @@ def evaluate_development(
     include_text: bool = True,
     extra_numeric_columns: tuple[str, ...] = (),
     estimator: str = "logistic",
+    text_logistic_c: float = 1.0,
 ) -> dict:
     """只运行内存原型；失败保留已完成OOF且整体评分为None，不返回或保存模型。"""
     if type(include_text) is not bool or (include_text and extra_numeric_columns):
         raise ValueError("额外数值特征仅允许 include_text=False")
     _check_estimator(estimator, include_text)
+    _check_text_c(text_logistic_c, include_text)
     frame = validate_samples(samples, extra_numeric_columns=extra_numeric_columns)
     folds = make_folds(
         frame,
@@ -263,7 +279,13 @@ def evaluate_development(
         "estimator": estimator,
         "classifier_parameters": deepcopy(experiment.TREE_PARAMETERS)
         if estimator == "hist_gradient_boosting"
-        else {"C": 1.0, "max_iter": 2000, "random_state": 0, "solver": "lbfgs", "l1_ratio": 0.0},
+        else {
+            "C": float(text_logistic_c),
+            "max_iter": 2000,
+            "random_state": 0,
+            "solver": "lbfgs",
+            "l1_ratio": 0.0,
+        },
         "text_parameters": deepcopy(TEXT_PARAMETERS) if include_text else None,
         "split": {
             "group_by": "base_nav_date",
@@ -295,7 +317,9 @@ def evaluate_development(
             }
             result["folds"].append(record)
             try:
-                pipeline = build_pipeline(include_text=include_text, estimator=estimator)
+                pipeline = build_pipeline(
+                    include_text=include_text, estimator=estimator, text_logistic_c=text_logistic_c
+                )
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", ConvergenceWarning)
                     pipeline.fit(train[input_columns], train["y_up"])
