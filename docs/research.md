@@ -1297,3 +1297,13 @@ V2EX可见日期没有精确时分，部分回复正文也未返回。追加一�
 因此本轮不据总体准确率直接改成逐基金模型，也不增加价格参数。后续转向具体基金相关信息：按“这批资料最后一个分化目标日”的规则选定2023年10月18日，保留全部四基金，基础日为10月17日。当日共同上涨概率为0.400794，原归档中110022上涨约0.192%，另外三只不涨。该案例已知结果，仅用于检查标签来源及此前可用的信息，不作为新预测验证；不能从后来的持仓或目标日新闻补造当时依据。
 
 原结果和五份研究账本字节保持不变。[诊断协议](../data/research/daily-price-applicability/protocol.json)、[完整结果](../data/research/daily-price-applicability/result.json)、[核验](../data/research/daily-price-applicability/verification.json)及[后续案例选择](../data/research/daily-price-applicability/followup-case.json)保存在本地忽略目录。本轮没有增加模型、改写标签或计算新的前向成绩。
+
+## 分化案例来源核对：净值一致，原因尚未确认
+
+110022在2023年10月17日、18日的单位净值经新浪日期查询核对为3.652、3.659，与原归档一致，涨幅约0.192%。查询入口来自[新浪历史净值页](https://stock.finance.sina.com.cn/fundInfo/view/FundInfo_LSJZ.php?symbol=110022)的实际页面脚本，复用requests及BeautifulSoup，只请求这两天。第二供应商一致不等于两个独立上游来源，也没有证明净值当时何时公布。
+
+[三季报原文](https://static.cninfo.com.cn/finalpage/2023-10-25/1218142190.PDF)列明送出日期为2023年10月25日。因此其中调仓和持仓信息不能回填到10月17日。搜索返回的论坛列表只有月日，无法确定年份；中期报告正文读取超时，未继续重试。本轮没有取得可用于该截止日的投资者观点，也没有确认基金分化的原因。
+
+两次搜索和五个网页／HTTP读取位置共保存35条搜索结果、两条诊断证据及失败原文，重复结果保留。新浪默认页和搜索摘要意外带回2026年净值，仅留在原始响应，不进入训练或评分。原净值、实验、标注与既有账本记录未修改；没有训练、调整概率或新增预测。
+
+本轮不继续围绕这个已知结果补找“解释”，下一批转回跨平台话题小样本，按新增观点及语境选择来源。[协议](../data/research/fund-divergence-context/protocol.json)、实际请求、原始返回和[核验](../data/research/fund-divergence-context/verification.json)保存在本地研究目录；这些是来源诊断，不是预测效果。
