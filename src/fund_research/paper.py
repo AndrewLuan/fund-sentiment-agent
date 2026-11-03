@@ -4,6 +4,7 @@ PaperStore 使用 SQLite 事务和调用方提供的净值快照，不访问网�
 FundRules 保存假设费率、开放日和确认周期；未知公司行为会使报告标为暂定。
 submit_order 冻结资金或份额；advance 仅以提交后取得的指定日净值推进状态；
 report 是只读估值。金额使用 Decimal，时间必须带时区。
+收益记录在权益或已取得的共同净值日期变化时追加，现金策略的零收益也保留日期。
 """
 
 from __future__ import annotations
@@ -265,6 +266,11 @@ class PaperStore:
             for r in rows
         ):
             raise ValueError("invalid or future NAV observation")
+        latest_dates = {}
+        for row in rows:
+            code = row["fund_code"]
+            latest_dates[code] = max(latest_dates.get(code, row["nav_date"]), row["nav_date"])
+        valuation_date = str(min(latest_dates.values())) if latest_dates else None
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             ids = [r[0] for r in db.execute("SELECT id FROM accounts")]
@@ -358,12 +364,14 @@ class PaperStore:
                 if snapshot["equity"] is not None:
                     point = dict(
                         observed_at=now.isoformat(),
+                        valuation_date=valuation_date,
                         equity=snapshot["equity"],
                         total_return=snapshot["total_return"],
                     )
                     if (
                         not state["equity_curve"]
                         or state["equity_curve"][-1]["equity"] != point["equity"]
+                        or state["equity_curve"][-1].get("valuation_date") != valuation_date
                     ):
                         state["equity_curve"].append(point)
                 self._save(db, state)

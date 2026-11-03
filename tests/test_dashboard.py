@@ -96,3 +96,30 @@ def test_completed_order_starts_returns(monkeypatch, tmp_path, status, label):
     assert app.dataframe[0].value.iloc[0]["累计收益率"] == "3.00%"
     assert app.dataframe[1].value.iloc[0]["状态"] == label
     assert not any("尚未成交" in x.value for x in app.info)
+
+
+@pytest.mark.parametrize(
+    ("nav_date", "expected"), [("2026-11-03", "尚未开始"), ("2026-11-04", "0.00%")]
+)
+def test_cash_strategy_starts_after_first_nav_day(monkeypatch, tmp_path, nav_date, expected):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps(
+            {
+                "accounts": [
+                    {
+                        "name": "现金策略",
+                        "total_return": 0.0,
+                        "equity_curve": [
+                            {"observed_at": "2026-11-03T13:39:21+00:00", "total_return": 0.0}
+                        ],
+                    }
+                ],
+                "market_data": [{"fund_code": "1", "latest_nav_date": nav_date}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert app.dataframe[0].value.iloc[0]["累计收益率"] == expected

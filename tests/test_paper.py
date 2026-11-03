@@ -7,6 +7,23 @@ import pytest
 from fund_research.paper import PaperStore
 
 
+def test_cash_curve_records_new_nav_days_without_duplicate_refreshes(tmp_path):
+    now = [datetime(2026, 11, 3, 13, tzinfo=timezone.utc)]
+    store = PaperStore(tmp_path / "paper.db", clock=lambda: now[0])
+    store.create_account("cash", "Cash", 100)
+    rows = [dict(fund_code="f", nav_date="2026-11-03", nav=1, observed_at=now[0].isoformat())]
+    store.advance(rows)
+    now[0] = datetime(2026, 11, 4, 13, tzinfo=timezone.utc)
+    store.advance(rows)
+    assert len(store.report("cash", rows)["equity_curve"]) == 1
+    rows.append(dict(fund_code="f", nav_date="2026-11-04", nav=2, observed_at=now[0].isoformat()))
+    store.advance(rows)
+    store.advance(rows)
+    curve = store.report("cash", rows)["equity_curve"]
+    assert [p["valuation_date"] for p in curve] == ["2026-11-03", "2026-11-04"]
+    assert [p["total_return"] for p in curve] == [0, 0]
+
+
 def test_pending_confirmation_payment_and_idempotency(tmp_path):
     now = [datetime(2026, 11, 3, 12, tzinfo=timezone.utc)]
     store = PaperStore(tmp_path / "paper.db", clock=lambda: now[0])

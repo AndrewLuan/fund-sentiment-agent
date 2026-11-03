@@ -77,10 +77,28 @@ def beijing(value):
         return str(value)
 
 
-def started(account):
-    return bool(account.get("positions")) or any(
-        o.get("status") in ("executed", "confirmed", "awaiting_payment", "paid")
-        for o in account.get("orders", [])
+def started(account, market):
+    curve = account.get("equity_curve", [])
+    dates = [m.get("latest_nav_date") for m in market if isinstance(m, dict)]
+    try:
+        start = datetime.fromisoformat(curve[0]["observed_at"].replace("Z", "+00:00"))
+        start_day = (
+            start.astimezone(ZoneInfo("Asia/Shanghai")).date() if start.tzinfo else start.date()
+        )
+        elapsed = (
+            bool(dates)
+            and all(dates)
+            and min(datetime.fromisoformat(d).date() for d in dates) > start_day
+        )
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        elapsed = False
+    return (
+        elapsed
+        or bool(account.get("positions"))
+        or any(
+            o.get("status") in ("executed", "confirmed", "awaiting_payment", "paid")
+            for o in account.get("orders", [])
+        )
     )
 
 
@@ -135,7 +153,7 @@ def render(path):
     else:
         st.subheader("账户收益对照")
         rows, points = [], []
-        if not any(started(a) for a in accounts):
+        if not any(started(a, market) for a in accounts):
             st.info("尚未成交，收益验证尚未开始；当前零收益不是验证结果。")
         for account in accounts:
             name = account.get("name") or account.get("account_id") or "账户"
@@ -145,7 +163,7 @@ def render(path):
                     "初始资金": amount(account.get("initial_cash")),
                     "账户权益": amount(account.get("equity")),
                     "累计收益率": percent(account.get("total_return"))
-                    if started(account)
+                    if started(account, market)
                     else "尚未开始",
                     "最大回撤": percent(account.get("max_drawdown")),
                     "已付费用": amount(account.get("fees_paid")),
@@ -155,7 +173,7 @@ def render(path):
             )
             for point in account.get("equity_curve", []):
                 if (
-                    started(account)
+                    started(account, market)
                     and point.get("observed_at")
                     and point.get("total_return") is not None
                 ):
