@@ -69,6 +69,8 @@ uv run fund-research search-run data/search-draft.json
 
 默认报告含可直接登记的 `search_run`、`source_map` 和既有检查器的 `inspection`。映射中的 `source_index` 是原返回块序号，`search_result_index` 是登记清单序号；无 URL 的错误块对应 `null`，仍完整留在 `raw_response` 中。搜索 `snippet` 保留标题头之后的原始工具片段，含引用与元数据；页面读取的 `snippet` 为空，正文仍在原串，后续按实际阅读范围准备证据。重复 URL 和标题保留，不把有 URL 或清单匹配当作已读正文、独立人群或历史可用性证明。
 
+已观察到的完整两行提示 `Empty search results` / `No results were found for the provided queries` 可作为空搜索交接：`inspection.empty_search_result=true`，来源、结果和映射均为空，原串与哈希保留。仅接受完整提示（LF或CRLF、可选一个末尾换行），不把空白、残缺提示或附加未知文本自动解释为零结果。该格式只适用于搜索参数，不能作为打开网页的返回。调用状态仍需显式声明；空返回不证明全网没有相关讨论，也不应生成“中性”舆情证据。
+
 已识别的前置robots访问提示单列于`inspection.tool_notices`，不并入首条来源标题。有此提示时拒绝`outcome="completed"`；仍有搜索结果的调用应声明`partial`并说明实际访问限制，不能因取得索引片段而声称原站可读。命令不自动重试或更改调用状态。
 
 已保存编号页面时，可用同模块的 `extract_web_excerpt(capture, source_index=0, start_line=10, end_line=17, outcome="completed")` 提取第一来源的L10至L16。部分失败调用仍需显式传入 `outcome="partial", error="实际原因"`。函数复用来源边界和序号映射，拒绝搜索摘要、错误来源、缺行、重复或倒序行号以及不明续行；同一URL的多个返回块仍分别处理。选定范围外的缺行不阻止局部摘录，但整个页面始终不认证为完整正文。

@@ -5,6 +5,7 @@
 其 request-only 输出可由既有 search-run 在临时目录登记，并保持原始返回哈希。
 带前置 robots 提示的返回必须声明部分失败；来源标题纠正但原串、重复和映射保持。
 正文末尾横线与工具分隔符相连时，复用检查器的显式解释，搜索片段保留正文横线。
+完整空搜索提示可按显式状态整理并交给原账本；页面参数不能消费该提示。
 """
 
 import json
@@ -34,6 +35,23 @@ def capture(raw=None, parameters=None):
         "parameters": parameters or {"search_query": [{"q": "基金"}], "response_length": "long"},
         "result": block() if raw is None else raw,
     }
+
+
+def test_completed_empty_search_has_no_sources_and_preserves_capture():
+    raw = "Empty search results\nNo results were found for the provided queries"
+    original = capture(raw)
+    report = prepare_web_capture(original, outcome="completed")
+    assert report["source_map"] == []
+    assert report["inspection"]["empty_search_result"] is True
+    request = SearchRunInput.model_validate(report["search_run"])
+    assert request.results == []
+    assert request.outcome == "completed" and request.error is None
+    assert request.raw_response == raw and request.parameters == original["parameters"]
+    assert request.started_at.isoformat() == original["started_at"]
+    with pytest.raises(ValueError, match="只适用于 search_query"):
+        prepare_web_capture(
+            capture(raw, {"open": [{"ref_id": "https://example.com"}]}), outcome="completed"
+        )
 
 
 def test_interleaved_errors_duplicates_and_unicode_preserve_result_mapping():

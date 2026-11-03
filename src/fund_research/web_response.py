@@ -20,6 +20,8 @@ joined_separators 显式记录此解释及原字符区间；不把普通正文�
 只报告差异，不补写或修改搜索记录。工具样式可以变化，此入口不是通用网页解析器。
 cli 的 inspect-web-response 调用本模块；不联网、执行网页内容、解析时间或写账本。
 结构匹配不证明调用真实性、网页可读性、结果完整召回或历史可用性。
+完整返回若仅为已观察到的两行 Empty search results 提示，保留原串指纹并报告
+empty_search_result 和零来源；空白、残缺或新增文字仍不据此解释为无结果。
 """
 
 import re
@@ -50,6 +52,9 @@ _LEADING_ROBOTS_NOTICE = re.compile(
 _HEADER = re.compile(r"(?P<title>.*?) \((?P<url>https?://[^\r\n]+|)\)\r?\n\Z", re.DOTALL)
 _URL = TypeAdapter(HttpUrl)
 _RESULTS = TypeAdapter(list[SearchResult])
+_EMPTY_SEARCH_RESPONSE = re.compile(
+    r"Empty search results\r?\nNo results were found for the provided queries(?:\r?\n)?"
+)
 
 
 def inspect_web_response(raw_response: str, *, results: list[dict] | None = None) -> dict:
@@ -60,7 +65,8 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
     if len(raw_bytes) > MAX_RAW_RESPONSE_BYTES:
         raise ValueError("raw_response 超过 1 MiB，不能截断后检查")
     citations = list(_CITATION.finditer(raw_response))
-    if not citations:
+    empty_search = _EMPTY_SEARCH_RESPONSE.fullmatch(raw_response) is not None
+    if not citations and not empty_search:
         raise ValueError("未识别完整工具引用格式；保留原串并人工检查")
 
     tool_notices = []
@@ -209,4 +215,6 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
     }
     if inline_identifier_citations:
         report["inline_identifier_citations"] = inline_identifier_citations
+    if empty_search:
+        report["empty_search_result"] = True
     return report

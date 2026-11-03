@@ -9,6 +9,7 @@ CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错�
 未知提示边界拒绝，重新检查旧标题清单报告差异而不改写原记录。
 正文尾横线与工具分隔符相连时，检查唯一来源头、原正文/区间/哈希与解释记录；
 多处长横线仍可能造成歧义，不能通过选择最后一处隐藏候选。
+空搜索只识别完整两行工具提示；原串、哈希与清单审计保持，残缺及正文同文不误判。
 """
 
 import json
@@ -24,10 +25,44 @@ from fund_research.web_response import inspect_web_response
 
 SEP = "-" * 80 + "\n"
 CONFIG = Path(__file__).resolve().parents[1] / "config/project.toml"
+EMPTY_SEARCH = "Empty search results\nNo results were found for the provided queries"
 
 
 def block(title="标题", url="https://example.org/a", body="L0: 正文", ref="sample0"):
     return f"{title} ({url})\n\ue200cite\ue202{ref}\ue201 [wordlim: 200]\n{body}"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("trailing", [False, True])
+def test_exact_empty_search_preserves_raw_hash_and_empty_audit(newline, trailing):
+    raw = EMPTY_SEARCH.replace("\n", newline) + (newline if trailing else "")
+    report = inspect_web_response(raw, results=[])
+    assert report["empty_search_result"] is True
+    assert report["source_count"] == 0 and report["sources"] == []
+    assert report["tool_notices"] == []
+    assert report["results_audit"]["matches"] is True
+    assert report["results_audit"]["expected_url_header_count"] == 0
+    assert report["raw_response_bytes"] == len(raw.encode())
+    assert report["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+    assert report["search_completeness"] == "unverified"
+    mismatch = inspect_web_response(raw, results=[{"url": "https://example.com", "title": "额外"}])
+    assert mismatch["results_audit"]["matches"] is False
+    assert mismatch["results_audit"]["mismatch_indices"] == [0]
+
+
+@pytest.mark.parametrize(
+    "raw", ["", " ", "Empty search results", EMPTY_SEARCH + "more", "prefix" + EMPTY_SEARCH]
+)
+def test_empty_search_does_not_accept_unknown_or_incomplete_text(raw):
+    with pytest.raises(ValueError, match="未识别完整工具引用格式"):
+        inspect_web_response(raw)
+
+
+def test_empty_search_words_inside_body_remain_a_source():
+    raw = block(body=EMPTY_SEARCH)
+    report = inspect_web_response(raw)
+    assert report["source_count"] == 1
+    assert "empty_search_result" not in report
 
 
 def test_multiline_titles_and_long_horizontal_rule_preserve_all_sources():

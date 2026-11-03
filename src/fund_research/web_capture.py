@@ -14,6 +14,8 @@ extract_web_excerpt 复用同一检查器，从单个页面来源按显式半开
 拒绝缺行、重复或倒序行号与不明续行；保留重复内容和空行，仅去行号并统一为LF。
 摘录附原返回和来源片段哈希，不推断作者、日期、正文完整性或材料是否属于评论。
 不认证调用真实性、历史可用性、方法存在性或未来时间，后两项继续由 Ledger 核验。
+检查器识别的完整空搜索提示仅能交给纯搜索参数；生成空 results/source_map，
+调用状态仍由调用者声明，不将提示改写为错误页、网页正文或全网无讨论的证明。
 """
 
 import json
@@ -52,6 +54,8 @@ def prepare_web_capture(
 
     raw = capture.result
     inspection = inspect_web_response(raw)
+    if inspection.get("empty_search_result") and kind != "search":
+        raise ValueError("空搜索提示只适用于 search_query，不能作为页面读取结果")
     if outcome == "completed" and inspection["tool_notices"]:
         raise ValueError("返回含 robots 访问受限提示，不能声明 completed；请保留提示并说明失败范围")
     results, source_map = [], []
