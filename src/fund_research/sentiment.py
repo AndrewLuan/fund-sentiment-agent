@@ -5,6 +5,9 @@
 # 返回单行 CSV 文本及 manifest。态度和恐慌可分别显式为 null，但至少一项已知；
 # 相关性仍必填。各特征只在自身已知项上等权计算，负面比例以已知 polarity < 0
 # 计数，分母不含未知态度；整列未知时 CSV 留空，清单报告各列有效与缺失条数。
+# SnapshotInput.feature_set 默认 basic；dispersion 显式增加 polarity_std，复用 pandas
+# 总体标准差(ddof=0)描述所选态度的离散程度，已知态度少于两条时留空并说明原因。
+# 已知条数仍报告实际输入数；此指标不是独立投资者分歧、估计标准误或预测信号认证。
 # relevance 只汇总、不自动筛选或加权；同一证据不能同时选多个 revision，重复内容若
 # 属于不同 evidence_id 则全部保留。diagnostics 只描述这批样本，不表示独立信息量。
 # 代码库关系：复用 models.Record/Evidence/Method、Pydantic 与 pandas；现有 experiment
@@ -22,7 +25,7 @@ import json
 from datetime import date, datetime, timezone
 from hashlib import sha256
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -66,6 +69,7 @@ class SnapshotInput(Record):
     cutoff_at: AwareDatetime
     annotation_method_id: Nonempty
     feature_method_id: Nonempty
+    feature_set: Literal["basic", "dispersion"] = "basic"
 
     @model_validator(mode="after")
     def selection(self) -> Self:
@@ -127,6 +131,7 @@ def build_snapshot(
     annotation_method_id: str,
     feature_method_id: str,
     generated_at: datetime,
+    feature_set: Literal["basic", "dispersion"] = "basic",
 ) -> dict:
     """返回 csv/manifest；全部来源在截止时可用，否则拒绝导出历史时点特征。"""
     request = SnapshotInput(
@@ -136,6 +141,7 @@ def build_snapshot(
         cutoff_at=cutoff_at,
         annotation_method_id=annotation_method_id,
         feature_method_id=feature_method_id,
+        feature_set=feature_set,
     )
     generated_at = TypeAdapter(AwareDatetime).validate_python(generated_at)
     if request.cutoff_at > generated_at:
@@ -224,6 +230,13 @@ def build_snapshot(
         "polarity_mean": float(values["polarity"].mean()) if known["polarity"] else None,
         "relevance_mean": float(values["relevance"].mean()),
     }
+    feature_columns = FEATURE_COLUMNS.copy()
+    if request.feature_set == "dispersion":
+        feature_columns.append("polarity_std")
+        feature_known_counts["polarity_std"] = int(known["polarity"])
+        row["polarity_std"] = (
+            float(values["polarity"].dropna().std(ddof=0)) if known["polarity"] >= 2 else None
+        )
     csv = pd.DataFrame([row]).to_csv(index=False, lineterminator="\n")
     domains = sorted({item.url.host for item in sources if item.url.host})
     queries = sorted({item.query for item in sources})
@@ -254,7 +267,7 @@ def build_snapshot(
         },
         "code_sha256": sha256(source_bytes).hexdigest(),
         "csv_sha256": sha256(csv.encode("utf-8")).hexdigest(),
-        "feature_columns": FEATURE_COLUMNS.copy(),
+        "feature_columns": feature_columns,
         "latest_source_observed_at": _iso(latest_observed),
         "latest_source_recorded_at": _iso(latest_evidence_recorded),
         "latest_annotation_recorded_at": _iso(latest_annotated),
@@ -272,4 +285,10 @@ def build_snapshot(
             "note": "表达和来源数量不是独立证据数；不同查询字符串数量不是查询执行次数，也不代表全网覆盖。重复内容保留，这些诊断字段不默认入模。",
         },
     }
+    if request.feature_set == "dispersion":
+        manifest["feature_set"] = request.feature_set
+        manifest["feature_parameters"] = {"polarity_std": {"ddof": 0, "min_known": 2}}
+        manifest["diagnostics"]["insufficient_feature_values"] = (
+            ["polarity_std"] if known["polarity"] < 2 else []
+        )
     return {"csv": csv, "manifest": manifest}

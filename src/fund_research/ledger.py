@@ -3,6 +3,8 @@
 Ledger 通过 filelock 序列化本地写入，通过 jsonlines 读取和追加检索、证据、方法、预测、
 结果及实验；不实现数据库、调度器或模型。add_annotation 留存语义标注及修订，
 build_sentiment 固化显式标注生成的 CSV 与来源清单，不推断网页真实性。
+快照可显式选择离散度特征；读取旧快照时，缺少可选选择字段沿用SnapshotInput默认值，
+不回写旧清单，未知选择或缺少必填引用仍由同一模型拒绝。
 add_search_run 追加每次调用者报告的检索，不去重或声称完整召回；可选方法须在执行前登记。
 原始工具字符串 raw_response 原样保存，账本按严格 UTF-8 自行派生 SHA256/字节数并由存储模型
 复核，不接受调用者填入派生值，不把该字符串称为网页原始响应；旧缺字段记录不回填。
@@ -320,7 +322,7 @@ class Ledger:
             saved = self.sentiment_snapshot(identity)
             manifest = saved["result"]["manifest"]
             selection = SnapshotInput.model_validate(
-                {key: manifest.get(key) for key in SnapshotInput.model_fields}
+                {key: manifest[key] for key in SnapshotInput.model_fields if key in manifest}
             )
             if (selection.fund_code, selection.base_nav_date) != (
                 request.fund_code,

@@ -2,6 +2,7 @@
 # fixture 复用 Ledger.add_method 生成真实内容哈希，其他输入均在内存或 tmp_path 中；
 # 测试覆盖晚标注/晚方法拒绝、明确选取 revision、重复表达保留、无标注拒绝、
 # 方法全文绑定和 CSV/manifest 一致性，并检验未知引用、基金及时间约束。
+# 可选离散度验证不同强度、重复权重、缺失与已有加载器交接；默认四列保持不变。
 # 部分标注测试区分显式未知、零值与遗漏字段，检查逐特征分母及整列缺失的CSV交接。
 # 调用 sentiment 的模型、build_snapshot 及既有研究特征加载器；不读取项目 data、
 # 不访问网络、不训练或调用 LLM。
@@ -105,7 +106,9 @@ def test_snapshot_csv_manifest_and_effective_time(case):
 @pytest.mark.parametrize(
     "source", ["annotation", "evidence_observed", "evidence_recorded", "feature_method"]
 )
-def test_late_input_cannot_be_backdated_by_old_publication(case, source):
+@pytest.mark.parametrize("feature_set", ["basic", "dispersion"])
+def test_late_input_cannot_be_backdated_by_old_publication(case, source, feature_set):
+    case["feature_set"] = feature_set
     late = case["cutoff_at"] + timedelta(seconds=1)
     if source == "feature_method":
         case["methods"][1] = case["methods"][1].model_copy(update={"recorded_at": late})
@@ -118,7 +121,9 @@ def test_late_input_cannot_be_backdated_by_old_publication(case, source):
         build_snapshot(**case)
 
 
-def test_one_revision_per_evidence_and_explicit_historical_selection(case):
+@pytest.mark.parametrize("feature_set", ["basic", "dispersion"])
+def test_one_revision_per_evidence_and_explicit_historical_selection(case, feature_set):
+    case["feature_set"] = feature_set
     original = case["annotations"][0]
     revision = original.model_copy(
         update={
@@ -350,3 +355,69 @@ def test_all_unknown_feature_is_blank_and_still_respects_time(case, unknown_fiel
     )
     with pytest.raises(ValueError, match="cutoff_at 之后"):
         build_snapshot(**case)
+
+
+@pytest.mark.parametrize(
+    "scores,expected",
+    [
+        ([-0.2, 0.2], 0.2),
+        ([-1, 1], 1),
+        ([-1, 1, 1], (8 / 9) ** 0.5),
+        ([0, 0, None], 0),
+        ([0, None], None),
+        ([None, None], None),
+    ],
+)
+def test_optional_dispersion_preserves_strength_repeats_and_unknowns(case, scores, expected):
+    from fund_research.experiment import _add_sentiment
+
+    original_annotation, original_evidence = case["annotations"][0], case["evidence"][0]
+    case["annotations"] = [
+        original_annotation.model_copy(
+            update={"annotation_id": f"a{i}", "evidence_id": f"e{i}", "polarity": score}
+        )
+        for i, score in enumerate(scores)
+    ]
+    # 原文相同仍是显式选入的不同证据；聚合不按内容去重。
+    case["evidence"] = [
+        original_evidence.model_copy(update={"evidence_id": f"e{i}"}) for i in range(len(scores))
+    ]
+    case["annotation_ids"] = [item.annotation_id for item in case["annotations"]]
+    basic = build_snapshot(**case)
+    assert basic == build_snapshot(**case, feature_set="basic")
+    assert "feature_set" not in basic["manifest"]
+    result = build_snapshot(**case, feature_set="dispersion")
+    frame = pd.read_csv(io.StringIO(result["csv"]), dtype={"fund_code": str})
+    pd.testing.assert_frame_equal(
+        frame.drop(columns="polarity_std"),
+        pd.read_csv(io.StringIO(basic["csv"]), dtype={"fund_code": str}),
+    )
+    if expected is None:
+        assert pd.isna(frame.loc[0, "polarity_std"])
+    else:
+        assert frame.loc[0, "polarity_std"] == pytest.approx(expected)
+    if scores in ([-0.2, 0.2], [-1, 1]):
+        assert frame.loc[0, "negative_share"] == 0.5
+        assert frame.loc[0, "polarity_mean"] == 0
+    manifest = result["manifest"]
+    diagnostics = manifest["diagnostics"]
+    known = sum(score is not None for score in scores)
+    assert diagnostics["evidence_count"] == len(scores)
+    assert diagnostics["feature_known_counts"]["polarity_std"] == known
+    assert diagnostics["feature_missing_counts"]["polarity_std"] == len(scores) - known
+    assert diagnostics["insufficient_feature_values"] == (["polarity_std"] if known < 2 else [])
+    assert manifest["feature_parameters"] == {"polarity_std": {"ddof": 0, "min_known": 2}}
+    assert manifest["feature_set"] == "dispersion"
+    samples = pd.DataFrame(
+        {"fund_code": [case["fund_code"]], "base_nav_date": [pd.Timestamp(case["base_nav_date"])]}
+    )
+    joined, features = _add_sentiment(samples, frame)
+    assert "polarity_std" in features
+    pd.testing.assert_series_equal(joined["polarity_std"], frame["polarity_std"])
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("feature_set", [None, "unknown"])
+def test_unknown_or_null_feature_selection_rejected(case, feature_set):
+    with pytest.raises(ValidationError):
+        build_snapshot(**case, feature_set=feature_set)

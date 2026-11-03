@@ -287,3 +287,8 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 日更研究已有252日合并频率，但运行时只有需要训练产物的`model-predict`。新增`frequency-predict`只补这一交接：净值与获取时间检查复用`ledger.validate_history`，下一条净值标签和预热复用`experiment.build_features`，按日期等权统计调用pandas的groupby/mean。共同基金窗口检查避免输入缺失悄悄改变参照；没有新增训练器、依赖或自动采用流程。旧冻结研究脚本不改写，说明见[近期上涨频率](usage.md#直接计算近期上涨频率)。
 
 来源正文的尾部横线与工具分隔符连成更长横线时，原检查器会拒绝整批返回。修复仍复用`web_response`的标准正则、来源头校验和原串哈希，仅在没有独立边界时补唯一相连候选及显式解释；`prepare_web_capture`直接继承结果，搜索片段保留正文横线。未新增网站解析器或依赖。离线测试保留普通长横线、多候选拒绝、重复与CRLF；旧真实原串的重解析另外保存，旧账本不回写。
+
+
+## 所选态度的可选离散度
+
+原聚合只提供均值及负面比例，无法区分均值和符号比例相同、态度强度不同的分布。`SnapshotInput.feature_set="dispersion"` 只增加可选列及计算参数清单，离散度直接复用 pandas [`Series.std(ddof=0)`](https://pandas.pydata.org/docs/reference/api/pandas.Series.std.html)。已知态度少于两条时显式留空；保留重复、时间检查、标注修订、方法源码绑定和原训练加载器。默认 basic 仍是原四列，旧清单使用输入模型默认值读取，不改写历史。没有新增统计框架、依赖、填补器或自动采用流程；CLI 拒绝混合不同特征集，避免 concat 静默补列。

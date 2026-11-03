@@ -1,7 +1,7 @@
 # 功能概述：验证正式预测固定舆情快照及标注版本，并按实际账本时间拒绝迟到依赖。
 # 主要职责：case 用可控时钟登记合成证据、方法、标注、行情和截止后生成的特征快照；
 # _save_snapshot 固定显式 annotation ID。测试覆盖晚聚合允许、晚依赖拒绝、replay
-# 隔离、引用和哈希一致性、显式证据子集、旧记录默认值及跨日幂等重试。
+# 隔离、可选离散度及旧清单缺省兼容、引用和哈希一致性、显式证据子集、旧记录默认值及跨日幂等重试。
 # 代码库关系：组合 models.ForecastInput、sentiment.SnapshotInput 与真实 Ledger；
 # 不训练或加载模型。故障注入只修改 tmp_path 内账本，检验写入失败不产生正式预测。
 # 输入输出与副作用：使用固定日期和合成文本；所有文件限于临时目录，不读取 data、
@@ -22,10 +22,13 @@ from fund_research.models import EvidenceInput, Forecast, ForecastInput
 from fund_research.sentiment import AnnotationInput, SnapshotInput
 
 
-def _save_snapshot(case, *, annotation=None, cutoff=None, feature_method=None, base_date=None):
+def _save_snapshot(
+    case, *, annotation=None, cutoff=None, feature_method=None, base_date=None, feature_set="basic"
+):
     annotation = annotation or case["annotation"]
     return case["store"].build_sentiment(
         SnapshotInput(
+            feature_set=feature_set,
             annotation_ids=[annotation.annotation_id],
             fund_code=annotation.fund_code,
             base_nav_date=base_date or date(2026, 10, 28),
@@ -332,5 +335,39 @@ def test_snapshot_manifest_and_csv_must_agree_with_actual_registered_dependencie
         message = "时间与清单不一致"
     path.write_text(json.dumps(saved) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match=message):
+        store.add_forecast(case["request"], snapshot=case["nav"])
+    assert store.records("predictions") == []
+
+
+@pytest.mark.parametrize("mode", ["forward", "replay"])
+@pytest.mark.parametrize("feature_set", ["basic", "dispersion"])
+def test_forecast_uses_optional_feature_selection_without_rewriting_snapshot(
+    case, mode, feature_set
+):
+    snapshot = _save_snapshot(case, feature_set=feature_set)
+    manifest = snapshot["result"]["manifest"]
+    if feature_set == "basic":
+        assert "feature_set" not in manifest  # 旧快照没有该可选字段。
+    else:
+        assert manifest["feature_set"] == "dispersion"
+        assert "polarity_std" in manifest["feature_columns"]
+    store = case["store"]
+    before = (store.root / "sentiment_snapshots.jsonl").read_bytes()
+    request = case["request"].model_copy(
+        update={"mode": mode, "sentiment_snapshot_ids": [snapshot["snapshot_id"]]}
+    )
+    forecast = store.add_forecast(request, snapshot=case["nav"])
+    assert forecast.sentiment_snapshot_ids == [snapshot["snapshot_id"]]
+    assert (store.root / "sentiment_snapshots.jsonl").read_bytes() == before
+
+
+@pytest.mark.parametrize("feature_set", [None, "unknown"])
+def test_stored_invalid_feature_selection_cannot_create_forecast(case, feature_set):
+    store = case["store"]
+    path = store.root / "sentiment_snapshots.jsonl"
+    saved = json.loads(path.read_text())
+    saved["result"]["manifest"]["feature_set"] = feature_set
+    path.write_text(json.dumps(saved) + "\n")
+    with pytest.raises(ValidationError):
         store.add_forecast(case["request"], snapshot=case["nav"])
     assert store.records("predictions") == []

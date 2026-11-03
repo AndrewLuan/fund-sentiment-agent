@@ -1,5 +1,6 @@
 # 功能概述：使用 Typer CliRunner 验证命令之间的离线交接和研究账本闭环。
 # 主要职责：完整演练方法登记、重复证据保留、带哈希的 replay 预测、结算和隔离评分；
+# 可选特征集贯穿导出及失败实验；同方法不同特征集拒绝混合，不隐式补列。
 # 另验证空基金配置在触网前失败，以及样本不足的实验仍保存失败记录。
 # 代码库关系：调用 fund_research.cli.app，读取仓库 config/project.toml 的空名单设置；
 # 每次命令显式覆盖 --data-dir，全部样例 JSON、CSV、方法和账本只写 pytest 临时目录。
@@ -244,7 +245,8 @@ def test_compare_accepts_saved_wrapper_and_rejects_non_object(tmp_path, invoke):
     assert "JSON 对象" in failure.output
 
 
-def test_cli_annotations_export_and_experiment_provenance(tmp_path, invoke):
+@pytest.mark.parametrize("feature_set", ["basic", "dispersion"])
+def test_cli_annotations_export_and_experiment_provenance(tmp_path, invoke, feature_set):
     """证据到特征的命令交接保留实际登记时间和账本引用，失败实验也可追溯。"""
     from datetime import datetime, timezone
     from zoneinfo import ZoneInfo
@@ -309,6 +311,7 @@ def test_cli_annotations_export_and_experiment_provenance(tmp_path, invoke):
             "cutoff_at": cutoff.isoformat(),
             "annotation_method_id": annotation_method["method_id"],
             "feature_method_id": feature_method["method_id"],
+            "feature_set": feature_set,
         },
     )
     destination = tmp_path / "feature-export"
@@ -342,3 +345,23 @@ def test_cli_annotations_export_and_experiment_provenance(tmp_path, invoke):
     overwrite = invoke("build-sentiment", request_file, "--destination", str(destination))
     assert overwrite.exit_code != 0
     assert len(_successful_json(invoke("records", "sentiment_snapshots"))) == 1
+
+    # 同一方法代码支持两组选项，但同一训练输入不能静默补出缺失列。
+    alternate_request = json.loads(Path(request_file).read_text())
+    alternate_request["feature_set"] = "dispersion" if feature_set == "basic" else "basic"
+    alternate_file = _write_json(tmp_path / "alternate-feature-request.json", alternate_request)
+    alternate = _successful_json(invoke("build-sentiment", alternate_file))
+    before = _successful_json(invoke("records", "experiments"))
+    mixed = invoke(
+        "experiment",
+        nav,
+        "--hypothesis",
+        "合成混合拒绝",
+        "--sentiment-snapshot",
+        snapshot["snapshot_id"],
+        "--sentiment-snapshot",
+        alternate["snapshot_id"],
+    )
+    assert mixed.exit_code == 2
+    assert "不能混合不同特征集" in mixed.output
+    assert _successful_json(invoke("records", "experiments")) == before

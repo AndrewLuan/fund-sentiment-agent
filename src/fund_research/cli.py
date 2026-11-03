@@ -7,6 +7,7 @@ compare 复用 arch 为已有测试预测计算日期块配对区间，不选择
 case-report 读取已保存的开发折预测并复盘成功与失败案例，不重新拟合或读取测试案例。
 forecast-report 复用 Ledger 的评分和最新结算，列出登记预测的原始依据与逐例反馈，不写账本。
 compare-forecasts 读取固定报告，在同组共同案例上比较两个方法，保留未配对原因及输入哈希。
+resolve_sentiment 合并同方法及同特征集的账本快照，避免不同列被 concat 静默补空。
 probability-report 复用同一开发案例校验，按固定概率箱检查置信程度及常数概率参照，
 只输出诊断和输入文件哈希，不改写实验排名、模型概率或历史成绩。
 frequency-predict 复用 frequency 的近期合并上涨频率，读取显式净值文件并交接哈希；
@@ -93,6 +94,11 @@ def resolve_sentiment(ctx: typer.Context, path: Path | None, snapshot_ids: list[
         for key in ("annotation_method_id", "feature_method_id"):
             if len({x[key] for x in manifests}) != 1:
                 raise ValueError("同一特征输入不能混合不同标注或聚合方法版本")
+        if (
+            len({x.get("feature_set", "basic") for x in manifests}) != 1
+            or len({tuple(frame.columns) for frame in frames}) != 1
+        ):
+            raise ValueError("同一特征输入不能混合不同特征集或数值列")
         return pd.concat(frames, ignore_index=True), {
             "kind": "ledger_snapshots",
             "snapshots": [
