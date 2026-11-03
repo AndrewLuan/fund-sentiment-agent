@@ -1,0 +1,36 @@
+# 固定的概率后处理开发实验；使用旧预测，不重新取得净值或训练价格模型。
+[source]
+result = "data/research/daily-price/fit-result.json"
+sha256 = "6d05490fb700f56f531d2a14c6796bdccac210c17d620b170ac87ad204b4cf98"
+expected_cases = 6408
+expected_target_dates = 1602
+fund_codes = ["000001", "000051", "110022", "161725"]
+
+[candidate]
+name = "rolling252_logistic_probability"
+input = "daily_recent252_price"
+transform = "scipy.special.logit"
+clip_epsilon = 0.000001
+recent_target_dates = 252
+C = 1.0
+solver = "lbfgs"
+max_iter = 2000
+random_state = 0
+sample_weight = "equal_target_dates"
+label_cutoff = "target_nav_date < base_nav_date"
+single_class_fallback = "sklearn.dummy.DummyClassifier prior"
+parameter_search = false
+
+[evaluation]
+mode = "development_only"
+status = "development_reuse"
+primary_reference = "matched252_prediction_prior"
+other_references = ["daily_recent252_price", "daily_recent252_prior", "constant_half"]
+block_size = 20
+reps = 2000
+seed = 0
+confidence_level = 0.95
+max_seconds = 120
+auto_adoption = false
+model_exported = false
+independent_validation = false
