@@ -71,6 +71,8 @@ description: 在本项目内使用 Codex 搜集基金相关广域舆情，结合
 
 恢复研究时可读取 `records experiments`、`records predictions` 和 `score` 的结果，决定继续假设、补数据还是结算。方法修改用 `method` 保存新快照并关联父方法；小模型使用 `experiment` 训练、`model-predict` 计算概率。新指标可以由 Codex 编写为数值特征 CSV，交给同一 sklearn 评估入口，避免自行实现训练器与评分函数。
 
+实验较多时，可先用 `experiment-report` 查看已登记的假设、范围、分数与决定，再用 `--experiment-id` 缩小到相关记录。不要因旧结果仍写着首次留出就把它视为现在未见的数据；分类成绩与金融成绩分开。缺少决定字段或方法ID未解析时查原研究文件，不根据 `auto_adoption=false` 补造否决结论。这个只读索引不覆盖尚未登记到实验账本的失败文件，详情见[使用说明](../../../docs/usage.md#已验证与待积累)。
+
 需要把语义判断转为数值时，先按需阅读[标注起点](references/annotation.md)，将实际使用的标注说明登记为方法。`annotate` 保存判断，`build-sentiment` 按显式标注 ID 聚合；聚合方法须包含当前 `src/fund_research/sentiment.py` 全文。优先通过 `--sentiment-snapshot ID` 将账本快照交给实验或推理，保留来源清单。外部 CSV 仍可用于研究，但其时间只属调用者自报。重复表达保留；未知情绪不填零；晚形成的判断不能回填历史时点。
 
 正式预测先明确目标基金、基准/目标净值所属日、信息截止和发布时间。CLI 不会自动推断基金日历；历史演练显式使用 `mode="replay"`，不能冒充前向成绩。训练产物的模型 ID 与账本方法 ID 分开：登记方法时保存模型清单和研究代码，正式预测引用账本返回的 `method_id`。

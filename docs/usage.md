@@ -158,6 +158,17 @@ uv run fund-research experiment data/nav.csv \
 
 ## 已验证与待积累
 
+恢复研究或检查旧假设时，可先读取实验索引：
+
+```sh
+uv run fund-research --data-dir data/research/ledger experiment-report > /tmp/fund-experiments.json
+uv run fund-research --data-dir data/research/ledger experiment-report --experiment-id EXPERIMENT_ID
+```
+
+可重复传入`--experiment-id`，保留账本顺序，未知或重复ID报错。报告按原字段展示假设、评估范围、指标、失败信息和已有决定；逐例预测、原协议等未展开字段列在`detail_fields`中，需继续查原实验。输入指纹覆盖全部传入实验和方法记录，不只覆盖所选ID；没有写入、训练或评分。
+
+`recorded_decisions`为空表示相关字段未记录，不代表候选已经拒绝；`auto_adoption=false`单独放在`controls`。方法ID未找到时保留`not_found`，不猜测模型产物ID与账本方法的关系。原评估状态只是历史声明，不会因再次查看变成独立验证。不同任务或样本的指标不可直接排名，分类准确率不是基金预测准确率。索引只覆盖所读账本，不扫描研究目录里尚未登记的失败文件。
+
 本地离线测试使用合成行情，覆盖完整 CLI 交接、未来信息拒绝、结果更正、重复请求、时间切分、训练和推理。另用示例基金 `000001` 验证 AKShare 接口，可获取 6032 条记录，末尾净值日期为 2026-10-28；该示例未写入基金配置，未用于实际前向预测。
 
 当前工具具备研究闭环，尚未积累真实前向舆情预测成绩，自动晋升规则未配置。当前不启用日程；确定运行时间后使用 Codex 原生自动化，继续复用这些工具和账本，不另建调度服务。模拟交易尚未接入。

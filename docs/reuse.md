@@ -309,3 +309,7 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 ## 逐段语境的可选保存
 
 已有 `AnnotationInput.rationale` 保存整体理由，但没有逐段原句及其对象、期限和条件的结构字段。本次直接复用Pydantic嵌套模型及[默认字段机制](https://docs.pydantic.dev/latest/concepts/fields/)，在同一标注中增加可选 `contexts`，沿用原账本追加、修订、CLI Schema和只读报告。只补原句与证据的逐字包含检查；不增加解析器、分类器、依赖或LLM调用。原数值聚合仍明确选取三个分数字段，语境不作为额外样本或隐式特征。
+
+## 已登记实验的只读索引
+
+原`records experiments`展开完整逐例数据，`case-report`只处理单次结果，缺少跨实验恢复入口。`experiment-report`在原Ledger锁内读取实验和方法，复用Pydantic校验及标准JSON指纹，只提取已有字段并列出未展开字段。没有引入实验平台、数据库、训练器或采用策略；原实验和外部决定文件不改写，也不把不同任务的分数拼成排名。

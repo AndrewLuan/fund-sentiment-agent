@@ -4,6 +4,8 @@ Ledger 通过 filelock 序列化本地写入，通过 jsonlines 读取和追加�
 结果及实验；不实现数据库、调度器或模型。add_annotation 留存语义标注及修订，
 可选 contexts 复用标注模型校验原句与绑定证据，保留未知字段及重复；只读报告亦核对
 该引用，不自动补齐说话者、期限或条件，语境不参与已有数值特征计算。
+experiment_report 在同一锁内读取实验与方法，调用 experiment_overview 生成只读索引，
+不展开逐例预测、不跨任务排名、不将未自动采用解释为拒绝。
 build_sentiment 固化显式标注生成的 CSV 与来源清单，不推断网页真实性。
 sentiment_report 在同一锁内展开固定快照的原标注、理由与证据，复用 coverage 汇总
 材料范围；核对 CSV、引用和所选输入截止，不重新聚合或替换为最新标注，不写账本。
@@ -678,6 +680,15 @@ class Ledger:
                 handle.write(b"ledger-write-check")
                 handle.flush()
                 os.fsync(handle.fileno())
+
+    def experiment_report(self, *, experiment_ids: list[str] | None = None) -> dict:
+        """原账本摘要；一次持锁读取保证实验及方法来自同一读取边界。"""
+        from .experiment_overview import summarize_experiments
+
+        with self.lock:
+            return summarize_experiments(
+                self._read("experiments"), self._read("methods"), experiment_ids=experiment_ids
+            )
 
     def forecast_report(self, *, expected_count: int | None = None) -> dict:
         """只读登记预测的成功、失败及待结算案例，复用现有评分口径。"""

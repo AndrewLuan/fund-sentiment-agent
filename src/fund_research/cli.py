@@ -5,6 +5,8 @@ fetch-nav 通过 AKShare 取数，evidence/method/forecast 接收 Codex 提供�
 settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成功或失败记录；
 compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
 case-report 读取已保存的开发折预测并复盘成功与失败案例，不重新拟合或读取测试案例。
+experiment-report 复用 Ledger 的只读研究索引，可按实验ID筛选，保留原范围、分数和
+已有决定；不展开逐例数据、不跨任务合分排名或自动采用方法。
 forecast-report 复用 Ledger 的评分和最新结算，列出登记预测的原始依据与逐例反馈，不写账本。
 sentiment-report 展开固定舆情快照的原标注理由与证据范围，复用账本及 coverage，
 不选择最新修订、不重算历史特征或自动分类材料。
@@ -623,6 +625,16 @@ def forecast_report(ctx: typer.Context, expected_count: int | None = None):
 def records(ctx: typer.Context, kind: str):
     """读取 search_runs、证据、方法、预测、结果、实验、annotations 或 sentiment_snapshots。"""
     output(ledger(ctx).records(kind))
+
+
+@app.command("experiment-report")
+@friendly_errors
+def experiment_report(
+    ctx: typer.Context,
+    experiment_id: Annotated[list[str] | None, typer.Option(help="可重复指定实验ID")] = None,
+):
+    """只读查看已有实验的范围、分数、假设和决定。"""
+    output(ledger(ctx).experiment_report(experiment_ids=experiment_id))
 
 
 @app.command("search-coverage")
