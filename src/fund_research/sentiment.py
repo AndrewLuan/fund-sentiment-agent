@@ -5,6 +5,9 @@
 # 返回单行 CSV 文本及 manifest。态度和恐慌可分别显式为 null，但至少一项已知；
 # 相关性仍必填。各特征只在自身已知项上等权计算，负面比例以已知 polarity < 0
 # 计数，分母不含未知态度；整列未知时 CSV 留空，清单报告各列有效与缺失条数。
+# AnnotationContext 保存可选的原句、说话者、对象、期限、条件及表达类型；
+# AnnotationInput.validate_contexts 核对原句在绑定证据中出现，不认证其语义归属。
+# contexts 缺省为空，保留顺序与重复，不作为额外样本或数值特征；旧记录无需迁移。
 # SnapshotInput.feature_set 默认 basic；dispersion 显式增加 polarity_std，复用 pandas
 # 总体标准差(ddof=0)描述所选态度的离散程度，已知态度少于两条时留空并说明原因。
 # 已知条数仍报告实际输入数；此指标不是独立投资者分歧、估计标准误或预测信号认证。
@@ -29,11 +32,29 @@ from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-from pydantic import AwareDatetime, Field, TypeAdapter, model_validator
+from pydantic import AwareDatetime, Field, TypeAdapter, field_validator, model_validator
 
 from .models import Evidence, FundCode, Method, Nonempty, Probability, Record
 
 FEATURE_COLUMNS = ["negative_share", "panic_mean", "polarity_mean", "relevance_mean"]
+
+
+class AnnotationContext(Record):
+    """单段原句对应的人工语境解释；可空字段不由基金、作者或日期自动补齐。"""
+
+    quote: Nonempty
+    speaker: Nonempty | None = None
+    target: Nonempty | None = None
+    horizon: Nonempty | None = None
+    condition: Nonempty | None = None
+    expression_type: Nonempty | None = None
+
+    @field_validator("quote", "speaker", "target", "horizon", "condition", "expression_type")
+    @classmethod
+    def meaningful_text(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("语境文字不能仅为空白；未知字段使用 null")
+        return value
 
 
 class AnnotationInput(Record):
@@ -46,7 +67,13 @@ class AnnotationInput(Record):
     panic_level: Probability | None
     relevance: Probability
     rationale: Nonempty
+    contexts: list[AnnotationContext] = Field(default_factory=list)
     supersedes_id: Nonempty | None = None
+
+    def validate_contexts(self, content: str) -> None:
+        """仅认证逐字引用存在，不做标准化、去重、语言转换或语义推断。"""
+        if any(context.quote not in content for context in self.contexts):
+            raise ValueError("标注语境的 quote 必须逐字出现在绑定证据 content 中")
 
     @model_validator(mode="after")
     def known_signal(self) -> Self:
@@ -184,6 +211,7 @@ def build_snapshot(
         if annotation.evidence_id not in by_evidence:
             raise ValueError(f"证据不存在：{annotation.evidence_id}")
         item = by_evidence[annotation.evidence_id]
+        annotation.validate_contexts(item.content)
         if item.related_funds and request.fund_code not in item.related_funds:
             raise ValueError("证据相关基金列表不包含请求基金")
         if annotation.recorded_at < max(

@@ -4,6 +4,7 @@
 # 方法全文绑定和 CSV/manifest 一致性，并检验未知引用、基金及时间约束。
 # 可选离散度验证不同强度、重复权重、缺失与已有加载器交接；默认四列保持不变。
 # 部分标注测试区分显式未知、零值与遗漏字段，检查逐特征分母及整列缺失的CSV交接。
+# 语境测试核对逐字引用、未知字段和重复保留，并确认它不改变聚合样本及数值。
 # 调用 sentiment 的模型、build_snapshot 及既有研究特征加载器；不读取项目 data、
 # 不访问网络、不训练或调用 LLM。
 
@@ -21,6 +22,36 @@ import fund_research.sentiment as sentiment_module
 from fund_research.ledger import Ledger
 from fund_research.models import Evidence
 from fund_research.sentiment import Annotation, AnnotationInput, SnapshotInput, build_snapshot
+
+
+def test_context_preserves_duplicates_without_changing_features(case):
+    before = build_snapshot(**case)
+    data = case["annotations"][0].model_dump()
+    quote = case["evidence"][0].content
+    data["contexts"] = [{"quote": quote, "speaker": "发言者", "horizon": None}] * 2
+    case["annotations"] = [Annotation.model_validate(data)]
+    after = build_snapshot(**case)
+    assert after == before
+    assert len(case["annotations"][0].contexts) == 2
+    assert case["annotations"][0].contexts[0].horizon is None
+
+
+def test_snapshot_rejects_context_quote_from_other_source(case):
+    data = case["annotations"][0].model_dump()
+    data["contexts"] = [{"quote": "这不是所选证据的文字"}]
+    case["annotations"] = [Annotation.model_validate(data)]
+    with pytest.raises(ValueError, match="逐字出现在绑定证据"):
+        build_snapshot(**case)
+
+
+@pytest.mark.parametrize(
+    "field", ["quote", "speaker", "target", "horizon", "condition", "expression_type"]
+)
+def test_context_rejects_blank_instead_of_unknown(case, field):
+    data = case["annotations"][0].model_dump()
+    data["contexts"] = [{"quote": "原句", field: " \n"}]
+    with pytest.raises(ValidationError, match="不能仅为空白"):
+        Annotation.model_validate(data)
 
 
 @pytest.fixture

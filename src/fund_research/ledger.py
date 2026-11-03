@@ -2,6 +2,8 @@
 
 Ledger 通过 filelock 序列化本地写入，通过 jsonlines 读取和追加检索、证据、方法、预测、
 结果及实验；不实现数据库、调度器或模型。add_annotation 留存语义标注及修订，
+可选 contexts 复用标注模型校验原句与绑定证据，保留未知字段及重复；只读报告亦核对
+该引用，不自动补齐说话者、期限或条件，语境不参与已有数值特征计算。
 build_sentiment 固化显式标注生成的 CSV 与来源清单，不推断网页真实性。
 sentiment_report 在同一锁内展开固定快照的原标注、理由与证据，复用 coverage 汇总
 材料范围；核对 CSV、引用和所选输入截止，不重新聚合或替换为最新标注，不写账本。
@@ -238,6 +240,7 @@ class Ledger:
             if request.evidence_id not in evidence or request.method_id not in methods:
                 raise ValueError("标注须引用已登记的证据和方法")
             source = evidence[request.evidence_id]
+            request.validate_contexts(source.content)
             if source.related_funds and request.fund_code not in source.related_funds:
                 raise ValueError("标注基金与证据已登记的相关基金不一致")
             now = self.clock()
@@ -337,6 +340,7 @@ class Ledger:
                 if annotation.evidence_id not in evidence:
                     raise ValueError(f"舆情快照引用的证据不存在：{annotation.evidence_id}")
                 source = evidence[annotation.evidence_id]
+                annotation.validate_contexts(source.content)
                 if source.related_funds and selection.fund_code not in source.related_funds:
                     raise ValueError("舆情快照的证据相关基金与请求不一致")
                 if annotation.recorded_at < max(source.observed_at, source.recorded_at):

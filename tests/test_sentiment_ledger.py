@@ -8,6 +8,7 @@
 # 全部进入聚合。篡改测试只破坏 tmp_path 中的记录，确认读取拒绝且不自动修复。
 # sentiment_report 测试混合原文范围、缺失日期、重复材料、旧修订及只读 CLI；
 # 损坏引用或截止不被概览统计静默过滤，报告不重新调用聚合器。
+# 可选语境通过真实追加、重读和修订保存；原句不匹配时拒绝写入或报告，旧记录不迁移。
 # 输入输出与副作用：仅使用合成文本、固定时间和 pytest 临时目录；不读取项目 data，
 # 不访问网络、不调用 LLM、不训练模型，不依赖 sleep 或异步时序。
 
@@ -84,6 +85,71 @@ def _snapshot_request(case, annotations, *, cutoff=None):
         annotation_method_id=case["annotation_method"].method_id,
         feature_method_id=case["feature_method"].method_id,
     )
+
+
+def test_context_revision_roundtrip_and_legacy_retry(case):
+    store = case["store"]
+    old = store.add_annotation(case["request"])
+    # 模拟新增字段前的真实格式；默认空语境不能破坏幂等身份。
+    path = store.root / "annotations.jsonl"
+    legacy = old.model_dump(mode="json")
+    legacy.pop("contexts")
+    path.write_text(json.dumps(legacy) + "\n")
+    legacy_bytes = path.read_bytes()
+    assert store.add_annotation(case["request"]) == old
+    assert path.read_bytes() == legacy_bytes
+    saved = store.build_sentiment(_snapshot_request(case, [old]))
+    snapshot_bytes = (store.root / "sentiment_snapshots.jsonl").read_bytes()
+    case["clock"][0] += timedelta(minutes=1)
+    data = case["request"].model_dump()
+    data.update(
+        supersedes_id=old.annotation_id,
+        contexts=[
+            {
+                "quote": "快跑",
+                "speaker": "原帖发言者",
+                "target": "合成基金",
+                "horizon": None,
+                "condition": None,
+                "expression_type": "退出表达",
+            }
+        ],
+    )
+    revision = store.add_annotation(AnnotationInput.model_validate(data))
+    reopened = Ledger(store.root, clock=lambda: case["clock"][0])
+    assert reopened.add_annotation(AnnotationInput.model_validate(data)) == revision
+    assert path.read_bytes().startswith(legacy_bytes)
+    assert (store.root / "sentiment_snapshots.jsonl").read_bytes() == snapshot_bytes
+    assert (
+        reopened.sentiment_report(saved["snapshot_id"])["cases"][0]["annotation"]["contexts"] == []
+    )
+    new_snapshot = reopened.build_sentiment(_snapshot_request(case, [revision]))
+    report = reopened.sentiment_report(new_snapshot["snapshot_id"])
+    assert report["cases"][0]["annotation"]["contexts"] == data["contexts"]
+
+
+def test_bad_context_quote_does_not_write(case):
+    data = case["request"].model_dump()
+    data["contexts"] = [{"quote": "其他文章原句"}]
+    store = case["store"]
+    before = {p: p.read_bytes() for p in store.root.glob("*.jsonl")}
+    with pytest.raises(ValueError, match="逐字出现在绑定证据"):
+        store.add_annotation(AnnotationInput.model_validate(data))
+    assert {p: p.read_bytes() for p in store.root.glob("*.jsonl")} == before
+
+
+def test_report_rejects_damaged_context_without_rewriting(case):
+    store = case["store"]
+    annotation = store.add_annotation(case["request"])
+    saved = store.build_sentiment(_snapshot_request(case, [annotation]))
+    path = store.root / "annotations.jsonl"
+    row = json.loads(path.read_bytes())
+    row["contexts"] = [{"quote": "不存在的引文"}]
+    path.write_text(json.dumps(row) + "\n")
+    before = {p: p.read_bytes() for p in store.root.glob("*.jsonl")}
+    with pytest.raises(ValueError, match="逐字出现在绑定证据"):
+        store.sentiment_report(saved["snapshot_id"])
+    assert {p: p.read_bytes() for p in store.root.glob("*.jsonl")} == before
 
 
 def test_partial_annotation_roundtrip_and_revision_do_not_fill_old_snapshot(case):

@@ -300,6 +300,8 @@ uv run fund-research schema sentiment
 
 Codex 根据 Schema 填写标注 JSON，使用 `annotate data/annotation.json` 登记。输入引用证据、基金和标注方法，包含 `polarity`（−1 至 1）、`panic_level`、`relevance`（后两项 0 至 1）及依据；登记时间由账本产生，不能在输入里指定。相同请求返回已有记录；修订须通过 `supersedes_id` 指向旧标注，旧版保留。
 
+需要保留逐段判断时，可加 `contexts` 列表。每项必须填写逐字出现在绑定证据中的 `quote`，可选 `speaker`、`target`、`horizon`、`condition`、`expression_type`；未知字段留空或填 `null`，不要从基金目标自动补成“明天”。例如原句确为“回本就卖”时，可将 `condition` 写为“回本后”，期限仍未知。字段保存 Codex 的解释，引用存在不认证说话者、语义或成交。登记、聚合和 `sentiment-report` 都核对引用；语境顺序与重复保留，但不增加聚合样本、改变分数或自动转换成特征。旧记录缺少该字段时按空列表读取，不改写原文件。
+
 `polarity` 和 `panic_level` 可以分别显式为 `null`，但至少一项须有数值，两字段都不能省略；`relevance` 仍为必填数值。这样可以保留已明确的情绪维度，而不为未知维度编造中性分数。两项均无法判断时只保存原证据。依据中说明未知原因；作者没有给出次日预测本身不构成情绪未知。
 
 `build-sentiment data/feature-request.json --destination data/features/example` 接受显式 `annotation_ids`、基金、基准净值日期、截止时间和两个方法 ID。导出目录必须不存在；省略 `--destination` 时仍把 CSV 全文和清单保存在 `sentiment_snapshots` 账本。若导出文件失败，命令返回非零和已经保存的快照 ID，可以继续从账本恢复。

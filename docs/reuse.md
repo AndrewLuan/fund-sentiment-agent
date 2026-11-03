@@ -305,3 +305,7 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 已有价格训练入口使用行情特征，缺少对已保存概率及随后结果的滚动后处理。新增[研究适配器](../autoresearch/classic-261028-2237/run_rolling_probability_research.py)只补训练窗口和结果交接：`scipy.special.logit`变换概率，`sklearn.linear_model.LogisticRegression`拟合固定正则的映射，`DummyClassifier`给出同窗口频率和单类别回退。评分、日期块比较、独占运行及JSON检查均复用项目入口，没有新估计器、优化器或依赖。
 
 这不是对冻结价格模型调用`CalibratedClassifierCV`：输入是逐日重新训练的模型留下的概率，当前实验只学习其共同映射。[sklearn官方说明](https://scikit-learn.org/stable/modules/calibration.html)要求注意校准数据与基础训练数据的关系，并指出Brier同时反映校准与区分能力。本实验严格使用较早结束的标签，但全部案例已被开发使用，结果不能声称独立校准有效；见[实验结果](research.md#根据已结束预测滚动修正概率)。
+
+## 逐段语境的可选保存
+
+已有 `AnnotationInput.rationale` 保存整体理由，但没有逐段原句及其对象、期限和条件的结构字段。本次直接复用Pydantic嵌套模型及[默认字段机制](https://docs.pydantic.dev/latest/concepts/fields/)，在同一标注中增加可选 `contexts`，沿用原账本追加、修订、CLI Schema和只读报告。只补原句与证据的逐字包含检查；不增加解析器、分类器、依赖或LLM调用。原数值聚合仍明确选取三个分数字段，语境不作为额外样本或隐式特征。
