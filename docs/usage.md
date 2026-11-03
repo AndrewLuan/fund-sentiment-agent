@@ -8,6 +8,7 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 |---|---|
 | `status` | 读取 TOML，显示基金、运行限制和账本目录 |
 | `fetch-nav --fund-code CODE --destination data/nav-DATE.csv` | 通过 AKShare 获取官方单位净值的东财转载数据；不修改监控名单，不覆盖已有文件 |
+| `frequency-predict data/nav.csv` | 用最近252个已结束目标日计算合并上涨频率，输出窗口和概率；不训练价格模型或登记预测 |
 | `fetch-events --fund-code CODE --destination data/events-DATE` | 只请求一次分红送配事件页，保存字节与来源清单；失败保留部分内容 |
 | `audit-nav data/nav.csv --event-directory DIR --start-date DATE --end-date DATE --destination DIR` | 将指定日期内的净值与本地事件来源关联，不改动净值或预测目标 |
 | `schema search` / `schema evidence` / `schema forecast` | 输出 JSON Schema；Codex 据此准备输入 JSON |
@@ -105,6 +106,20 @@ uv run fund-research inspect-web-response data/search-draft.json > data/source-i
 基准日期是目标前一个适用估值日，可以尚未公布；日期需由 Codex 根据基金资料确定，当前程序不会把 A 股日历套给所有基金。程序拒绝已知存在中间净值日期的记录，但不能仅从缺少某日数据推断那天不是估值日。取数结果的 `observed_at` 只是本次采集时间，不能证明历史某刻已可用。
 
 同一方法、基金、目标日期、运行模式只登记一次；相同请求返回旧记录，改变概率等字段会报错。方法改进登记新方法后进入独立比较，不覆盖旧预测。历史演练用 `mode="replay"`，评分始终与真实前向记录分开。
+
+## 直接计算近期上涨频率
+
+研究结果仍支持保留频率基线时，可直接运行以下只读命令，无需训练价格模型：
+
+```bash
+uv run fund-research frequency-predict data/nav.csv --lookback-dates 252
+```
+
+输入仍须包含 `fund_code,nav_date,unit_nav,observed_at,source`。基金集合来自这个文件，不会写入监控配置。所有基金须有相同最新净值日期，所选窗口内每个目标日期须覆盖全部基金且收益起点一致；窗口不足或日期错位直接报错，不缩短窗口或忽略缺失基金。可显式传带时区的 `--information-cutoff`，默认当前时间；所有获取时间必须不晚于截止。事后下载的历史资料不能回填获取时间以冒充当时可用。
+
+默认取目标日期严格早于共同最新净值日期的最近252日，沿用历史日更研究的五行特征预热、下一条已记录净值涨跌标签和按目标日期等权统计。零收益算不涨；最新基础日已经实现的涨跌也不进入窗口，以保持原研究口径。输出给每只基金相同的合并上涨频率，另存窗口日期、样本数、上涨标签数和代码／输入哈希。单一类别窗口允许返回0或1，这只是样本经验频率，不表示未来确定性。
+
+该命令不读取舆情、不登记预测、不生成模型、不启用日程。`calculation_id`标识算法与参数，不是账本`method_id`；正式预测仍需先登记方法，再明确目标估值日、截止和依据。获取时间校验不认证历史公布版本或估值日历完整性，历史输入上的计算也不构成真实前向成绩。
 
 ## 结果与研究反馈
 

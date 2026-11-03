@@ -9,6 +9,8 @@ forecast-report 复用 Ledger 的评分和最新结算，列出登记预测的�
 compare-forecasts 读取固定报告，在同组共同案例上比较两个方法，保留未配对原因及输入哈希。
 probability-report 复用同一开发案例校验，按固定概率箱检查置信程度及常数概率参照，
 只输出诊断和输入文件哈希，不改写实验排名、模型概率或历史成绩。
+frequency-predict 复用 frequency 的近期合并上涨频率，读取显式净值文件并交接哈希；
+输出窗口与概率，不创建模型、账本预测或日程，不从空配置选择基金。
 search-run 登记实际检索调用及可见结果，evidence 可引用具体结果序号；不另写搜索器。
 inspect-web-response 只读检查已保存工具字符串的来源边界和可选结果清单，不登记或改写账本。
 prepare-web-capture 复用同一检查器，将四字段工具封装转为检索草稿和来源序号映射；
@@ -663,6 +665,30 @@ def evidence_coverage(
             evidence_ids=evidence_id,
         )
     )
+
+
+@app.command("frequency-predict")
+@friendly_errors
+def frequency_predict(
+    nav: Path,
+    lookback_dates: Annotated[int, typer.Option(min=1, help="最近已结束目标日期数")] = 252,
+    information_cutoff: Annotated[
+        str | None, typer.Option(help="带时区的信息截止，默认现在")
+    ] = None,
+):
+    """从显式净值表计算近期合并频率，不训练模型或登记正式预测。"""
+    from .frequency import predict_frequency
+
+    payload = nav.read_bytes()
+    result = predict_frequency(
+        pd.read_csv(BytesIO(payload), dtype={"fund_code": str}),
+        lookback_dates=lookback_dates,
+        information_cutoff=datetime.fromisoformat(information_cutoff)
+        if information_cutoff
+        else None,
+    )
+    result["data_snapshot_sha256"] = sha256(payload).hexdigest()
+    output(result)
 
 
 @app.command("model-predict")
