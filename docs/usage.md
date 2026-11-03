@@ -74,6 +74,14 @@ uv run fund-research search-run data/search-draft.json
 
 `uv run fund-research inspect-web-response data/search.json` 接收含 `raw_response` 的 JSON，也可直接读取保存过的单条检索记录。可选 `results` 会与原串中有 URL 的来源标题逐项比较；重复保留，不检查摘要。检查成功输出 `sources` 的原字符串字符区间 `[start, end)`、各块哈希及 `results_audit`。清单不匹配时正常输出 `matches=false` 和差异位置；这些位置可能包含漏项导致的后续错位，不等于缺失条数。没有提供清单时 `results_audit=null`。
 
+审阅长返回前，可将草稿交给此命令，先查看不含正文的来源清单，避免整份草稿中的`raw_response`和长摘要占满显示窗口：
+
+```bash
+uv run fund-research inspect-web-response data/search-draft.json > data/source-inspection.json
+```
+
+`source_count`包含无URL错误块；传入草稿含`results`时，`results_audit.expected_url_header_count`给出有URL来源数。数量从完整JSON读取，不从终端可见行数估计。来源清单用于定位，选样仍需读取相应原始片段；若分批阅读，记录已审阅的`source_index`范围。只看前一段不能据此声称整批无合格候选。已有`prepare-web-capture`报告也包含相同`inspection`，无需重复解析或重新搜索。此步骤用于冻结前核对审阅结论，旧记录发现差异仍另存更正。
+
 入口只支持本项目已观察到的 Codex 网页工具文本格式。它识别工具引用与来源头，支持多行标题，保留缺 URL 的错误块；不把正文长横线直接当来源分界。多个可能边界、未知格式、坏 URL 或超过1 MiB会非零退出，保留原文件人工核对。字符区间不是字节偏移，输入换行和 Unicode 均原样参与哈希。
 
 正文中已观察到的完整 ASCII 数字引用标记单列为 `body_numeric_citations`，包含所属 `source_index`、原样 `numeric_text` 与字符区间；重复保留，不增加来源数，也不将数字解释为已核验事实。标题或工具引用元数据中的额外标记、残缺或其他未知引用格式仍报错；行首数字引用未作为正文格式支持，避免与来源引用混淆。
