@@ -3,6 +3,9 @@
 inspect_web_response 复用标准正则、SHA256 和 Pydantic URL/结果契约，识别当前
 已观察到的“标题(URL)、工具引用、正文”格式；不按正文横线直接分割。多行标题
 不设行数上限，来源顺序及重复保留，缺 URL 的错误块单列。字节上限复用 models。
+开头已观察到的 robots 访问提示按明确前缀及分隔符单列为 tool_notices，保留提示、
+分隔符的原字符区间和提示哈希，不计作来源或混入首标题；未知提示边界报错。
+仅在返回开头识别此格式，正文中的同类文字保持原样，不据提示执行重试或访问。
 正文内已观察到的数字引用单列为 body_numeric_citations，保留字符区间及重复，
 不作为来源边界或解释为数值事实；只接受来源引用行之后的完整 ASCII 数字标记。
 引用之间若有多个可能分隔符、缺失边界或未知格式则报错，不能认证无歧义的解析。
@@ -23,6 +26,16 @@ _CITATION = re.compile(r"^\ue200cite\ue202[^\r\n\ue201]+\ue201[^\r\n]*", re.MULT
 _MARKER_START = re.compile(r"\ue200cite\ue202")
 _BODY_NUMERIC_CITATION = re.compile(r"\ue200cite\ue202(?P<number>[0-9]+)\ue201")
 _SEPARATOR = re.compile(r"(?<!-)-{80}(?!-)\r?\n")
+_ROBOTS_PREFIX = re.compile(
+    r"\ABlocked by robots\.txt\r?\nThe following domains cannot be accessed"
+)
+_DOMAIN_TEXT = r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?"
+_LEADING_ROBOTS_NOTICE = re.compile(
+    r"\A(?P<message>Blocked by robots\.txt\r?\n"
+    r"The following domains cannot be accessed \(non-retryable error\): "
+    rf"(?P<domains>{_DOMAIN_TEXT}(?:, {_DOMAIN_TEXT})*))"
+    r"(?P<separator>-{80}(?!-)\r?\n)"
+)
 _HEADER = re.compile(r"(?P<title>.*?) \((?P<url>https?://[^\r\n]+|)\)\r?\n\Z", re.DOTALL)
 _URL = TypeAdapter(HttpUrl)
 _RESULTS = TypeAdapter(list[SearchResult])
@@ -39,6 +52,24 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
     if not citations:
         raise ValueError("未识别完整工具引用格式；保留原串并人工检查")
 
+    tool_notices = []
+    first_source_start = 0
+    notice = _LEADING_ROBOTS_NOTICE.match(raw_response)
+    if notice:
+        first_source_start = notice.end()
+        tool_notices.append(
+            {
+                "kind": "robots_blocked",
+                "message": notice["message"],
+                "declared_domains": notice["domains"].split(", "),
+                "raw_character_span": list(notice.span("message")),
+                "separator_character_span": list(notice.span("separator")),
+                "raw_notice_sha256": sha256(notice["message"].encode("utf-8")).hexdigest(),
+            }
+        )
+    elif _ROBOTS_PREFIX.match(raw_response):
+        raise ValueError("未识别 robots 访问提示边界；保留原串并人工检查")
+
     boundaries = []
     for previous, current in zip(citations, citations[1:]):
         candidates = list(_SEPARATOR.finditer(raw_response, previous.end(), current.start()))
@@ -49,7 +80,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
     sources = []
     body_numeric_citations = []
     for index, citation in enumerate(citations):
-        start = boundaries[index - 1].end() if index else 0
+        start = boundaries[index - 1].end() if index else first_source_start
         end = boundaries[index].start() if index < len(boundaries) else len(raw_response)
         header = raw_response[start : citation.start()]
         match = _HEADER.fullmatch(header)
@@ -113,6 +144,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
         "raw_response_bytes": len(raw_bytes),
         "source_count": len(sources),
         "sources": sources,
+        "tool_notices": tool_notices,
         "body_numeric_citations": body_numeric_citations,
         "results_audit": audit,
         "coverage_scope": "supplied_tool_string_only",

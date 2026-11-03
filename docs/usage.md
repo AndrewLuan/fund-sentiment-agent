@@ -68,6 +68,8 @@ uv run fund-research search-run data/search-draft.json
 
 默认报告含可直接登记的 `search_run`、`source_map` 和既有检查器的 `inspection`。映射中的 `source_index` 是原返回块序号，`search_result_index` 是登记清单序号；无 URL 的错误块对应 `null`，仍完整留在 `raw_response` 中。搜索 `snippet` 保留标题头之后的原始工具片段，含引用与元数据；页面读取的 `snippet` 为空，正文仍在原串，后续按实际阅读范围准备证据。重复 URL 和标题保留，不把有 URL 或清单匹配当作已读正文、独立人群或历史可用性证明。
 
+已识别的前置robots访问提示单列于`inspection.tool_notices`，不并入首条来源标题。有此提示时拒绝`outcome="completed"`；仍有搜索结果的调用应声明`partial`并说明实际访问限制，不能因取得索引片段而声称原站可读。命令不自动重试或更改调用状态。
+
 已保存编号页面时，可用同模块的 `extract_web_excerpt(capture, source_index=0, start_line=10, end_line=17, outcome="completed")` 提取第一来源的L10至L16。部分失败调用仍需显式传入 `outcome="partial", error="实际原因"`。函数复用来源边界和序号映射，拒绝搜索摘要、错误来源、缺行、重复或倒序行号以及不明续行；同一URL的多个返回块仍分别处理。选定范围外的缺行不阻止局部摘录，但整个页面始终不认证为完整正文。
 
 返回保留URL、标题、获取时间、半开行区间和原返回／来源片段／摘录的三个哈希。`content` 只去掉L编号和其后的一个分隔空格，并统一行分隔为LF；空行和重复文字保留。网页工具文字不是原始HTML。作者、发布时间、引用关系、视频元数据还是评论正文仍需人工核对；输出不直接写账本或生成标签。
@@ -82,9 +84,11 @@ uv run fund-research search-run data/search-draft.json
 uv run fund-research inspect-web-response data/search-draft.json > data/source-inspection.json
 ```
 
-`source_count`包含无URL错误块；传入草稿含`results`时，`results_audit.expected_url_header_count`给出有URL来源数。数量从完整JSON读取，不从终端可见行数估计。来源清单用于定位，选样仍需读取相应原始片段；若分批阅读，记录已审阅的`source_index`范围。只看前一段不能据此声称整批无合格候选。已有`prepare-web-capture`报告也包含相同`inspection`，无需重复解析或重新搜索。此步骤用于冻结前核对审阅结论，旧记录发现差异仍另存更正。
+`source_count`包含无URL错误来源块，但不包含单列的`tool_notices`；传入草稿含`results`时，`results_audit.expected_url_header_count`给出有URL来源数。数量从完整JSON读取，不从终端可见行数估计。来源清单用于定位，选样仍需读取相应原始片段；若分批阅读，记录已审阅的`source_index`范围。只看前一段不能据此声称整批无合格候选。已有`prepare-web-capture`报告也包含相同`inspection`，无需重复解析或重新搜索。此步骤用于冻结前核对审阅结论，旧记录发现差异仍另存更正。
 
 入口只支持本项目已观察到的 Codex 网页工具文本格式。它识别工具引用与来源头，支持多行标题，保留缺 URL 的错误块；不把正文长横线直接当来源分界。多个可能边界、未知格式、坏 URL 或超过1 MiB会非零退出，保留原文件人工核对。字符区间不是字节偏移，输入换行和 Unicode 均原样参与哈希。
+
+返回开头已观察到的两行robots提示及其80个横线分隔符可以单独识别。`tool_notices`保留提示原文、声明域名、提示及分隔符的字符区间、提示哈希；后续来源区间仍指向完整原串。它只描述工具返回，不认证原站政策。正文中的同文不移除，未知提示边界报错。旧清单曾把提示合入首标题时，重新检查会报告标题差异，原账本不变；不能将这次本地重新解析登记成新搜索。
 
 正文中已观察到的完整 ASCII 数字引用标记单列为 `body_numeric_citations`，包含所属 `source_index`、原样 `numeric_text` 与字符区间；重复保留，不增加来源数，也不将数字解释为已核验事实。标题或工具引用元数据中的额外标记、残缺或其他未知引用格式仍报错；行首数字引用未作为正文格式支持，避免与来源引用混淆。
 

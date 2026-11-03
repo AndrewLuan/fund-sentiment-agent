@@ -5,6 +5,8 @@
 额外引用仍拒绝，避免通过忽略异常标记掩盖来源漏项。
 模糊分隔符及未知格式应失败；结果比较只核对标题/URL，不冒充正文与全网完整性。
 CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错误的非零退出。
+前置 robots 提示与首标题分开，CRLF/字符区间可还原原串；正文同文不移除，
+未知提示边界拒绝，重新检查旧标题清单报告差异而不改写原记录。
 """
 
 import json
@@ -81,6 +83,64 @@ def test_error_without_url_is_kept_outside_expected_url_results():
     assert result["source_count"] == 2
     assert result["results_audit"]["expected_url_header_count"] == 1
     assert result["results_audit"]["matches"] is True
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_leading_robots_notice_preserves_offsets_and_audits_old_title(newline):
+    message = (
+        "Blocked by robots.txt\n"
+        "The following domains cannot be accessed (non-retryable error): a.example, b.example"
+    ).replace("\n", newline)
+    separator = SEP.replace("\n", newline)
+    source = block(title="多行\n标题😀").replace("\n", newline)
+    raw = message + separator + separator.join([source, source])
+    old_results = [
+        {
+            "url": "https://example.org/a",
+            "title": message + separator + "多行" + newline + "标题😀",
+        },
+        {"url": "https://example.org/a", "title": "多行" + newline + "标题😀"},
+    ]
+    result = inspect_web_response(raw, results=old_results)
+    assert result["source_count"] == 2
+    assert [s["title"] for s in result["sources"]] == ["多行" + newline + "标题😀"] * 2
+    assert result["results_audit"]["mismatch_indices"] == [0]
+    assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+    notice = result["tool_notices"][0]
+    assert notice["declared_domains"] == ["a.example", "b.example"]
+    assert raw[slice(*notice["raw_character_span"])] == message
+    assert raw[slice(*notice["separator_character_span"])] == separator
+    assert notice["raw_notice_sha256"] == sha256(message.encode()).hexdigest()
+    for item in result["sources"]:
+        assert raw[slice(*item["raw_character_span"])] == source
+        assert item["raw_block_sha256"] == sha256(source.encode()).hexdigest()
+
+
+def test_robots_words_in_body_are_not_reclassified_as_tool_notice():
+    body = "L0: Blocked by robots.txt\nL1: The following domains cannot be accessed"
+    raw = block(body=body)
+    result = inspect_web_response(raw)
+    assert result["tool_notices"] == []
+    assert raw[slice(*result["sources"][0]["raw_character_span"])] == raw
+
+
+def test_robots_phrase_in_multiline_article_title_is_not_a_tool_notice():
+    title = "Blocked by robots.txt\n是文章标题"
+    result = inspect_web_response(block(title=title))
+    assert result["tool_notices"] == []
+    assert result["sources"][0]["title"] == title
+
+
+@pytest.mark.parametrize("separator", ["\n", "-" * 79 + "\n", "-" * 81 + "\n"])
+def test_unknown_robots_notice_boundary_is_not_absorbed_into_title(separator):
+    raw = (
+        "Blocked by robots.txt\n"
+        "The following domains cannot be accessed (non-retryable error): example.org"
+        + separator
+        + block()
+    )
+    with pytest.raises(ValueError, match="robots 访问提示边界"):
+        inspect_web_response(raw)
 
 
 def test_exact_horizontal_rule_in_body_is_ambiguous_not_silently_split():

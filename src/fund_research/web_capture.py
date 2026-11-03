@@ -3,8 +3,11 @@
 _Capture 复用 Record、AwareDatetime 与 JsonValue 校验真实保存的四字段封装。
 prepare_web_capture 依据 parameters 区分纯搜索与打开/点击，调用现有来源检查器，
 按原序生成 SearchRunInput，并返回原来源序号到 results 序号的显式映射。
-无 URL 的块保留在原文及报告中，不伪造 URL；重复来源不合并。搜索 snippet 是
-标题头之后的原始工具片段（含工具引用和元数据），页面 snippet 留空，正文仍在原串。
+无 URL 的块保留在原文及报告中，不伪造 URL；重复来源不合并。
+已识别的前置 robots 提示由 inspection.tool_notices 单独保留；有提示时不能声明
+completed，调用方须按实际内容声明 partial/failed 并附原因，不自动重试或改写状态。
+搜索 snippet 是标题头之后的原始工具片段（含工具引用和元数据），页面 snippet 留空，
+正文仍在原串。
 调用方必须声明 outcome/error，混合操作、未知格式及不一致状态拒绝，不猜测可读性。
 CLI prepare-web-capture 使用此函数；输出 search_run 可交给既有 search-run 登记。
 extract_web_excerpt 复用同一检查器，从单个页面来源按显式半开行区间提取文字。
@@ -49,6 +52,8 @@ def prepare_web_capture(
 
     raw = capture.result
     inspection = inspect_web_response(raw)
+    if outcome == "completed" and inspection["tool_notices"]:
+        raise ValueError("返回含 robots 访问受限提示，不能声明 completed；请保留提示并说明失败范围")
     results, source_map = [], []
     for source in inspection["sources"]:
         result_index = None

@@ -3,6 +3,7 @@
 合成返回覆盖错误块与重复来源交错、正文数字引用、CRLF及搜索/页面差别；
 坏时间、错误状态和混合工具参数应拒绝。CLI 验证只读整理不创建账本，
 其 request-only 输出可由既有 search-run 在临时目录登记，并保持原始返回哈希。
+带前置 robots 提示的返回必须声明部分失败；来源标题纠正但原串、重复和映射保持。
 """
 
 import json
@@ -75,6 +76,28 @@ def test_all_error_response_can_be_saved_as_failed_without_fabricated_results():
     assert report["source_map"] == [{"source_index": 0, "search_result_index": None}]
     with pytest.raises(ValueError, match="无 URL"):
         prepare_web_capture(capture(raw), outcome="completed")
+
+
+def test_robots_notice_requires_partial_and_preserves_search_results():
+    prefix = (
+        "Blocked by robots.txt\n"
+        "The following domains cannot be accessed (non-retryable error): example.org"
+    )
+    original = capture(prefix + SEP + SEP.join([block(), block()]))
+    saved = deepcopy(original)
+    with pytest.raises(ValueError, match="robots 访问受限提示"):
+        prepare_web_capture(original, outcome="completed")
+    report = prepare_web_capture(original, outcome="partial", error="原站访问受限，仅取得索引片段")
+    assert original == saved
+    assert report["search_run"]["raw_response"] == original["result"]
+    assert report["search_run"]["results"][0]["title"] == "标题"
+    assert report["search_run"]["results"][0] == report["search_run"]["results"][1]
+    assert report["source_map"] == [
+        {"source_index": 0, "search_result_index": 0},
+        {"source_index": 1, "search_result_index": 1},
+    ]
+    assert report["inspection"]["tool_notices"][0]["message"] == prefix
+    assert report["inspection"]["results_audit"]["matches"]
 
 
 @pytest.mark.parametrize(
