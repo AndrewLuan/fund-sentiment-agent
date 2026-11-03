@@ -3,6 +3,7 @@
 fixtures 提供可控时钟、方法与 CSV；测试覆盖证据重复保留、未来信息拒绝、
 pending/结算/更正的追加语义、回放隔离和按日期等权评分。原始来源时间文字
 随证据保存，但不能绕过较晚获取或登记的信息截止检查。
+日期回归覆盖前向、回放与结算入口：拒绝日内/时区/空日期且不追加记录或归档快照。
 依赖 Ledger/Pydantic 与 pytest 的临时目录，所有写入限于测试目录。
 """
 
@@ -161,6 +162,37 @@ def test_hash_mismatch_and_nonadjacent_dates_rejected(setup):
         store.add_forecast(
             request.model_copy(update={"base_nav_date": date(2026, 10, 27)}), snapshot=snapshot
         )
+
+
+@pytest.mark.parametrize("mode", ["forward", "replay"])
+@pytest.mark.parametrize("value", ["2026-10-28T23:30:00", "2026-10-28T00:00:00+08:00", "NaT"])
+def test_invalid_nav_dates_do_not_create_forecasts_or_snapshots(setup, mode, value):
+    store, _, history, snapshot, request = setup
+    invalid = history.tail(1).copy()
+    invalid["nav_date"] = value
+    invalid.to_csv(snapshot, index=False)
+    request = request.model_copy(
+        update={"mode": mode, "data_snapshot_sha256": sha256(snapshot.read_bytes()).hexdigest()}
+    )
+    with pytest.raises(ValueError, match="nav_date 必须"):
+        store.add_forecast(request, snapshot=snapshot)
+    assert store.records("predictions") == []
+    assert not (store.root / "snapshots").exists()
+
+
+@pytest.mark.parametrize("value", ["2026-10-28T23:30:00", "2026-10-28T00:00:00+08:00", "NaT"])
+def test_invalid_nav_dates_do_not_append_settlement(setup, value):
+    store, _, history, snapshot, request = setup
+    prediction = store.add_forecast(request, snapshot=snapshot)
+    store.settle(prediction.prediction_id, history)
+    predictions = (store.root / "predictions.jsonl").read_bytes()
+    outcomes = (store.root / "outcomes.jsonl").read_bytes()
+    invalid = history.tail(1).copy()
+    invalid["nav_date"] = value
+    with pytest.raises(ValueError, match="nav_date 必须"):
+        store.settle(prediction.prediction_id, invalid)
+    assert (store.root / "predictions.jsonl").read_bytes() == predictions
+    assert (store.root / "outcomes.jsonl").read_bytes() == outcomes
 
 
 def test_duplicate_forecast_is_idempotent_and_changed_request_is_rejected(setup):

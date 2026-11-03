@@ -62,6 +62,8 @@
 
 `fund-rotation-analyst` 已提供 `collect_fund_data.py`、分析和报告脚本，其数据入口调用 `akshare.fund_open_fund_info_em(symbol=..., indicator="单位净值走势")`。完整采集器还包含持仓、板块、排名和累计净值 fallback。本项目直接调用同一个底层包，避免携带无关流程，也不把累计净值替换成单位净值。[核验版本](https://github.com/thincat75/fund-rotation-analyst/tree/ae560876ffce4db926b508a3fe5330b1a3531929)
 
+日期适配复用现有`experiment._date_column`及pandas，不另写解析器。原取数适配和账本直接使用`.dt.date`，会丢弃输入的日内时间或时区，账本还可能放过字符串`NaT`。现在先执行与实验相同的非空、无时区、午夜校验，再转换日期；`market.py`仅在规范非空净值表时按需导入该函数，事件页下载不因此加载实验模块。该复用不触发训练或网络调用。
+
 AKShare 源码核验版本为 `68f2977203a07d5b3e82d747904f2afb0dc525fc`，实际安装版为 1.20.2；源码和已安装接口的取数路径均已检查。接口提供净值所属日，未提供历史首次公布时间。一次示例 `000001` 取数返回 6032 条记录，末尾净值日期 2026-10-28，获取时刻 2026-10-28T14:11:52Z。该结果验证数据接口可达，不代表历史数据在各个预测截止时已可见。[AKShare 核验版本](https://github.com/akfamily/akshare/tree/68f2977203a07d5b3e82d747904f2afb0dc525fc)
 
 WealthAgent 源码中的 `FundPaperEngine` 继承通用模拟引擎，包含 JSON 状态保存、基金成本和风控配置。它是模拟账户的候选实现，不能把“源码存在”记作“已验证可用”。当前优先完成预测闭环；后续如需要模拟交易，再核验申赎时间、确认净值、费用和状态恢复。[基金 API](https://github.com/hkwuks/WealthAgent/blob/main/backend/api/fund_quant.py)、[模拟账户源码](https://github.com/hkwuks/WealthAgent/blob/main/backend/fund_quant/paper/paper_engine.py)

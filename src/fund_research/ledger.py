@@ -17,7 +17,9 @@ score 按方法和目标日期加权，分别报告准时、迟到、回放及�
 forecast_report 在同一文件锁内读取预测、最新结算与 score，输出原始依据、引用和
 逐例对错／平方误差；未结算项保留未知，结算更正只改变新报告，不改写历史记录。
 CLI 调用本模块；models 定义领域约束，market 生成规范历史行情，experiment 返回
-可存档研究结果。本地文件锁要求使用同一数据根目录；它不提供远端多主写入支持。
+可存档研究结果。validate_history 复用 experiment._date_column 的日期契约，拒绝
+日内时间、时区与解析后的空日期，再转为 date；预测和结算不静默截断日期字段。
+本地文件锁要求使用同一数据根目录；它不提供远端多主写入支持。
 """
 
 import json
@@ -38,6 +40,7 @@ from filelock import FileLock
 from pydantic import AwareDatetime, TypeAdapter
 from sklearn.metrics import accuracy_score, brier_score_loss, mean_absolute_error
 
+from .experiment import _date_column
 from .models import (
     Evidence,
     EvidenceInput,
@@ -71,7 +74,7 @@ def validate_history(history: pd.DataFrame, now: datetime) -> pd.DataFrame:
         raise ValueError("基金代码必须是六位字符串，读 CSV 时保留前导零")
     if data[list(columns)].isna().any().any():
         raise ValueError("行情必要字段不能缺失")
-    data["nav_date"] = pd.to_datetime(data["nav_date"], errors="raise").dt.date
+    data["nav_date"] = _date_column(data["nav_date"], "nav_date").dt.date
     # pandas 的 utc=True 会把无时区输入当 UTC，先逐项拒绝该歧义。
     stamps = data["observed_at"].map(pd.Timestamp)
     if any(x.tzinfo is None for x in stamps):

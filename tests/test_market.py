@@ -3,6 +3,7 @@
 # fetch_nav_history 只选择 AKShare 单位净值入口、不用估值或累计净值替代。
 # 代码库关系：使用 pytest、pandas 和 monkeypatch 测试 fund_research.market；
 # 所有基金代码和净值均为接口测试样例，不设置项目目标基金、不生成研究预测。
+# 日期回归案例确认适配层复用实验日期约束，不把时区或日内时刻截断为净值所属日。
 # 输入输出与副作用：固定样例传入 normalize_nav_history；网络入口替换为内存函数，
 # 测试中不得写项目账本、缓存、配置或调用外部 LLM。
 
@@ -65,6 +66,16 @@ def test_bad_source_data_is_not_silently_replaced_or_dropped(raw):
 def test_naive_observation_time_is_rejected():
     with pytest.raises(ValueError, match="timezone-aware"):
         market.normalize_nav_history("000001", pd.DataFrame(), observed_at=datetime(2026, 10, 28))
+
+
+@pytest.mark.parametrize("value", ["2025-01-02T23:30:00", "2025-01-02T00:00:00+08:00", "NaT"])
+def test_nav_timestamp_is_rejected_before_date_truncation(value):
+    raw = pd.DataFrame({"净值日期": [value], "单位净值": [1.0]})
+    with pytest.raises(market.MarketDataError, match="invalid NAV date"):
+        market.normalize_nav_history(
+            "000001", raw, observed_at=datetime(2025, 1, 3, 12, tzinfo=UTC)
+        )
+    assert raw.loc[0, "净值日期"] == value
 
 
 def test_fetch_selects_only_unit_nav_and_records_time_after_response(monkeypatch):

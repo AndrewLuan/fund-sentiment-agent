@@ -12,6 +12,8 @@
 # 输入输出与副作用：fetch_nav_history 会访问东方财富，观察时间取请求完成后的 UTC；
 # nav_date 是净值所属日，observed_at 只是本次获取时间，不能冒充历史发布时间。
 # 空结果保留为空表；缺失或异常值、重复日期显式报错，不填值、不换累计净值或盘中估值；
+# normalize_nav_history 按需复用 experiment._date_column，拒绝带时区、日内时间及空日期，
+# 不先截断再当作日频净值。该调用只校验日期，不训练模型或验证源站历史可用性。
 # 网络异常保留原异常，不在此层增加隐藏重试、缓存、磁盘写入或预测行为。
 # 事件页入口另行返回 failed 清单和已保存字节，最多保存前1MiB；调用方负责存证及非零退出。
 # 仅接受200、text/html与非空响应体，下载成功仍为 downloaded_unparsed；不跟随重定向。
@@ -75,8 +77,10 @@ def normalize_nav_history(
         raise MarketDataError("AKShare response requires unique 净值日期 and 单位净值 columns")
     data = raw.loc[:, ["净值日期", "单位净值"]].copy()
     data.columns = ["nav_date", "unit_nav"]
+    from .experiment import _date_column
+
     try:
-        data["nav_date"] = pd.to_datetime(data["nav_date"], errors="raise").dt.date
+        data["nav_date"] = _date_column(data["nav_date"], "nav_date").dt.date
         data["unit_nav"] = pd.to_numeric(data["unit_nav"], errors="raise").astype(float)
     except (ValueError, TypeError) as exc:
         raise MarketDataError("AKShare contains an invalid NAV date or value") from exc
