@@ -1,0 +1,268 @@
+# 功能概述：只读展示前向模拟账户报告，比较收益、风险与订单。
+# 主要职责：load_report 校验本地 JSON；render 展示账户、收益曲线和预测。
+# 代码库关系：由 Streamlit 命令启动，--report 指向其他流程生成的报告。
+# 输入输出与副作用：每 30 秒重读文件；不写文件、不下单、不请求网络或调用模型。
+import argparse
+import json
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import streamlit as st
+
+
+def load_report(path):
+    try:
+        report = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(report, dict):
+            raise ValueError("报告必须是对象")
+        for key in ("accounts", "warnings", "forecasts"):
+            if key in report and not isinstance(report[key], list):
+                raise ValueError(f"{key} 必须是列表")
+        for item in report.get("forecasts", []):
+            if not isinstance(item, dict):
+                raise ValueError("forecasts 的条目必须是对象")
+        for account in report.get("accounts", []):
+            if not isinstance(account, dict):
+                raise ValueError("accounts 的条目必须是对象")
+            for key in ("positions", "orders", "equity_curve"):
+                value = account.get(key, [])
+                if not isinstance(value, list) or any(not isinstance(x, dict) for x in value):
+                    raise ValueError(f"{key} 必须是对象列表")
+            for point in account.get("equity_curve", []):
+                value = point.get("total_return")
+                if value is not None and (
+                    isinstance(value, bool) or not isinstance(value, (int, float))
+                ):
+                    raise ValueError("收益曲线的 total_return 必须是数字或空值")
+                if point.get("observed_at") is not None and not isinstance(
+                    point["observed_at"], str
+                ):
+                    raise ValueError("收益曲线的 observed_at 必须是字符串")
+        return report, None
+    except FileNotFoundError:
+        return None, "报告尚未生成，请等待前向运行产生报告。"
+    except (OSError, ValueError, UnicodeError) as exc:
+        return None, f"无法读取报告：{exc}"
+
+
+def amount(value):
+    return (
+        f"¥{value:,.2f}"
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+        else "等待 NAV"
+    )
+
+
+def percent(value):
+    return (
+        f"{value:.2%}"
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+        else "等待 NAV"
+    )
+
+
+def beijing(value):
+    if not value:
+        return "未知"
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return (
+            dt.astimezone(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S 北京时间")
+            if dt.tzinfo
+            else value
+        )
+    except (ValueError, AttributeError):
+        return str(value)
+
+
+def started(account):
+    return bool(account.get("positions")) or any(
+        o.get("status") in ("executed", "confirmed", "awaiting_payment", "paid")
+        for o in account.get("orders", [])
+    )
+
+
+def render(path):
+    st.set_page_config(layout="wide")
+    st.title("基金模拟收益")
+    st.caption("模拟订单，不是实盘交易。收益按官方日频净值更新，不是盘中报价。")
+    report, error = load_report(path)
+    if error:
+        st.warning(error)
+        return
+    st.caption(
+        f"报告更新时间：{beijing(report.get('generated_at'))} · 状态：{ {'provisional': '暂定', 'data_error': '数据错误'}.get(report.get('status'), report.get('status') or '未知') }"
+    )
+    warnings = report.get("warnings", [])
+    if report.get("status") == "data_error":
+        detail = report.get("error")
+        st.error(
+            "数据错误："
+            + (str(detail) if detail else "；".join(map(str, warnings)) or "未提供错误详情")
+        )
+    if warnings and report.get("status") != "data_error":
+        st.warning("模拟结果为暂定值，请留意净值时效及交易规则。")
+        with st.expander("查看模拟假设与限制"):
+            for warning in warnings:
+                st.write(str(warning))
+    market = report.get("market_data", [])
+    names = (
+        {item.get("fund_code"): item.get("name") for item in market if isinstance(item, dict)}
+        if isinstance(market, list)
+        else {}
+    )
+
+    def fund(code):
+        return f"{names[code]}（{code}）" if names.get(code) else (code or "未知")
+
+    statuses = {
+        "pending": "待成交",
+        "executed": "已成交",
+        "awaiting_payment": "待到账",
+        "paid": "已到账",
+        "confirmed": "已确认",
+        "cancelled": "已取消",
+    }
+    methods = {
+        "pooled_recent_up_frequency": "近期上涨频率",
+        "codex_context_bounded_adjustment": "舆情调整",
+    }
+    accounts = report.get("accounts", [])
+    if not accounts:
+        st.info("暂无模拟账户数据。")
+    else:
+        st.subheader("账户收益对照")
+        rows, points = [], []
+        if not any(started(a) for a in accounts):
+            st.info("尚未成交，收益验证尚未开始；当前零收益不是验证结果。")
+        for account in accounts:
+            name = account.get("name") or account.get("account_id") or "账户"
+            rows.append(
+                {
+                    "账户": name,
+                    "初始资金": amount(account.get("initial_cash")),
+                    "账户权益": amount(account.get("equity")),
+                    "累计收益率": percent(account.get("total_return"))
+                    if started(account)
+                    else "尚未开始",
+                    "最大回撤": percent(account.get("max_drawdown")),
+                    "已付费用": amount(account.get("fees_paid")),
+                    "现金": amount(account.get("cash")),
+                    "待结算资金": amount(account.get("pending_cash")),
+                }
+            )
+            for point in account.get("equity_curve", []):
+                if (
+                    started(account)
+                    and point.get("observed_at")
+                    and point.get("total_return") is not None
+                ):
+                    points.append(
+                        {
+                            "时间": beijing(point["observed_at"]),
+                            "账户": name,
+                            "累计收益率 (%)": point["total_return"] * 100,
+                        }
+                    )
+        st.dataframe(rows, hide_index=True, width="stretch")
+        if points:
+            st.write("累计收益率对照")
+            st.line_chart(pd.DataFrame(points), x="时间", y="累计收益率 (%)", color="账户")
+        else:
+            st.info("尚无可绘制的收益记录，等待官方净值。")
+        for account in accounts:
+            st.subheader(account.get("name") or account.get("account_id") or "账户")
+            st.write("持仓与官方净值")
+            positions = account.get("positions", [])
+            if positions:
+                st.dataframe(
+                    [
+                        {
+                            "基金": fund(p.get("fund_code")),
+                            "持有份额": p.get("units_exact", p.get("units")),
+                            "可赎回份额": p.get("available_units_exact"),
+                            "单位净值": p.get("nav"),
+                            "净值日期": p.get("nav_date") or "未知",
+                            "持仓市值": amount(p.get("market_value")),
+                        }
+                        for p in positions
+                    ],
+                    hide_index=True,
+                    width="stretch",
+                )
+            else:
+                st.caption("暂无持仓。")
+            st.write("订单（含待成交）")
+            orders = account.get("orders", [])
+            if orders:
+                st.dataframe(
+                    [
+                        {
+                            "基金": fund(o.get("fund_code")),
+                            "方向": {"buy": "买入", "sell": "卖出"}.get(
+                                o.get("side"), o.get("side") or "未知"
+                            ),
+                            "状态": statuses.get(o.get("status"), o.get("status") or "未知"),
+                            "预计执行日期": o.get("execution_date") or "待定",
+                            "金额": o.get("amount") or "待定",
+                            "确认日期": o.get("confirm_date") or "待确认",
+                        }
+                        for o in orders
+                    ],
+                    hide_index=True,
+                    width="stretch",
+                )
+            else:
+                st.caption("暂无订单。")
+    st.subheader("前向预测")
+    forecasts = report.get("forecasts", [])
+    if forecasts:
+        st.dataframe(
+            [
+                {
+                    "基金": fund(f.get("fund_code")),
+                    "目标净值日期": f.get("target_nav_date") or "未知",
+                    "上涨概率": percent(f.get("p_up")),
+                    "方法": methods.get(f.get("method"), f.get("method") or "未知"),
+                    "状态": {"pending": "待验证"}.get(f.get("status"), f.get("status") or "未知"),
+                }
+                for f in forecasts
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+    else:
+        st.info("暂无前向预测。")
+    if isinstance(market, list) and market:
+        st.subheader("行情时效")
+        st.dataframe(
+            [
+                {
+                    "基金": fund(m.get("fund_code")),
+                    "最新净值日期": m.get("latest_nav_date") or "未知",
+                    "获取时间": beijing(m.get("observed_at")),
+                }
+                for m in market
+                if isinstance(m, dict)
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--report", default="data/forward/report.json")
+    args, _ = parser.parse_known_args()
+
+    @st.fragment(run_every=30)
+    def refreshed():
+        render(args.report)
+
+    refreshed()
+
+
+if __name__ == "__main__":
+    main()

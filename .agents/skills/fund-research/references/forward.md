@@ -1,0 +1,31 @@
+# 实际前向运行与模拟账户
+
+用户已选择 FD003096、FD022653、FD023520；六位代码及产品身份见 `config/forward.json`。当前方案为三个独立模拟账户各 100,000 元，北京时间开放日 20:30 开始预测、20:45 截止；08:30 和 22:30 更新净值及结算。原生自动化状态以 Codex 应用中的实际任务为准，配置字段不启动任务。当前会话负责判断，不调用其他 LLM 或嵌套 Agent CLI。
+
+所有当前资料、预测、模拟订单写入 `data/forward`。原 `data/research` 历史研究不变，更不能将本次取得的 2026 年净值回填到旧研究。
+
+## 20:30 预测
+
+1. 读取 `config/forward.json`、本文件和 `config/forward-sentiment-method.md`。检查基金管理人公告中的暂停申赎、费用变更、分红或拆分。无法确认的规则继续标为模拟假设；发现与已冻结规则实质冲突时暂停新指令并报告，不静默重置账户。分红拆分当前不支持，不能宣称已处理事件后的总回报。
+2. 用配置中的 `exchange_calendars` 日历检查今天是否为所有基金开放日。非开放日执行 `forward-refresh` 后结束。日历超出范围或各基金日历不一致时报告错误，不猜测工作日。
+3. 在项目目录执行 `.venv/bin/fund-research forward-cycle`。它实际取得净值、保存快照、确认旧订单、结算旧预测、登记上涨频率基线，并按固定规则产生基线及买入持有模拟申请。缺失当天净值或超过截止时停止新预测；不回填、伪造观察时间或循环重试。`--bootstrap` 只用于已经完成的首次启动，以后不使用。
+4. 读取 `data/forward/cycle-latest.json`，固定其中的 base/target/deadline/snapshot。用当前 Codex 跨平台、小批次采集与三个基金实际投资对象有关的近期材料。新浪财经、知乎、bilibili 是起点；必要时扩展到其他可读入口。保留重复、反对意见、失败和旧日期；搜索摘要与可读正文分开，不将少数文章当作人群比例。
+5. 把实际工具返回及时存入 `data/forward/research/日期/`。复用 `prepare-web-capture` / `inspect-web-response` 和账本 `search-run`、`evidence` 入口。所有通用账本命令显式加 `--data-dir data/forward/ledger`，例如 `.venv/bin/fund-research --data-dir data/forward/ledger records predictions`，不能误写默认研究账本。先用 `--help` 核对具体参数；未知发布时间留空。
+6. 依据已冻结的舆情方法逐基金判断。证据不足则修正为 0 并明确原因；不能为产生订单而调整概率。登记方法及证据后才固定实际 information_cutoff。使用 `Ledger(Path('data/forward/ledger'))`、`add_method` 和 `add_forecast(ForecastInput(...), snapshot=...)` 或相应 CLI；引用原快照 SHA256，目标/基础日期及 deadline 使用第 4 步值，每只基金引用实际证据，mode=forward。没有可引用材料或来不及完成时记录缺失，不能把基线冒充舆情预测。已登记预测不可覆盖；同轮成功部分保留。
+7. 三只舆情预测齐备后，在截止前执行 `.venv/bin/fund-research forward-apply METHOD_ID`。同一目标日只能应用一个方法；重复执行复用既有订单。账户在无交易信号时持有现金或原持仓，这是正常决策。核对 `applications/目标日.json`、`report.json` 和订单状态后才报告成功。
+
+## 净值更新与复盘
+
+08:30 / 22:30 执行 `.venv/bin/fund-research forward-refresh`。它只取得真实数据并推进已存在的订单、结算和报告，不产生新订单。未公布净值继续等待；失败保留旧报告并标错。刷新不代表所有订单已成交。
+
+官方日频净值更新后，分别看次日方向与 Brier 分数、相同日期的候选/频率对照、扣模拟费用后的账户收益。晚间申请使用未来开放日未知净值成交，买入之前的那一段涨跌不能算收益。少量正负案例只提出改进假设；新提示词/特征/非 LLM 模型另存方法，不能回写历史或直接宣称有效。只用已结算且早于当前预测的资料研究改进。
+
+配置中的申购/赎回费和确认/到账周期是有来源与假设的模拟口径；非销售渠道回执。初始本金、名单和交易规则随账户初始化冻结，已有账户改变这些设置会报错。变更需要有记录的迁移或新账户实验，不能删除数据库以隐藏旧收益。当前不处理现金分红、份额拆分及渠道份额舍入，收益始终标为暂定。
+
+## 看板和运行故障
+
+启动只读页面：`.venv/bin/python -m streamlit run src/fund_research/dashboard.py --server.address 127.0.0.1 --server.port 8501 --server.headless true -- --report data/forward/report.json`。
+
+页面地址 `http://127.0.0.1:8501`，每 30 秒重读报告；网页刷新不取行情或下单。它显示最新已取得的日频净值，不提供盘中实时报价。端口已在服务时不重复启动。主机休眠或 Codex 不可运行会影响计划任务；错过 20:45 只记录缺失并更新已有账户，不补造准时预测。
+
+订单、账本和报告在本地持久化，代码及配置在 GitHub 私有仓库；运行数据未上传。出现数据库损坏、规则冲突、事件未处理或数据异常，保留原始文件，报告明确阻塞原因。不得通过删除记录、放宽时间检查或固定假净值消除错误。

@@ -2,7 +2,7 @@
 [project]
 name = "基金舆情研究"
 timezone = "Asia/Shanghai"
-phase = "implementation"
+phase = "forward_paper"
 
 [runtime]
 host = "codex"
@@ -12,16 +12,16 @@ nested_agent_cli = false
 local_non_llm_training = true
 
 [targets]
-# 后续填写六位基金代码，具体份额类别须保持一致。
-fund_codes = []
+# 用户指定的实际前向基金；模拟规则另见 forward.json。
+fund_codes = ["003096", "022653", "023520"]
 horizon = "next_fund_valuation_date"
 target = "official_unit_nav_return"
 
 [schedule]
-enabled = false
-# 空值表示尚未指定；实施时使用北京时间和基金适用日历。
-forecast_time = ""
-evidence_cutoff_time = ""
+enabled = true
+# Codex 原生 heartbeat 已设置；此字段本身不启动任务。
+forecast_time = "20:30"
+evidence_cutoff_time = "20:45"
 
 [research]
 collection = "broad_web"

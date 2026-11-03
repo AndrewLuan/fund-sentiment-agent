@@ -1,0 +1,143 @@
+"""前向频率基线：复用行情校验、频率推理和 Ledger 保存预测与结果。
+
+register_forward_method 固化计算源码；issue_frequency 使用显式基金、目标日、截止
+和快照登记预测，在独立批次锁内复用已有记录；settle_previous 使用新行情结算旧预测。
+调用者提供独立的 Ledger 根目录及真实获取时间，负责选择目标日和取得净值。本模块
+不联网、不推断估值日历、不生成舆情判断；批次失败可能留下已成功登记的记录，重试复用。
+"""
+
+import json
+from datetime import date, datetime
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+from filelock import FileLock
+
+from . import experiment, frequency
+from . import ledger as ledger_module
+from .ledger import Ledger, validate_history
+from .models import Forecast, ForecastInput, Method, Outcome
+
+
+def _protocol(fund_codes: list[str], lookback_dates: int) -> str:
+    if (
+        not fund_codes
+        or len(set(fund_codes)) != len(fund_codes)
+        or any(len(x) != 6 or not x.isdecimal() for x in fund_codes)
+    ):
+        raise ValueError("基金列表无效")
+    if type(lookback_dates) is not int or lookback_dates < 1:
+        raise ValueError("窗口长度无效")
+    return json.dumps(
+        {"fund_codes": sorted(fund_codes), "lookback_dates": lookback_dates}, sort_keys=True
+    )
+
+
+def register_forward_method(
+    ledger: Ledger, *, fund_codes: list[str], lookback_dates: int = 252
+) -> Method:
+    """固化频率及其依赖源码，须在信息截止前调用。"""
+    protocol = _protocol(fund_codes, lookback_dates)
+    files = {
+        Path(m.__file__).name: Path(m.__file__).read_text()
+        for m in (frequency, experiment, ledger_module)
+    }
+    files["forward.py"] = Path(__file__).read_text()
+    files["protocol.json"] = protocol
+    return ledger.add_method(
+        name="pooled_recent_up_frequency", hypothesis="近期上涨频率作为非舆情基线", files=files
+    )
+
+
+def issue_frequency(
+    ledger: Ledger,
+    snapshot: Path,
+    *,
+    fund_codes: list[str],
+    target_nav_date: date,
+    information_cutoff: datetime,
+    deadline: datetime,
+    method_id: str,
+    expected_base_date: date,
+    lookback_dates: int = 252,
+) -> list[Forecast]:
+    """按显式日期登记频率基线；重复的基金、日期、方法返回原预测。"""
+    protocol = _protocol(fund_codes, lookback_dates)
+    now = ledger.clock()
+    if information_cutoff.tzinfo is None or deadline.tzinfo is None or now.tzinfo is None:
+        raise ValueError("时间必须带时区")
+    if information_cutoff > now or information_cutoff > deadline:
+        raise ValueError("截止时间无效")
+    if target_nav_date <= now.astimezone(ZoneInfo("Asia/Shanghai")).date():
+        raise ValueError("目标日期必须晚于登记日期")
+    if expected_base_date >= target_nav_date:
+        raise ValueError("基础日期必须早于目标日期")
+    with FileLock(str(ledger.root / "forward-batch.lock")):
+        methods = {x["method_id"]: Method.model_validate(x) for x in ledger.records("methods")}
+        if method_id not in methods or methods[method_id].recorded_at > information_cutoff:
+            raise ValueError("方法不存在或晚于截止时间")
+        if methods[method_id].files.get("protocol.json") != protocol:
+            raise ValueError("基金集合或窗口与方法协议不一致")
+        prior = {
+            x["fund_code"]: Forecast.model_validate(x)
+            for x in ledger.records("predictions")
+            if x["mode"] == "forward"
+            and x["method_id"] == method_id
+            and x["target_nav_date"] == target_nav_date.isoformat()
+            and x["fund_code"] in fund_codes
+        }
+        if any(x.base_nav_date != expected_base_date for x in prior.values()):
+            raise ValueError("基础日期与已有预测不一致")
+        if len(prior) == len(fund_codes):
+            return [prior[f] for f in fund_codes]
+        payload = Path(snapshot).read_bytes()
+        history = validate_history(pd.read_csv(BytesIO(payload), dtype={"fund_code": str}), now)
+        if set(history.fund_code) != set(fund_codes):
+            raise ValueError("净值快照基金必须与指定列表一致")
+        if (history.observed_at > pd.Timestamp(information_cutoff)).any():
+            raise ValueError("净值获取时间晚于截止时间")
+        if (history.nav_date >= target_nav_date).any():
+            raise ValueError("快照包含目标日或之后的净值")
+        if not history.groupby("fund_code").nav_date.max().eq(expected_base_date).all():
+            raise ValueError("最新净值日期与预期基础日期不一致")
+        result = frequency.predict_frequency(
+            history, lookback_dates=lookback_dates, information_cutoff=information_cutoff
+        )
+        digest = sha256(payload).hexdigest()
+        requests = [
+            ForecastInput(
+                fund_code=p["fund_code"],
+                base_nav_date=p["base_nav_date"],
+                target_nav_date=target_nav_date,
+                information_cutoff=information_cutoff,
+                deadline=deadline,
+                p_up=p["p_up"],
+                method_id=method_id,
+                data_snapshot_sha256=digest,
+                rationale="近期上涨频率基线；未使用舆情",
+            )
+            for p in result["predictions"]
+            if p["fund_code"] not in prior
+        ]
+        for request in requests:
+            prior[request.fund_code] = ledger.add_forecast(request, snapshot=Path(snapshot))
+        return [prior[f] for f in fund_codes]
+
+
+def settle_previous(
+    ledger: Ledger, history: pd.DataFrame, *, before_target_date: date
+) -> list[Outcome]:
+    """结算目标日在指定日期之前且行情包含对应基金的预测；缺失目标净值保持 pending。"""
+    data = validate_history(history, ledger.clock())
+    available = set(data.fund_code)
+    with FileLock(str(ledger.root / "forward-batch.lock")):
+        return [
+            ledger.settle(x["prediction_id"], data)
+            for x in ledger.records("predictions")
+            if x["mode"] == "forward"
+            and date.fromisoformat(x["target_nav_date"]) < before_target_date
+            and x["fund_code"] in available
+        ]

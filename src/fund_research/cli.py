@@ -1,6 +1,8 @@
 """Typer 命令入口，将 Codex 的研究判断连接到现成数据和数值工具。
 
 callback 读取 config/project.toml；status/schema 展示状态与 Pydantic 输入格式；
+forward-cycle/refresh/apply 通过 LiveSession 读显式前向配置，分别登记基线与模拟申请、
+更新真实净值和结算、应用当前Codex已登记舆情预测；独立前向账本不混入历史研究。
 fetch-nav 通过 AKShare 取数，evidence/method/forecast 接收 Codex 提供的材料并固化；
 settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成功或失败记录；
 compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
@@ -34,6 +36,8 @@ challenged/rejected 不写出特征目录，未验证声明原样保留，方法
 fetch-events 仅取得基金事件页；audit-nav 将本地事件来源与指定区间净值关联，保留原始目标。
 只负责参数和文件交接，不自行搜索、不调用 LLM、不创建定时任务。配置路径决定项目根，
 --data-dir 可让演练写到独立输出目录。输入错误以非零退出码返回，输出采用 JSON。
+forward-cycle/forward-refresh/forward-apply 通过 live 模块连接单独前向账本和模拟账户；
+前者登记频率基线，中者只更新行情，后者消费Codex已登记的舆情预测。日程由Codex管理。
 """
 
 import json
@@ -143,11 +147,58 @@ def status(ctx: typer.Context):
         {
             "runtime": settings.runtime.model_dump(),
             "fund_codes": settings.targets.fund_codes,
-            "schedule_enabled": False,
+            "schedule_enabled": settings.schedule.enabled,
             "data_dir": str(ctx.obj["data_dir"]),
             "promotion_policy": settings.evaluation.get("promotion_policy", "not_configured"),
         }
     )
+
+
+def _live_session(ctx, path):
+    from .live import LiveSession, load_live
+
+    selected = path if path.is_absolute() else ctx.obj["root"] / path
+    return LiveSession(load_live(selected), ctx.obj["root"])
+
+
+@app.command("forward-cycle")
+@friendly_errors
+def forward_cycle(
+    ctx: typer.Context,
+    live_config: Path = Path("config/forward.json"),
+    use_snapshot: bool = False,
+    bootstrap: bool = False,
+):
+    """晚间取得净值、登记频率预测及模拟订单；舆情预测另由Codex登记。"""
+    session = _live_session(ctx, live_config)
+    report = session.cycle(fetch=not use_snapshot, bootstrap=bootstrap)
+    output(
+        {
+            "status": report["status"],
+            "report": str(session.root / "report.json"),
+            "handoff": str(session.root / "cycle-latest.json"),
+        }
+    )
+
+
+@app.command("forward-refresh")
+@friendly_errors
+def forward_refresh(ctx: typer.Context, live_config: Path = Path("config/forward.json")):
+    """更新净值、既有预测结算和模拟持仓估值，不产生新订单。"""
+    session = _live_session(ctx, live_config)
+    report = session.refresh()
+    output({"status": report["status"], "report": str(session.root / "report.json")})
+
+
+@app.command("forward-apply")
+@friendly_errors
+def forward_apply(
+    ctx: typer.Context, method_id: str, live_config: Path = Path("config/forward.json")
+):
+    """将已登记的完整舆情前向预测交给模拟账户。"""
+    session = _live_session(ctx, live_config)
+    report = session.apply_sentiment(method_id)
+    output({"status": report["status"], "report": str(session.root / "report.json")})
 
 
 @app.command()

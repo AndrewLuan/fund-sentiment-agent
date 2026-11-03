@@ -2,7 +2,7 @@
 # 主要职责：完整演练方法登记、重复证据保留、带哈希的 replay 预测、结算和隔离评分；
 # 可选特征集贯穿导出及失败实验；同方法不同特征集拒绝混合，不隐式补列。
 # 另验证空基金配置在触网前失败，以及样本不足的实验仍保存失败记录。
-# 代码库关系：调用 fund_research.cli.app，读取仓库 config/project.toml 的空名单设置；
+# 代码库关系：调用 fund_research.cli.app，fixture 独立提供空名单与关闭日程配置；
 # 每次命令显式覆盖 --data-dir，全部样例 JSON、CSV、方法和账本只写 pytest 临时目录。
 # 输入输出与副作用：输入固定历史样例而非真实基金预测；通过 monkeypatch 禁用行情
 # 网络入口，不训练可用模型、不改变配置、不启动定时任务或任何额外 LLM。
@@ -30,11 +30,16 @@ def invoke(tmp_path, monkeypatch):
 
     monkeypatch.setattr(market, "fetch_nav_history", forbid_network)
     runner = CliRunner()
+    config = tmp_path / "config" / "project.toml"
+    config.parent.mkdir()
+    config.write_text(
+        '[project]\nname = "offline fixture"\n[targets]\nfund_codes = []\n[schedule]\nenabled = false\n'
+    )
 
     def call(*arguments):
         return runner.invoke(
             app,
-            ["--config", str(CONFIG), "--data-dir", str(tmp_path / "data"), *arguments],
+            ["--config", str(config), "--data-dir", str(tmp_path / "data"), *arguments],
         )
 
     return call

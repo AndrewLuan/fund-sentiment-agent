@@ -14,6 +14,7 @@ EvidenceProvenance通过可选字段保存SourceAuthor、SourceTime、源帖子I
 不转为published_at或observed_at；引用文字必须在content中出现，但不认证其作者或
 每次出现的位置。指纹由调用者提供，不表示账本自行下载或核验了原文件。
 Settings/load_settings 读取项目 TOML，限制工具只在当前 Codex 内使用非 LLM 能力。
+Schedule 允许记录已授权的Codex日程状态；该字段本身不启动任何后台任务。
 所有时间必须有时区；净值日期与公布时间分开，日期相邻性由结算模块依据输入行情检查。
 本文件无网络和持久化副作用；ledger/cli 使用这些类型，实验结果采用 JSON 字典存档。
 TemporalIntegrity 记录显式的来源时间质疑；check_temporal_integrity 检查嵌套清单中
@@ -291,7 +292,7 @@ class Targets(Record):
 
 
 class Schedule(Record):
-    enabled: Literal[False] = False
+    enabled: bool = False
     forecast_time: str = ""
     evidence_cutoff_time: str = ""
 

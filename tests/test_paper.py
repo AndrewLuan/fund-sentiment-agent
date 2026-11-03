@@ -1,0 +1,286 @@
+"""验证模拟账户的未知价成交、幂等及确认与到账边界。"""
+
+from datetime import datetime, timezone
+
+import pytest
+
+from fund_research.paper import PaperStore
+
+
+def test_pending_confirmation_payment_and_idempotency(tmp_path):
+    now = [datetime(2026, 11, 3, 12, tzinfo=timezone.utc)]
+    store = PaperStore(tmp_path / "paper.db", clock=lambda: now[0])
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate="0.01",
+        redemption_fee_bands=[dict(fee_rate="0.015")],
+        confirmation_sessions=1,
+        redemption_available_sessions=1,
+        redemption_payment_sessions=2,
+    )
+    store.create_account("a", "A", "101")
+    args = dict(
+        account_id="a",
+        request_id="r1",
+        fund_code="f",
+        side="buy",
+        execution_date="2026-11-04",
+        rules=rules,
+        amount="101",
+    )
+    order = store.submit_order(**args)
+    assert store.submit_order(**args)["order_id"] == order["order_id"]
+    with pytest.raises(ValueError):
+        store.submit_order(**dict(args, amount="100"))
+    now[0] = datetime(2026, 11, 4, 13, tzinfo=timezone.utc)
+    history = [dict(fund_code="f", nav_date="2026-11-04", nav="1", observed_at=now[0].isoformat())]
+    store.advance(history)
+    assert store.report("a", history)["orders"][0]["status"] == "executed"
+    with pytest.raises(ValueError):
+        store.submit_order("a", "r2", "f", "sell", "2026-11-05", rules, units="1")
+    now[0] = datetime(2026, 11, 5, 13, tzinfo=timezone.utc)
+    store.advance(history)
+    assert store.report("a", history)["positions"][0]["units"] == 100
+    store.submit_order("a", "r2", "f", "sell", "2026-11-06", rules, units="100")
+    now[0] = datetime(2026, 11, 6, 13, tzinfo=timezone.utc)
+    history.append(
+        dict(fund_code="f", nav_date="2026-11-06", nav="1", observed_at=now[0].isoformat())
+    )
+    store.advance(history)
+    assert store.report("a", history)["cash"] == 0
+    now[0] = datetime(2026, 11, 10, 13, tzinfo=timezone.utc)
+    store.advance(history)
+    assert store.report("a", history)["cash"] == 98.5
+
+
+def test_cutoff_missing_nav_and_atomic_rollback(tmp_path):
+    now = [datetime(2026, 11, 3, 12, tzinfo=timezone.utc)]
+    store = PaperStore(tmp_path / "paper.db", clock=lambda: now[0])
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate="0",
+        redemption_fee_bands=[dict(fee_rate="0")],
+        confirmation_sessions=1,
+        redemption_available_sessions=1,
+        redemption_payment_sessions=1,
+    )
+    store.create_account("a", "A", 100)
+    with pytest.raises(ValueError):
+        store.submit_order("a", "bad", "f", "buy", "2026-11-03", rules, amount=100)
+    store.submit_order("a", "ok", "f", "buy", "2026-11-04", rules, amount=100)
+    now[0] = datetime(2026, 11, 4, 8, tzinfo=timezone.utc)
+    early = dict(
+        fund_code="f", nav_date="2026-11-04", nav=1, observed_at="2026-11-04T06:00:00+00:00"
+    )
+    store.advance([early])
+    assert store.report("a", [early])["orders"][0]["status"] == "pending"
+    with pytest.raises(ValueError):
+        store.advance([dict(early, nav="-1")])
+    assert store.report("a", [])["orders"][0]["status"] == "pending"
+    late = dict(early, observed_at="2026-11-04T07:01:00+00:00")
+    store.advance([late])
+    now[0] = datetime(2026, 11, 5, 8, tzinfo=timezone.utc)
+    store.advance([late])
+    assert store.report("a", [])["equity"] is None
+    now[0] = datetime(2026, 11, 6, 8, tzinfo=timezone.utc)
+    lower = dict(fund_code="f", nav_date="2026-11-06", nav="0.9", observed_at=now[0].isoformat())
+    store.advance([late, lower])
+    report = store.report("a", [late, lower])
+    assert report["equity"] == 90
+    assert report["max_drawdown"] == pytest.approx(-0.1)
+    assert report["provisional"]
+
+
+def test_account_idempotency_and_snapshot_deduplication(tmp_path):
+    now = [datetime(2026, 11, 3, 12, tzinfo=timezone.utc)]
+    store = PaperStore(tmp_path / "paper.db", clock=lambda: now[0])
+    store.create_account("a", "A", 100, {"x": 1})
+    store.create_account("a", "A", "100.0", {"x": 1})
+    assert store.accounts() == ["a"]
+    with pytest.raises(ValueError):
+        store.create_account("a", "B", 100, {"x": 1})
+    store.advance([])
+    now[0] = datetime(2026, 11, 3, 13, tzinfo=timezone.utc)
+    store.advance([])
+    assert len(store.report("a", [])["equity_curve"]) == 1
+
+
+def test_fifo_reservation_fees_and_payment(tmp_path):
+    now = [datetime(2026, 11, 3, 12, tzinfo=timezone.utc)]
+    store = PaperStore(tmp_path / "paper.db", clock=lambda: now[0])
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate="0.01",
+        redemption_fee_bands=[dict(max_days=6, fee_rate="0.015"), dict(fee_rate="0.005")],
+        confirmation_sessions=1,
+        redemption_available_sessions=1,
+        redemption_payment_sessions=2,
+    )
+    store.create_account("a", "A", 202)
+    store.submit_order("a", "b1", "f", "buy", "2026-11-04", rules, amount=101)
+    h = [dict(fund_code="f", nav_date="2026-11-04", nav=1, observed_at="2026-11-04T08:00:00+00:00")]
+    now[0] = datetime(2026, 11, 4, 9, tzinfo=timezone.utc)
+    store.advance(h)
+    with pytest.raises(ValueError):
+        store.submit_order("a", "early", "f", "sell", "2026-11-05", rules, units=1)
+    now[0] = datetime(2026, 11, 5, 9, tzinfo=timezone.utc)
+    store.advance(h)
+    store.submit_order("a", "b2", "f", "buy", "2026-11-06", rules, amount=101)
+    h.append(
+        dict(fund_code="f", nav_date="2026-11-06", nav=1, observed_at="2026-11-06T08:00:00+00:00")
+    )
+    now[0] = datetime(2026, 11, 6, 9, tzinfo=timezone.utc)
+    store.advance(h)
+    now[0] = datetime(2026, 11, 9, 9, tzinfo=timezone.utc)
+    store.advance(h)
+    with pytest.raises(ValueError):
+        store.submit_order("a", "oversell", "f", "sell", "2026-11-10", rules, units=201)
+    store.submit_order("a", "sell", "f", "sell", "2026-11-10", rules, units=150)
+    with pytest.raises(ValueError):
+        store.submit_order("a", "sell2", "f", "sell", "2026-11-10", rules, units=50)
+    h.append(
+        dict(fund_code="f", nav_date="2026-11-10", nav=1, observed_at="2026-11-10T08:00:00+00:00")
+    )
+    now[0] = datetime(2026, 11, 10, 9, tzinfo=timezone.utc)
+    store.advance(h)
+    report = store.report("a", h)
+    assert float(report["orders"][-1]["fee"]) == pytest.approx(1.25)
+    assert report["cash"] == 0
+    with pytest.raises(ValueError):
+        store.submit_order("a", "no-cash", "g", "buy", "2026-11-11", rules, amount=1)
+    assert report["positions"][0]["units"] == 50
+    assert report["pending_cash"] == pytest.approx(148.75)
+
+
+def test_nav_observation_boundaries(tmp_path):
+    now = [datetime(2026, 11, 3, 12, tzinfo=timezone.utc)]
+    store = PaperStore(tmp_path / "paper.db", clock=lambda: now[0])
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate=0,
+        redemption_fee_bands=[dict(fee_rate=0)],
+        confirmation_sessions=1,
+        redemption_available_sessions=1,
+        redemption_payment_sessions=1,
+    )
+    store.create_account("a", "A", 100)
+    store.submit_order("a", "one", "f", "buy", "2026-11-04", rules, amount=100)
+    with pytest.raises(ValueError):
+        store.advance(
+            [
+                dict(
+                    fund_code="f",
+                    nav_date="2026-11-04",
+                    nav=1,
+                    observed_at="2026-11-03T10:00:00+00:00",
+                )
+            ]
+        )
+    with pytest.raises(ValueError):
+        store.advance(
+            [
+                dict(
+                    fund_code="f",
+                    nav_date="2026-11-04",
+                    nav=1,
+                    observed_at="2026-11-04T08:00:00+00:00",
+                )
+            ]
+        )
+    now[0] = datetime(2026, 11, 4, 9, tzinfo=timezone.utc)
+    store.advance(
+        [dict(fund_code="f", nav_date="2026-11-03", nav=1, observed_at="2026-11-03T13:00:00+00:00")]
+    )
+    assert store.report("a", [])["orders"][0]["status"] == "pending"
+
+
+def test_advance_rolls_back_all_accounts_on_mid_transaction_failure(tmp_path, monkeypatch):
+    now = [datetime(2026, 11, 3, 12, tzinfo=timezone.utc)]
+    store = PaperStore(tmp_path / "paper.db", clock=lambda: now[0])
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate=0,
+        redemption_fee_bands=[dict(fee_rate=0)],
+        confirmation_sessions=1,
+        redemption_available_sessions=1,
+        redemption_payment_sessions=1,
+    )
+    for account in ("a", "b"):
+        store.create_account(account, account, 100)
+        store.submit_order(account, "order", "f", "buy", "2026-11-04", rules, amount=100)
+    now[0] = datetime(2026, 11, 4, 9, tzinfo=timezone.utc)
+    history = [dict(fund_code="f", nav_date="2026-11-04", nav=1, observed_at=now[0].isoformat())]
+    original = PaperStore._report_state
+
+    def fail_second(state, history, now):
+        if state["account_id"] == "b":
+            raise RuntimeError("injected failure")
+        return original(state, history, now)
+
+    monkeypatch.setattr(PaperStore, "_report_state", staticmethod(fail_second))
+    with pytest.raises(RuntimeError):
+        store.advance(history)
+    monkeypatch.setattr(PaperStore, "_report_state", staticmethod(original))
+    assert all(
+        store.report(account, history)["orders"][0]["status"] == "pending" for account in ("a", "b")
+    )
+
+
+def test_exact_units_round_trip_and_pending_unit_value(tmp_path):
+    now = [datetime(2026, 11, 3, 12, tzinfo=timezone.utc)]
+    store = PaperStore(tmp_path / "paper.db", clock=lambda: now[0])
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate=0,
+        redemption_fee_bands=[dict(fee_rate=0)],
+        confirmation_sessions=1,
+        redemption_available_sessions=1,
+        redemption_payment_sessions=1,
+    )
+    store.create_account("a", "A", 100)
+    store.submit_order("a", "buy", "f", "buy", "2026-11-04", rules, amount=100)
+    now[0] = datetime(2026, 11, 4, 9, tzinfo=timezone.utc)
+    history = [dict(fund_code="f", nav_date="2026-11-04", nav="3", observed_at=now[0].isoformat())]
+    store.advance(history)
+    report = store.report("a", history)
+    assert report["pending_cash"] == 0
+    assert report["pending_units_value"] == pytest.approx(100)
+    assert report["equity"] == pytest.approx(100)
+    now[0] = datetime(2026, 11, 5, 9, tzinfo=timezone.utc)
+    store.advance(history)
+    units = store.report("a", history)["positions"][0]["units_exact"]
+    store.submit_order("a", "sell", "f", "sell", "2026-11-06", rules, units=units)
+
+
+def test_confirmation_and_redemption_availability_are_separate(tmp_path):
+    now = [datetime(2026, 11, 3, 12, tzinfo=timezone.utc)]
+    store = PaperStore(tmp_path / "paper.db", clock=lambda: now[0])
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate=0,
+        redemption_fee_bands=[dict(max_days=7, fee_rate="0.015"), dict(fee_rate=0)],
+        confirmation_sessions=1,
+        redemption_payment_sessions=7,
+    )
+    store.create_account("a", "A", 100)
+    store.submit_order("a", "b", "f", "buy", "2026-11-04", rules, amount=100)
+    now[0] = datetime(2026, 11, 4, 9, tzinfo=timezone.utc)
+    history = [dict(fund_code="f", nav_date="2026-11-04", nav=1, observed_at=now[0].isoformat())]
+    store.advance(history)
+    now[0] = datetime(2026, 11, 5, 9, tzinfo=timezone.utc)
+    store.advance(history)
+    position = store.report("a", history)["positions"][0]
+    assert position["units_exact"] == "100"
+    assert position["available_units_exact"] == "0"
+    with pytest.raises(ValueError):
+        store.submit_order("a", "too-early", "f", "sell", "2026-11-06", rules, units=100)
+    now[0] = datetime(2026, 11, 6, 9, tzinfo=timezone.utc)
+    assert store.report("a", history)["positions"][0]["available_units_exact"] == "100"
+    store.submit_order("a", "sell", "f", "sell", "2026-11-09", rules, units=100)
+    assert store.report("a", history)["positions"][0]["available_units_exact"] == "0"
+    now[0] = datetime(2026, 11, 9, 9, tzinfo=timezone.utc)
+    history.append(
+        dict(fund_code="f", nav_date="2026-11-09", nav=1, observed_at=now[0].isoformat())
+    )
+    store.advance(history)
+    assert float(store.report("a", history)["orders"][-1]["fee"]) == 1.5

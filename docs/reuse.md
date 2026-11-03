@@ -60,7 +60,7 @@
 | 历史股票新闻标题 | [CMIN 作者档案](https://github.com/BigRoddy/CMIN-Dataset/tree/3f571a53b81d8f3ea7b3afb9877bdbdbeae54c97)、pandas/openpyxl 的表格读取和字符串聚合 | 校验原文件、保留重复，计算固定字面词频并声明日期假设 | 不启动原项目神经网络；标题来源与限制见[历史资料](historical-sentiment.md) |
 | 基金与标题子集关联 | 既有持仓快照选择、标题档案校验、Pydantic 与 pandas 成员筛选 | `title_links.py` 只补快照到明确文件子集的关系及独立时间检查；保留原行引用 | 不增加实体识别、别名库、训练器或自动权重；调用者须说明部分覆盖和档案假设 |
 | 日频原文与价格联合建模 | sklearn [TfidfVectorizer](https://scikit-learn.org/stable/modules/generated/sklearn.feature_extraction.text.TfidfVectorizer.html)、[ColumnTransformer](https://scikit-learn.org/stable/modules/generated/sklearn.compose.ColumnTransformer.html) 及现有价格 Pipeline | 每训练折单独学习字符词表和 IDF，复用原价格预处理、逻辑回归与评分 | 独立研究脚本及合成测试；不引入中文分词、embedding 或外部模型服务，真实效果另行记录 |
-| 基金估值、回测和模拟账户 | 后续评估 [WealthAgent](https://github.com/hkwuks/WealthAgent) 的非 LLM 数据与计算 API | 为所需端点编写薄适配器；接入前检查完整调用链，确认不会启动其 LLM 功能 | GPL-3.0；已读部分源码，未部署、未验证成交或确认规则 |
+| 基金模拟账户与收益看板 | 已评估 [WealthAgent](https://github.com/hkwuks/WealthAgent)，当前采用已有 Ledger/AKShare 加 SQLite、exchange_calendars 与 Streamlit | 新增未来未知净值成交、确认/到账、幂等状态薄适配；不调用 LLM | WealthAgent GPL-3.0 未集成；模拟规则仍有明确假设 |
 | Prompt 与 Skill 的候选优化 | 参考 [GEPA](https://github.com/gepa-ai/gepa) 的“候选—评分—反馈”接口；候选内容当前由 Codex 修改 | 评分函数输出数值和失败案例；项目保存候选内容、父版本与评估结果 | MIT；当前禁用其优化运行入口 |
 | 指标与小模型研究 | 参考 [RD-Agent](https://github.com/microsoft/RD-Agent) 的因子、模型、实验与反馈分工 | Codex 编写或修改候选；本地非 LLM 程序训练、预测和评分 | MIT；当前不启动 `fin_factor`、`fin_model` 或 `fin_quant` |
 
@@ -70,7 +70,7 @@
 
 AKShare 源码核验版本为 `68f2977203a07d5b3e82d747904f2afb0dc525fc`，实际安装版为 1.20.2；源码和已安装接口的取数路径均已检查。接口提供净值所属日，未提供历史首次公布时间。一次示例 `000001` 取数返回 6032 条记录，末尾净值日期 2026-10-28，获取时刻 2026-10-28T14:11:52Z。该结果验证数据接口可达，不代表历史数据在各个预测截止时已可见。[AKShare 核验版本](https://github.com/akfamily/akshare/tree/68f2977203a07d5b3e82d747904f2afb0dc525fc)
 
-WealthAgent 源码中的 `FundPaperEngine` 继承通用模拟引擎，包含 JSON 状态保存、基金成本和风控配置。它是模拟账户的候选实现，不能把“源码存在”记作“已验证可用”。当前优先完成预测闭环；后续如需要模拟交易，再核验申赎时间、确认净值、费用和状态恢复。[基金 API](https://github.com/hkwuks/WealthAgent/blob/main/backend/api/fund_quant.py)、[模拟账户源码](https://github.com/hkwuks/WealthAgent/blob/main/backend/fund_quant/paper/paper_engine.py)
+已评估 WealthAgent [`FundPaperEngine`](https://github.com/hkwuks/WealthAgent/blob/05c87a061aae606f82d2b2e29fcae5c433b01a7d/backend/fund_quant/paper/paper_engine.py)（源码 commit `05c87a061aae606f82d2b2e29fcae5c433b01a7d`）：GPL-3.0，JSON 状态覆盖及坏状态静默返回 None，缺少所需的确认、到账和幂等事务契约，因此未直接集成或复制代码。现有 AKShare、Ledger、sklearn、频率基线和 FileLock 继续复用；新增 exchange_calendars、Streamlit 与标准库 SQLite，以薄适配补齐交易时间和账户状态契约。
 
 GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-Agent 的金融工作流包含自主提案与实现。当前只借鉴接口和实验组织方式，不把它们描述成已有“无需模型 API”模式。只有单独核验过调用链、确认不触发任何 LLM 的纯计算组件，才可进入后续复用清单；本次尚未选定此类组件。[GEPA Skill](https://github.com/gepa-ai/gepa/blob/main/.claude/skills/gepa-optimize-anything/SKILL.md)、[RD-Agent 工作流](https://github.com/microsoft/RD-Agent#-run-the-application)
 

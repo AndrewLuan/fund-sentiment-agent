@@ -171,7 +171,7 @@ uv run fund-research --data-dir data/research/ledger experiment-report --experim
 
 本地离线测试使用合成行情，覆盖完整 CLI 交接、未来信息拒绝、结果更正、重复请求、时间切分、训练和推理。另用示例基金 `000001` 验证 AKShare 接口，可获取 6032 条记录，末尾净值日期为 2026-10-28；该示例未写入基金配置，未用于实际前向预测。
 
-当前工具具备研究闭环，尚未积累真实前向舆情预测成绩，自动晋升规则未配置。当前不启用日程；确定运行时间后使用 Codex 原生自动化，继续复用这些工具和账本，不另建调度服务。模拟交易尚未接入。
+当前已开始积累真实前向舆情预测，尚无结算成绩；自动晋升规则未配置。模拟账户和运行方法见下文。
 
 ## 开发比较与不确定性
 
@@ -712,3 +712,11 @@ result = runner.main(
 其中`runner`仍为已有`run_attitude_research`，`DATA/load/evaluate`由新脚本定义。适配器只在原计算时限内检查返回字典能否以有限JSON数值和UTF-8保存；不能序列化的对象、NaN/Inf或非法编码在合并结果前抛出原异常，由运行器保存任务、方法、预算、耗时和错误。坏结果不作为完成候选保存；合法的部分失败结果仍沿用原行为，保留已完成候选。不要用`default=str`把结构问题变成文本，按含义显式使用`int(...)`或`model_dump(mode="json")`。
 
 把`src/fund_research/research_output.py`及实际调用脚本纳入新方法冻结。旧脚本不会自动获得检查，已完成目录不得重跑或更新哈希。这个入口没有改写锁、时限、结果写入和防重跑规则，也不能保证磁盘故障或进程强制终止时留下失败文件。
+
+## 前向预测与模拟账户
+
+配置在 `config/forward.json`，基金为 003096、022653、023520；三个账户各以 100,000 元起始。20:30 运行 `.venv/bin/fund-research forward-cycle` 获取净值并登记频率预测及模拟订单；Codex 登记完整舆情预测后用 `.venv/bin/fund-research forward-apply METHOD_ID` 交接。`.venv/bin/fund-research forward-refresh` 更新净值、结算及估值，不生成新订单。2026-11-03 已启用每日 20:30 预测和 08:30、22:30 刷新的两个 Codex 任务，均为北京时间；休市只刷新，20:45 后不补造预测。操作细节见[前向运行 Skill](../.agents/skills/fund-research/references/forward.md)。
+
+本地只读看板可用 `.venv/bin/python -m streamlit run src/fund_research/dashboard.py --server.address 127.0.0.1 --server.port 8501 --server.headless true -- --report data/forward/report.json` 启动，每 30 秒读取报告，地址为 `http://127.0.0.1:8501`。它展示最新取得的官方日频净值，不是盘中实时报价；主机和 Codex 必须可运行才能执行计划任务。
+
+模拟假设 T+1 交易日确认、T+2 可赎回、T+7 交易日到账；按配置的原费率、无渠道折扣计算，I 类申购费为零仍待核实。实际申赎限制须另行核对；分红和拆分尚未实现。账户规则冻结，不能通过静默修改配置重置账户。

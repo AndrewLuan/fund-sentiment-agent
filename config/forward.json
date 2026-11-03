@@ -1,0 +1,123 @@
+{
+  "enabled": true,
+  "fund_codes": [
+    {
+      "code": "003096",
+      "user_code": "FD003096",
+      "name": "中欧医疗健康混合C",
+      "rules": {
+        "calendar": "XSHG",
+        "closed_dates": [],
+        "purchase_fee_rate": 0,
+        "redemption_fee_bands": [
+          {
+            "max_days": 7,
+            "fee_rate": 0.015
+          },
+          {
+            "max_days": 30,
+            "fee_rate": 0.0075
+          },
+          {
+            "max_days": 365,
+            "fee_rate": 0.005
+          },
+          {
+            "max_days": 730,
+            "fee_rate": 0.0025
+          },
+          {
+            "max_days": null,
+            "fee_rate": 0
+          }
+        ],
+        "confirmation_sessions": 1,
+        "redemption_payment_sessions": 7,
+        "subscription_allowed": true,
+        "redemption_allowed": true,
+        "redemption_available_sessions": 2
+      },
+      "rule_sources": [
+        "https://www.zofund.com/fundDetail/003096/index.html",
+        "https://pdf.dfcfw.com/pdf/H2_AN202506031683950918_1.pdf"
+      ],
+      "assumptions": [
+        "模拟暂按T+1确认、T+2可赎回、T+7交易日现金可用；不是销售渠道到账承诺。",
+        "模拟按当前配置开放申赎；临时暂停、大额限制和渠道折扣须由日常检查更新。"
+      ]
+    },
+    {
+      "code": "022653",
+      "user_code": "FD022653",
+      "name": "华安黄金ETF联接I",
+      "rules": {
+        "calendar": "XSHG",
+        "closed_dates": [],
+        "purchase_fee_rate": 0,
+        "redemption_fee_bands": [
+          {
+            "max_days": 7,
+            "fee_rate": 0.015
+          },
+          {
+            "max_days": null,
+            "fee_rate": 0
+          }
+        ],
+        "confirmation_sessions": 1,
+        "redemption_payment_sessions": 7,
+        "subscription_allowed": true,
+        "redemption_allowed": true,
+        "redemption_available_sessions": 2
+      },
+      "rule_sources": [
+        "https://www.huaan.com.cn/upload2010/2025/12/16/004549327_c9f7655a-8fea-3829-8bd0-a18e4546040f.pdf"
+      ],
+      "assumptions": [
+        "模拟暂按T+1确认、T+2可赎回、T+7交易日现金可用；不是销售渠道到账承诺。",
+        "模拟按当前配置开放申赎；临时暂停、大额限制和渠道折扣须由日常检查更新。",
+        "I类申购费暂按0模拟；产品概要未列申购费，仍需核对完整销售规则。"
+      ]
+    },
+    {
+      "code": "023520",
+      "user_code": "FD023520",
+      "name": "博时上证科创板人工智能ETF发起式联接A",
+      "rules": {
+        "calendar": "XSHG",
+        "closed_dates": [],
+        "purchase_fee_rate": 0.01,
+        "redemption_fee_bands": [
+          {
+            "max_days": 7,
+            "fee_rate": 0.015
+          },
+          {
+            "max_days": null,
+            "fee_rate": 0
+          }
+        ],
+        "confirmation_sessions": 1,
+        "redemption_payment_sessions": 7,
+        "subscription_allowed": true,
+        "redemption_allowed": true,
+        "redemption_available_sessions": 2
+      },
+      "rule_sources": [
+        "https://www.bosera.com/fund/023520.html"
+      ],
+      "assumptions": [
+        "模拟暂按T+1确认、T+2可赎回、T+7交易日现金可用；不是销售渠道到账承诺。",
+        "模拟按当前配置开放申赎；临时暂停、大额限制和渠道折扣须由日常检查更新。"
+      ]
+    }
+  ],
+  "initial_cash": 100000,
+  "forecast_time": "20:30",
+  "lookback_dates": 252,
+  "buy_threshold": 0.55,
+  "sell_threshold": 0.45,
+  "root": "data/forward",
+  "automation_id": "automation",
+  "refresh_automation_id": "automation-2"
+}

@@ -1,0 +1,182 @@
+"""离线验证前向频率登记的时间边界、幂等与结算。"""
+
+from datetime import date, datetime, timedelta, timezone
+
+import pandas as pd
+import pytest
+
+from fund_research.forward import issue_frequency, register_forward_method, settle_previous
+from fund_research.ledger import Ledger
+
+
+def test_forward_idempotent_and_settlement(tmp_path):
+    now = datetime(2025, 3, 1, 10, tzinfo=timezone.utc)
+    book = Ledger(tmp_path / "forward", clock=lambda: now)
+    method = register_forward_method(book, fund_codes=["000001"], lookback_dates=3)
+    days = pd.date_range("2025-02-09", periods=20)
+    frame = pd.DataFrame(
+        {
+            "fund_code": ["000001"] * len(days),
+            "nav_date": days,
+            "unit_nav": [1 + i * 0.01 for i in range(len(days))],
+            "observed_at": [now.isoformat()] * len(days),
+            "source": ["fixture"] * len(days),
+        }
+    )
+    path = tmp_path / "nav.csv"
+    frame.to_csv(path, index=False)
+    args = dict(
+        fund_codes=["000001"],
+        target_nav_date=date(2025, 3, 2),
+        information_cutoff=now,
+        deadline=now,
+        method_id=method.method_id,
+        lookback_dates=3,
+        expected_base_date=date(2025, 2, 28),
+    )
+    first = issue_frequency(book, path, **args)
+    assert first[0].p_up == 1
+    assert issue_frequency(book, path, **args)[0].prediction_id == first[0].prediction_id
+    assert settle_previous(book, frame, before_target_date=date(2025, 3, 3))[0].status == "pending"
+    book.clock = lambda: now + timedelta(days=2)
+    later = pd.concat(
+        [
+            frame,
+            pd.DataFrame(
+                [
+                    {
+                        "fund_code": "000001",
+                        "nav_date": "2025-03-02",
+                        "unit_nav": 1.3,
+                        "observed_at": (now + timedelta(days=2)).isoformat(),
+                        "source": "fixture",
+                    }
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    outcome = settle_previous(book, later, before_target_date=date(2025, 3, 3))[0]
+    assert outcome.status == "settled"
+    assert outcome.actual_return == pytest.approx(1.3 / 1.19 - 1)
+    assert (
+        settle_previous(book, later, before_target_date=date(2025, 3, 3))[0].outcome_id
+        == outcome.outcome_id
+    )
+
+
+def test_future_cutoff_rejected(tmp_path):
+    now = datetime(2025, 3, 1, 10, tzinfo=timezone.utc)
+    book = Ledger(tmp_path / "forward", clock=lambda: now)
+    with pytest.raises(ValueError, match="截止时间"):
+        issue_frequency(
+            book,
+            tmp_path / "missing.csv",
+            fund_codes=["000001"],
+            target_nav_date=date(2025, 3, 2),
+            information_cutoff=now + timedelta(seconds=1),
+            deadline=now + timedelta(seconds=1),
+            method_id="x",
+            expected_base_date=date(2025, 2, 28),
+        )
+
+
+def test_protocol_and_time_boundaries(tmp_path):
+    now = datetime(2025, 3, 1, 10, tzinfo=timezone.utc)
+    book = Ledger(tmp_path / "forward", clock=lambda: now)
+    method = register_forward_method(book, fund_codes=["000001", "000002"], lookback_dates=3)
+    rows = [
+        {
+            "fund_code": f,
+            "nav_date": d,
+            "unit_nav": 1 + i * 0.01,
+            "observed_at": now.isoformat(),
+            "source": "fixture",
+        }
+        for f in ("000001", "000002")
+        for i, d in enumerate(pd.date_range("2025-02-09", periods=20))
+    ]
+    path = tmp_path / "nav.csv"
+    frame = pd.DataFrame(rows)
+    frame.to_csv(path, index=False)
+    args = dict(
+        fund_codes=["000001", "000002"],
+        target_nav_date=date(2025, 3, 2),
+        information_cutoff=now,
+        deadline=now,
+        method_id=method.method_id,
+        lookback_dates=3,
+        expected_base_date=date(2025, 2, 28),
+    )
+    for change in (
+        {"lookback_dates": 4},
+        {"fund_codes": ["000001"]},
+        {"expected_base_date": date(2025, 2, 27)},
+        {"target_nav_date": date(2025, 3, 1)},
+        {"information_cutoff": now - timedelta(seconds=1)},
+    ):
+        with pytest.raises(ValueError):
+            issue_frequency(book, path, **(args | change))
+    frame[frame.fund_code == "000001"].to_csv(path, index=False)
+    with pytest.raises(ValueError, match="基金"):
+        issue_frequency(book, path, **args)
+    frame.loc[0, "observed_at"] = (now + timedelta(seconds=1)).isoformat()
+    frame.to_csv(path, index=False)
+    with pytest.raises(ValueError, match="未来"):
+        issue_frequency(book, path, **args)
+    frame.loc[0, "observed_at"] = now.isoformat()
+    frame.loc[0, "nav_date"] = "2025-03-02"
+    frame.to_csv(path, index=False)
+    with pytest.raises(ValueError):
+        issue_frequency(book, path, **args)
+    assert not book.records("predictions")
+
+
+def test_partial_batch_retry(tmp_path, monkeypatch):
+    now = datetime(2025, 3, 1, 10, tzinfo=timezone.utc)
+    book = Ledger(tmp_path / "forward", clock=lambda: now)
+    funds = ["000001", "000002"]
+    method = register_forward_method(book, fund_codes=funds, lookback_dates=3)
+    rows = [
+        {
+            "fund_code": f,
+            "nav_date": d,
+            "unit_nav": 1 + i * 0.01,
+            "observed_at": now.isoformat(),
+            "source": "fixture",
+        }
+        for f in funds
+        for i, d in enumerate(pd.date_range("2025-02-09", periods=20))
+    ]
+    path = tmp_path / "nav.csv"
+    pd.DataFrame(rows).to_csv(path, index=False)
+    args = dict(
+        fund_codes=funds,
+        target_nav_date=date(2025, 3, 2),
+        information_cutoff=now,
+        deadline=now,
+        method_id=method.method_id,
+        lookback_dates=3,
+        expected_base_date=date(2025, 2, 28),
+    )
+    original = book.add_forecast
+    calls = []
+
+    def fail_second(request, *, snapshot):
+        calls.append(request.fund_code)
+        if len(calls) == 2:
+            raise RuntimeError("interrupted")
+        return original(request, snapshot=snapshot)
+
+    monkeypatch.setattr(book, "add_forecast", fail_second)
+    with pytest.raises(RuntimeError):
+        issue_frequency(book, path, **args)
+    first_id = book.records("predictions")[0]["prediction_id"]
+    monkeypatch.setattr(book, "add_forecast", original)
+    result = issue_frequency(book, path, **args)
+    assert result[0].prediction_id == first_id
+    assert len(book.records("predictions")) == 2
+    path.unlink()
+    assert issue_frequency(book, path, **args)[0].prediction_id == first_id
+    with pytest.raises(ValueError, match="协议"):
+        issue_frequency(book, path, **(args | {"lookback_dates": 4}))
