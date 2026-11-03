@@ -257,3 +257,9 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 编号网页摘录复用 `prepare_web_capture`、既有来源边界检查器及Pydantic契约。旧入口能生成来源清单，但不能按行截取，研究脚本曾各自重写切分。新增 `extract_web_excerpt` 只补显式行区间、缺失／歧义检查和哈希交接；标准库处理项目已观察的工具格式，不解析网站HTML，不新增爬虫、SDK或LLM。它已用于本轮雪球原帖／回复与B站元数据，详情见[使用说明](usage.md#从实际工具返回准备检索草稿)。
 
 固定概率混合研究直接读取已冻结的日更预测，用 `numpy.average` 计算事先指定的两个0.5权重，复用 `experiment._metrics`、`comparison.compare_result` 和原独占运行器。它不需要新的训练器、集成学习框架或优化器，也未增加生产入口；协议见[price-prior-blend.toml](../config/price-prior-blend.toml)。本地一次性脚本与执行源码哈希随研究冻结保存，原模型不重新拟合，失败候选保留结果并拒绝采用。
+
+## 公开播客页的评论读取
+
+本批小宇宙原页的HTML同时提供JSON-LD节目元数据和`__NEXT_DATA__.props.pageProps`，后者含节目与20条主评论及部分回复。现有网页摘录入口只能处理显示文字，不能取得隐藏在公开HTML内的评论ID和创建字段，因此用已有requests下载一次、BeautifulSoup定位JSON脚本、标准库json解码，再将选定评论原`text`交给`EvidenceInput`。节目HTML说明复用`extract_html_evidence`。没有执行网页脚本、另建爬虫、调用私有接口或转录服务。
+
+这是对已观察页面的有限字段适配，不声称所有节目页结构相同或已实现持续抓取。评论`createdAt`按来源创建字段保留；节目`pubDate`单独保存，昵称差异也不覆盖旧返回。原始HTML、结构化投影、编号摘录与核验保存在`data/research/podcast-listener-views/`；[研究记录](research.md#从公开播客页取得少量听众观点)说明选样与人群边界。
