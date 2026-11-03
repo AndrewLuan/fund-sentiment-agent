@@ -263,3 +263,7 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 本批小宇宙原页的HTML同时提供JSON-LD节目元数据和`__NEXT_DATA__.props.pageProps`，后者含节目与20条主评论及部分回复。现有网页摘录入口只能处理显示文字，不能取得隐藏在公开HTML内的评论ID和创建字段，因此用已有requests下载一次、BeautifulSoup定位JSON脚本、标准库json解码，再将选定评论原`text`交给`EvidenceInput`。节目HTML说明复用`extract_html_evidence`。没有执行网页脚本、另建爬虫、调用私有接口或转录服务。
 
 这是对已观察页面的有限字段适配，不声称所有节目页结构相同或已实现持续抓取。评论`createdAt`按来源创建字段保留；节目`pubDate`单独保存，昵称差异也不覆盖旧返回。原始HTML、结构化投影、编号摘录与核验保存在`data/research/podcast-listener-views/`；[研究记录](research.md#从公开播客页取得少量听众观点)说明选样与人群边界。
+
+## 近期频率的指数权重
+
+原日更入口采用等权频率，没有历史衰减选项。本次有限适配复用`daily-fund-prior/run.py:load`及`run_daily_price_research.training_for_day`，只把按日平均的训练标签交给pandas `Series.ewm(halflife=63, adjust=True, min_periods=252, ignore_na=False)`。每个预测日仍使用同一个252日窗口，评分和日期块比较调用原入口；独占运行及失败保留也不另写。没有新增估计器、优化器、依赖或生产候选。[结果](research.md#近期涨跌指数加权未通过继续条件)与冻结位于`data/research/decayed-daily-prior/`，独立核验用numpy显式几何权重点积，不重跑原价格模型。
