@@ -313,3 +313,9 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 ## 已登记实验的只读索引
 
 原`records experiments`展开完整逐例数据，`case-report`只处理单次结果，缺少跨实验恢复入口。`experiment-report`在原Ledger锁内读取实验和方法，复用Pydantic校验及标准JSON指纹，只提取已有字段并列出未展开字段。没有引入实验平台、数据库、训练器或采用策略；原实验和外部决定文件不改写，也不把不同任务的分数拼成排名。
+
+## 基准日星期的价格对照
+
+原价格入口只接收四个数值特征，缺少类别日期特征的组合。[研究适配器](../autoresearch/classic-261028-2237/run_weekday_price_research.py)用已有 sklearn [ColumnTransformer](https://scikit-learn.org/stable/modules/generated/sklearn.compose.ColumnTransformer.html) 组合原数值预处理与 [OneHotEncoder](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.OneHotEncoder.html)，分类器仍取自原 `_pipeline`，不新增依赖或估计器。训练窗口、评分、日期块比较和独占运行也复用已有入口。
+
+只新增旧案例与当前特征的对齐检查，以及每日价格/频率参照的重算核验；不执行绑定旧源码的历史加载器。星期来自已知基准日，不根据未来目标日期生成；新代码与来源另行冻结。该候选未优于频率基线，未加入正式推理入口，见[结果](research.md#加入基准日星期未改善概率评分)。

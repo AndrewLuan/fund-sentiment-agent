@@ -64,3 +64,5 @@ __pycache__/
 !/autoresearch/classic-261028-2237/run_daily_price_research.py
 !/autoresearch/classic-261028-2237/run_rolling_probability_research.py
 !/autoresearch/classic-261028-2237/test_rolling_probability_research.py
+!/autoresearch/classic-261028-2237/run_weekday_price_research.py
+!/autoresearch/classic-261028-2237/test_weekday_price_research.py
