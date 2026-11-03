@@ -10,12 +10,15 @@
 权重对照须与冻结协议及调用参数一致，再检查运行器实际选择balanced候选；
 多批训练测试沿用risk_sandbox，验证显式新协议、批次计数/主题重叠/截止拒绝和旧入口兼容；
 只准备输入，不在测试中读取或拟合真实研究材料。
+结果检查适配器测试在真实独占运行器中注入不可序列化、非有限及编码异常，核对
+最小失败记录、单次执行、防重跑和计时器清理；合法及部分失败结果仍保留原候选。
 """
 
 import json
 import signal
 from hashlib import sha256
 
+import numpy as np
 import pandas as pd
 import pytest
 import run_attitude_research as driver
@@ -25,6 +28,7 @@ import run_loss_distress_diagnostics as distress_driver
 import run_market_risk_transfer as risk_driver
 
 from fund_research import attitude, loss_distress, market_risk
+from fund_research.research_output import json_checked_evaluator
 
 
 @pytest.fixture
@@ -76,6 +80,77 @@ def test_injected_task_identity_survives_evaluator_exception(sandbox):
     saved = json.loads((sandbox / "fit-failure.json").read_text())
     assert saved["task"] == "provisional_investor_expression_classification"
     assert saved["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "value,error_type,error_text",
+    [
+        ({"status": "completed", "leaves": np.int64(2)}, TypeError, "int64"),
+        ({"status": "completed", "score": float("nan")}, ValueError, "JSON"),
+        ({"status": "completed", "score": float("inf")}, ValueError, "JSON"),
+        ({"status": "completed", "object": object()}, TypeError, "serializable"),
+        ({"status": "completed", "text": "\ud800"}, UnicodeEncodeError, "surrogates"),
+        ([{"status": "completed"}], TypeError, "JSON对象"),
+    ],
+)
+def test_checked_output_records_failure_without_poisoning_it(
+    sandbox, value, error_type, error_text
+):
+    calls = []
+
+    def evaluate(inputs):
+        calls.append(inputs)
+        return value
+
+    def invoke():
+        return driver.main(
+            data_dir=sandbox,
+            loader=lambda: ("synthetic input", {"method_id": "synthetic"}),
+            evaluator=json_checked_evaluator(evaluate),
+            task_name="json_output_probe",
+            max_seconds=10,
+        )
+
+    with pytest.raises(error_type, match=error_text):
+        invoke()
+    saved_bytes = (sandbox / "fit-failure.json").read_bytes()
+    saved = json.loads(saved_bytes)
+    assert set(saved) == {"task", "method_id", "max_seconds", "status", "error", "elapsed_seconds"}
+    assert saved["task"] == "json_output_probe"
+    assert saved["method_id"] == "synthetic"
+    assert saved["status"] == "failed" and error_text in saved["error"]
+    assert saved["max_seconds"] == 10 and saved["elapsed_seconds"] >= 0
+    assert not (sandbox / "fit-result.json").exists()
+    assert (sandbox / "fit-started.json").exists()
+    assert signal.getitimer(signal.ITIMER_REAL) == (0, 0)
+    with pytest.raises(ValueError, match="拒绝重跑"):
+        invoke()
+    assert calls == ["synthetic input"]
+    assert (sandbox / "fit-failure.json").read_bytes() == saved_bytes
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_checked_output_preserves_valid_and_partial_candidate_results(sandbox, status):
+    value = {"status": status, "candidates": [{"oof_predictions": [{"row_id": 0, "p_up": 0.25}]}]}
+
+    def invoke():
+        return driver.main(
+            data_dir=sandbox,
+            loader=lambda: (None, {"method_id": "synthetic"}),
+            evaluator=json_checked_evaluator(lambda _: value),
+            max_seconds=10,
+        )
+
+    if status == "completed":
+        result = invoke()
+        assert result["candidates"] == value["candidates"]
+    else:
+        with pytest.raises(ValueError, match="未全部完成"):
+            invoke()
+    path = sandbox / ("fit-result.json" if status == "completed" else "fit-failure.json")
+    assert json.loads(path.read_text())["candidates"] == value["candidates"]
+    assert value["status"] == status
+    assert signal.getitimer(signal.ITIMER_REAL) == (0, 0)
 
 
 @pytest.mark.parametrize("budget", [0, -1, True, "1", float("inf"), float("nan")])

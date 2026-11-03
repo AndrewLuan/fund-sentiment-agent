@@ -275,3 +275,7 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 ## 最近单日状态的条件频率
 
 现有频率入口不区分输入状态，本次用已有scikit-learn的`DecisionTreeClassifier(max_depth=1, random_state=0)`，只输入`return_1 > 0`。叶节点上涨比例由库计算，单类别概率交接复用`prior.up_probability`；[官方接口说明](https://scikit-learn.org/stable/modules/generated/sklearn.tree.DecisionTreeClassifier.html)给出树深限制及叶内类别频率定义。冻结加载、252日训练选择、评分、日期块比较和独占运行均沿用已有研究入口，没有新增估计器、优化器或依赖。输出中的叶节点数显式转为Python整数以供标准库JSON保存；独立核验才使用手工状态计数，不作为另一个训练器。该候选未改善基线，未增加生产入口，见[研究结果](research.md#按最近单日涨跌分组未改善频率基线)。
+
+## 评价结果写入前检查
+
+历史研究运行器会先合并评价结果再保存JSON，因而不可序列化字段可能同时破坏成功和失败输出。`research_output.json_checked_evaluator`只补合并前的标准库JSON和UTF-8检查，复用现有运行器的锁、计算时限、独占写入和失败记录；没有新增执行框架或依赖。历史运行器已被多项研究按字节冻结，因此以显式评价器适配供新脚本使用，旧源码与历史冻结不改。验证实际调用同一个运行器，并检查失败文件、防重复计算、合法部分结果与计时器清理，使用方式见[使用说明](usage.md#研究脚本的结果可保存性检查)。
