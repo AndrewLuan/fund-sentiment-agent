@@ -292,3 +292,6 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 ## 所选态度的可选离散度
 
 原聚合只提供均值及负面比例，无法区分均值和符号比例相同、态度强度不同的分布。`SnapshotInput.feature_set="dispersion"` 只增加可选列及计算参数清单，离散度直接复用 pandas [`Series.std(ddof=0)`](https://pandas.pydata.org/docs/reference/api/pandas.Series.std.html)。已知态度少于两条时显式留空；保留重复、时间检查、标注修订、方法源码绑定和原训练加载器。默认 basic 仍是原四列，旧清单使用输入模型默认值读取，不改写历史。没有新增统计框架、依赖、填补器或自动采用流程；CLI 拒绝混合不同特征集，避免 concat 静默补列。
+
+
+网页工具把正文文档编号包装成行内引用时，原检查器只支持正文数字引用，会拒绝整串。此次继续复用`web_response`的标准正则、来源边界、URL校验及原串哈希，只补字母数字短横线编号的完整格式和位置诊断；`prepare_web_capture`与`extract_web_excerpt`直接继承结果，不新增拆分器或依赖。未知标记继续拒绝，旧失败原串的重解析另存，不回写原检索记录。

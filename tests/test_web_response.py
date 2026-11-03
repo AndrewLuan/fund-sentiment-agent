@@ -1,8 +1,8 @@
 """离线验证网页工具字符串的来源检查，不访问网络或使用真实帖子。
 
 复现正文长横线和多行标题导致的漏项，检查重复、错误块、字符区间、CRLF与哈希。
-验证正文内数字引用保持原串且不增加来源数；未知、残缺或位于标题及元数据中的
-额外引用仍拒绝，避免通过忽略异常标记掩盖来源漏项。
+验证正文数字引用及行内字母数字编号保持原串且不增加来源数；编号区分引用行与正文。
+未知、残缺、嵌套及标题标记仍拒绝；数字引用仍只允许在引用行之后。
 模糊分隔符及未知格式应失败；结果比较只核对标题/URL，不冒充正文与全网完整性。
 CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错误的非零退出。
 前置 robots 提示与首标题分开，CRLF/字符区间可还原原串；正文同文不移除，
@@ -39,6 +39,7 @@ def test_multiline_titles_and_long_horizontal_rule_preserve_all_sources():
     raw = SEP.join(pieces)
     result = inspect_web_response(raw)
     assert result["source_count"] == 3
+    assert "inline_identifier_citations" not in result
     assert result["sources"][1]["title"] == "一\n二\n" * 10 + "多行标题"
     assert result["sources"][2]["url"] is None
     assert result["sources"][2]["header_status"] == "missing_url"
@@ -316,3 +317,51 @@ def test_cli_missing_or_unrecognized_response_fails(tmp_path, payload):
     result = CliRunner().invoke(app, ["--config", str(CONFIG), "inspect-web-response", str(path)])
     assert result.exit_code != 0
     assert "Invalid value" in result.output
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_inline_identifier_in_source_line_and_body_preserves_offsets_and_repeats(newline):
+    identifier = "\ue200cite\ue202TR2025SH1000042-2\ue201"
+    other = "\ue200cite\ue202Ab1-CD2-3\ue201"
+    numeric = "\ue200cite\ue2027\ue201"
+    piece = block(title="多行\n来源😀", body=f"L0: 正文{identifier}与{other}及{numeric}")
+    piece = piece.replace(
+        "[wordlim: 200]", f"[wordlim: 200] Published: yesterday; 项目{identifier}"
+    )
+    raw = SEP.join([piece, piece]).replace("\n", newline)
+    result = inspect_web_response(raw)
+    assert result["source_count"] == 2
+    entries = result["inline_identifier_citations"]
+    assert [c["source_index"] for c in entries] == [0, 0, 0, 1, 1, 1]
+    assert [c["placement"] for c in entries] == ["source_citation_line", "body", "body"] * 2
+    assert [c["identifier_text"] for c in entries] == [
+        "TR2025SH1000042-2",
+        "TR2025SH1000042-2",
+        "Ab1-CD2-3",
+    ] * 2
+    for entry, expected in zip(entries, [identifier, identifier, other] * 2, strict=True):
+        assert raw[slice(*entry["raw_character_span"])] == expected
+    assert [c["numeric_text"] for c in result["body_numeric_citations"]] == ["7", "7"]
+    for source in result["sources"]:
+        assert raw[slice(*source["raw_character_span"])] == piece.replace("\n", newline)
+    assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        block(title="标题\ue200cite\ue202TR2025-2\ue201"),
+        block(ref="sample\ue200cite\ue202TR2025-2\ue201"),
+        block(body="正文\n\ue200cite\ue202TR2025-2\ue201"),
+        block(body="正文\n  \ue200cite\ue202TR2025-2\ue201"),
+        block(body="正文\n\t\ue200cite\ue202TR2025-2\ue201"),
+        block(body="正文\ue200cite\ue202TR2025-2"),
+        *[
+            block(body=f"正文\ue200cite\ue202{identifier}\ue201")
+            for identifier in ["TR2025", "5x-2", "TR--2", "TR-", "TR_2", "TR 2-3", "ＴＲ2025-2"]
+        ],
+    ],
+)
+def test_inline_identifier_does_not_relax_unknown_or_source_boundary_formats(raw):
+    with pytest.raises(ValueError):
+        inspect_web_response(raw)

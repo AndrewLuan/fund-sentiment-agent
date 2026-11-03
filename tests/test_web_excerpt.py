@@ -1,6 +1,7 @@
 """验证编号网页摘录的来源隔离和失败边界，不访问网页或账本。
 
 复用真实入口及合成多来源返回，检查错误块、重复来源、CRLF、空行和重复正文。
+行内编号保持原样，不被解析器删除或解释成新的来源。
 缺失行、重复行号、倒序、不明续行与搜索摘要均不得静默形成证据。
 """
 
@@ -99,3 +100,12 @@ def test_error_block_cannot_become_evidence_and_search_cannot_become_page():
     original["parameters"] = {"search_query": [{"q": "q"}]}
     with pytest.raises(ValueError, match="搜索摘要"):
         extract_web_excerpt(original, source_index=0, start_line=0, end_line=1, outcome="completed")
+
+
+def test_inline_identifier_remains_in_selected_numbered_text():
+    marker = "\ue200cite\ue202TR2025SH1000042-2\ue201"
+    raw = block(f"L0: 项目{marker}\nL1: 重复{marker}")
+    actual = extract(raw, end_line=2)
+    assert actual["content"] == f"项目{marker}\n重复{marker}"
+    assert actual["content_sha256"] == sha256(actual["content"].encode()).hexdigest()
+    assert actual["raw_response_sha256"] == sha256(raw.encode()).hexdigest()

@@ -8,6 +8,9 @@ inspect_web_response 复用标准正则、SHA256 和 Pydantic URL/结果契约�
 仅在返回开头识别此格式，正文中的同类文字保持原样，不据提示执行重试或访问。
 正文内已观察到的数字引用单列为 body_numeric_citations，保留字符区间及重复，
 不作为来源边界或解释为数值事实；只接受来源引用行之后的完整 ASCII 数字标记。
+字母数字分段的行内编号可出现在来源引用行附带的片段或后续正文，
+inline_identifier_citations 分别记录位置与原编号；仅支持字母开头、短横线分段的
+完整 ASCII 标记，不认证文档身份。标题、嵌套或行首标记不因此放宽。
 引用之间若有多个可能分隔符、缺失边界或未知格式则报错，不能认证无歧义的解析。
 没有独立80横线边界时，_JOINED_SEPARATOR 检查正文尾横线与分隔符相连的格式；
 仅接受后接合法来源头的唯一候选，将末80横线解释为工具分隔符，其余保留为正文。
@@ -29,6 +32,9 @@ from .models import MAX_RAW_RESPONSE_BYTES, SearchResult
 _CITATION = re.compile(r"^\ue200cite\ue202[^\r\n\ue201]+\ue201[^\r\n]*", re.MULTILINE)
 _MARKER_START = re.compile(r"\ue200cite\ue202")
 _BODY_NUMERIC_CITATION = re.compile(r"\ue200cite\ue202(?P<number>[0-9]+)\ue201")
+_INLINE_IDENTIFIER_CITATION = re.compile(
+    r"\ue200cite\ue202(?P<identifier>[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+)\ue201"
+)
 _SEPARATOR = re.compile(r"(?<!-)-{80}(?!-)\r?\n")
 _JOINED_SEPARATOR = re.compile(r"(?<!-)(?P<body_hyphens>-+)(?P<separator>-{80}\r?\n)")
 _ROBOTS_PREFIX = re.compile(
@@ -107,6 +113,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
 
     sources = []
     body_numeric_citations = []
+    inline_identifier_citations = []
     for index, citation in enumerate(citations):
         start = boundaries[index - 1][1] if index else first_source_start
         end = boundaries[index][0] if index < len(boundaries) else len(raw_response)
@@ -118,19 +125,39 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
         if url:
             _URL.validate_python(url)
         block = raw_response[start:end]
+        primary_token_end = raw_response.index("\ue201", citation.start(), citation.end()) + 1
         for marker in _MARKER_START.finditer(raw_response, start, end):
             if marker.start() == citation.start():
                 continue
             numeric = _BODY_NUMERIC_CITATION.match(raw_response, marker.start(), end)
-            if marker.start() < citation.end() or numeric is None:
+            identifier = _INLINE_IDENTIFIER_CITATION.match(raw_response, marker.start(), end)
+            if marker.start() >= citation.end() and numeric is not None:
+                body_numeric_citations.append(
+                    {
+                        "source_index": index,
+                        "numeric_text": numeric["number"],
+                        "raw_character_span": [numeric.start(), numeric.end()],
+                    }
+                )
+            elif (
+                marker.start() >= primary_token_end
+                and identifier is not None
+                and raw_response[
+                    raw_response.rfind("\n", start, marker.start()) + 1 : marker.start()
+                ].strip()
+            ):
+                inline_identifier_citations.append(
+                    {
+                        "source_index": index,
+                        "identifier_text": identifier["identifier"],
+                        "placement": (
+                            "source_citation_line" if marker.start() < citation.end() else "body"
+                        ),
+                        "raw_character_span": [identifier.start(), identifier.end()],
+                    }
+                )
+            else:
                 raise ValueError("未识别完整工具引用格式；保留原串并人工检查")
-            body_numeric_citations.append(
-                {
-                    "source_index": index,
-                    "numeric_text": numeric["number"],
-                    "raw_character_span": [numeric.start(), numeric.end()],
-                }
-            )
         sources.append(
             {
                 "source_index": index,
@@ -167,7 +194,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
             "mismatch_indices": mismatch,
             "snippets_checked": False,
         }
-    return {
+    report = {
         "raw_response_sha256": sha256(raw_bytes).hexdigest(),
         "raw_response_bytes": len(raw_bytes),
         "source_count": len(sources),
@@ -180,3 +207,6 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
         "source_readability": "unverified",
         "search_completeness": "unverified",
     }
+    if inline_identifier_citations:
+        report["inline_identifier_citations"] = inline_identifier_citations
+    return report
