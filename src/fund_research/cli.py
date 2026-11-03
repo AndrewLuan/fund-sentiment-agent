@@ -6,6 +6,8 @@ settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成�
 compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
 case-report 读取已保存的开发折预测并复盘成功与失败案例，不重新拟合或读取测试案例。
 forecast-report 复用 Ledger 的评分和最新结算，列出登记预测的原始依据与逐例反馈，不写账本。
+sentiment-report 展开固定舆情快照的原标注理由与证据范围，复用账本及 coverage，
+不选择最新修订、不重算历史特征或自动分类材料。
 compare-forecasts 读取固定报告，在同组共同案例上比较两个方法，保留未配对原因及输入哈希。
 resolve_sentiment 合并同方法及同特征集的账本快照，避免不同列被 concat 静默补空。
 probability-report 复用同一开发案例校验，按固定概率箱检查置信程度及常数概率参照，
@@ -673,6 +675,13 @@ def evidence_coverage(
             evidence_ids=evidence_id,
         )
     )
+
+
+@app.command("sentiment-report")
+@friendly_errors
+def sentiment_report(ctx: typer.Context, snapshot_id: str):
+    """只读展开指定舆情快照的标注理由、原文及来源覆盖。"""
+    output(ledger(ctx).sentiment_report(snapshot_id))
 
 
 @app.command("frequency-predict")

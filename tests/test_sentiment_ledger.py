@@ -5,7 +5,9 @@
 # 部分标注经过真实序列化、重新读取和修订，核对 null 保留且旧快照不随补全而变化。
 # 代码库关系：直接组合 ledger.Ledger、models.EvidenceInput 与 sentiment 的输入契约，
 # 通过新建 Ledger 重读磁盘验证 CSV、manifest 和哈希一致；重复内容的不同 evidence_id
-# 全部进入聚合。篡改测试只破坏 tmp_path 中的 CSV 字符串，确认读取拒绝且不自动修复。
+# 全部进入聚合。篡改测试只破坏 tmp_path 中的记录，确认读取拒绝且不自动修复。
+# sentiment_report 测试混合原文范围、缺失日期、重复材料、旧修订及只读 CLI；
+# 损坏引用或截止不被概览统计静默过滤，报告不重新调用聚合器。
 # 输入输出与副作用：仅使用合成文本、固定时间和 pytest 临时目录；不读取项目 data，
 # 不访问网络、不调用 LLM、不训练模型，不依赖 sleep 或异步时序。
 
@@ -18,8 +20,10 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from pydantic import ValidationError
+from typer.testing import CliRunner
 
 import fund_research.sentiment as sentiment_module
+from fund_research.cli import app
 from fund_research.ledger import Ledger
 from fund_research.models import EvidenceInput
 from fund_research.sentiment import AnnotationInput, SnapshotInput
@@ -308,3 +312,139 @@ def test_snapshot_lookup_rejects_unknown_id_and_corrupted_csv_without_repair(cas
     with pytest.raises(ValueError, match="CSV 与清单哈希不一致"):
         reopened.sentiment_snapshot(saved["snapshot_id"])
     assert path.read_bytes() == damaged_bytes
+
+
+@pytest.mark.parametrize("feature_set", ["basic", "dispersion"])
+def test_sentiment_report_preserves_selected_context_and_old_revision(
+    case, monkeypatch, feature_set
+):
+    store, clock = case["store"], case["clock"]
+    first = store.add_annotation(case["request"])
+    second_source = store.add_evidence(
+        EvidenceInput.model_validate(
+            {
+                **case["evidence_request"].model_dump(mode="json"),
+                "url": "https://other.example/post",
+                "source_kind": "unverified_search_snippet",
+                "published_at": None,
+                "related_funds": [],
+                "provenance": {
+                    "content_scope": "search_snippet",
+                    "source_times": [{"role": "publication", "text": "昨天"}],
+                },
+            }
+        )
+    )
+    second = store.add_annotation(
+        case["request"].model_copy(
+            update={
+                "evidence_id": second_source.evidence_id,
+                "polarity": None,
+                "rationale": "片段中的虚构场景；不认证本人实际退出",
+            }
+        )
+    )
+    request = _snapshot_request(case, [second, first]).model_copy(
+        update={"feature_set": feature_set}
+    )
+    saved = store.build_sentiment(request)
+    clock[0] += timedelta(minutes=1)
+    store.add_annotation(
+        case["request"].model_copy(update={"supersedes_id": first.annotation_id, "polarity": 1})
+    )
+    store.add_evidence(case["evidence_request"].model_copy(update={"content": "未选中的后来材料"}))
+    before = {p: p.read_bytes() for p in store.root.glob("*.jsonl")}
+
+    def cannot_recompute(*args, **kwargs):
+        raise AssertionError("报告不得调用当前聚合算法重算旧快照")
+
+    monkeypatch.setattr("fund_research.ledger.build_snapshot", cannot_recompute)
+    report = store.sentiment_report(saved["snapshot_id"])
+    assert report["manifest"] == saved["result"]["manifest"]
+    cases = {x["annotation"]["annotation_id"]: x for x in report["cases"]}
+    assert set(cases) == {first.annotation_id, second.annotation_id}
+    assert cases[first.annotation_id]["annotation"]["polarity"] == -1
+    assert cases[second.annotation_id]["annotation"]["polarity"] is None
+    assert cases[second.annotation_id]["annotation"]["rationale"] == second.rationale
+    assert [x["evidence"]["content"] for x in report["cases"]] == ["快跑", "快跑"]
+    coverage = report["source_coverage"]
+    assert coverage["input_records"] == 2
+    assert coverage["excluded_records"] == 0
+    assert coverage["summary"]["content_scopes"] == {"search_snippet": 1, "unknown": 1}
+    assert [group["source_host"] for group in coverage["by_source_host"]] == [
+        "example.com",
+        "other.example",
+    ]
+    assert coverage["summary"]["unknown_published_at_records"] == 1
+    assert coverage["summary"]["declared_account_keys"] == 0
+    assert coverage["selected_evidence_ids"] == report["manifest"]["evidence_ids"]
+    result = CliRunner().invoke(
+        app, ["--data-dir", str(store.root), "sentiment-report", saved["snapshot_id"]]
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == report
+    assert {p: p.read_bytes() for p in store.root.glob("*.jsonl")} == before
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        ("missing_annotation", "标注不存在"),
+        ("missing_evidence", "证据不存在"),
+        ("wrong_fund", "标注基金或方法"),
+        ("wrong_method", "标注基金或方法"),
+        ("wrong_evidence_ids", "证据引用"),
+        ("late_annotation", "标注晚于"),
+        ("source_after_annotation", "早于所用证据"),
+        ("wrong_source_fund", "证据相关基金"),
+        ("duplicate_annotation", "annotation_id 存在重复"),
+        ("bad_csv", "CSV 与清单哈希"),
+    ],
+)
+def test_sentiment_report_rejects_damaged_inputs_without_mutation(case, damage, message):
+    store = case["store"]
+    annotation = store.add_annotation(case["request"])
+    saved = store.build_sentiment(_snapshot_request(case, [annotation]))
+    path = store.root / "sentiment_snapshots.jsonl"
+    snapshot = json.loads(path.read_text())
+    manifest = snapshot["result"]["manifest"]
+    if damage == "missing_annotation":
+        manifest["annotation_ids"] = ["missing"]
+    elif damage == "wrong_fund":
+        manifest["fund_code"] = "000002"
+    elif damage == "wrong_method":
+        manifest["annotation_method_id"] = "other-method"
+    elif damage == "wrong_evidence_ids":
+        manifest["evidence_ids"] = ["unrelated"]
+    elif damage == "bad_csv":
+        snapshot["result"]["csv"] += "changed"
+    elif damage in {"late_annotation", "duplicate_annotation"}:
+        ann_path = store.root / "annotations.jsonl"
+        row = json.loads(ann_path.read_text())
+        if damage == "late_annotation":
+            row["recorded_at"] = (case["clock"][0] + timedelta(seconds=1)).isoformat()
+        ann_path.write_text(json.dumps(row) + "\n")
+        if damage == "duplicate_annotation":
+            with ann_path.open("a") as handle:
+                handle.write(json.dumps(row) + "\n")
+    else:
+        ev_path = store.root / "evidence.jsonl"
+        row = json.loads(ev_path.read_text())
+        if damage == "source_after_annotation":
+            row["recorded_at"] = (case["clock"][0] + timedelta(seconds=1)).isoformat()
+        elif damage == "wrong_source_fund":
+            row["related_funds"] = ["000002"]
+        ev_path.write_text("" if damage == "missing_evidence" else json.dumps(row) + "\n")
+    path.write_text(json.dumps(snapshot) + "\n")
+    before = {p: p.read_bytes() for p in store.root.glob("*.jsonl")}
+    with pytest.raises(ValueError, match=message):
+        store.sentiment_report(saved["snapshot_id"])
+    assert {p: p.read_bytes() for p in store.root.glob("*.jsonl")} == before
+
+
+def test_sentiment_report_missing_snapshot_cli(case):
+    result = CliRunner().invoke(
+        app, ["--data-dir", str(case["store"].root), "sentiment-report", "missing"]
+    )
+    assert result.exit_code != 0
+    assert "舆情特征快照不存在" in result.output

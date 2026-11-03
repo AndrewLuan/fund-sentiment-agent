@@ -3,6 +3,8 @@
 Ledger 通过 filelock 序列化本地写入，通过 jsonlines 读取和追加检索、证据、方法、预测、
 结果及实验；不实现数据库、调度器或模型。add_annotation 留存语义标注及修订，
 build_sentiment 固化显式标注生成的 CSV 与来源清单，不推断网页真实性。
+sentiment_report 在同一锁内展开固定快照的原标注、理由与证据，复用 coverage 汇总
+材料范围；核对 CSV、引用和所选输入截止，不重新聚合或替换为最新标注，不写账本。
 快照可显式选择离散度特征；读取旧快照时，缺少可选选择字段沿用SnapshotInput默认值，
 不回写旧清单，未知选择或缺少必填引用仍由同一模型拒绝。
 add_search_run 追加每次调用者报告的检索，不去重或声称完整召回；可选方法须在执行前登记。
@@ -53,7 +55,7 @@ from .models import (
     SearchRun,
     SearchRunInput,
 )
-from .sentiment import Annotation, AnnotationInput, SnapshotInput, build_snapshot
+from .sentiment import Annotation, AnnotationInput, SnapshotInput, _index, build_snapshot
 
 
 def utc_now() -> datetime:
@@ -302,6 +304,72 @@ class Ledger:
             if sha256(result["csv"].encode()).hexdigest() != result["manifest"]["csv_sha256"]:
                 raise ValueError("账本舆情特征 CSV 与清单哈希不一致")
             return record
+
+    def sentiment_report(self, snapshot_id: str) -> dict:
+        """展开固定快照的材料与理由；不认证语义、重放旧方法或重新计算特征。"""
+        from .coverage import summarize_evidence_coverage
+
+        with self.lock:
+            saved = self.sentiment_snapshot(snapshot_id)
+            manifest = saved["result"]["manifest"]
+            selection = SnapshotInput.model_validate(
+                {key: manifest[key] for key in SnapshotInput.model_fields if key in manifest}
+            )
+            annotations = _index(
+                [Annotation.model_validate(x) for x in self._read("annotations")],
+                "annotation_id",
+            )
+            evidence = _index(
+                [Evidence.model_validate(x) for x in self._read("evidence")], "evidence_id"
+            )
+            selected, sources = [], []
+            for identity in selection.annotation_ids:
+                if identity not in annotations:
+                    raise ValueError(f"舆情快照引用的标注不存在：{identity}")
+                annotation = annotations[identity]
+                if (annotation.fund_code, annotation.method_id) != (
+                    selection.fund_code,
+                    selection.annotation_method_id,
+                ):
+                    raise ValueError("舆情快照的标注基金或方法与账本不一致")
+                if annotation.recorded_at > selection.cutoff_at:
+                    raise ValueError("舆情快照引用的标注晚于 cutoff_at")
+                if annotation.evidence_id not in evidence:
+                    raise ValueError(f"舆情快照引用的证据不存在：{annotation.evidence_id}")
+                source = evidence[annotation.evidence_id]
+                if source.related_funds and selection.fund_code not in source.related_funds:
+                    raise ValueError("舆情快照的证据相关基金与请求不一致")
+                if annotation.recorded_at < max(source.observed_at, source.recorded_at):
+                    raise ValueError("舆情标注登记时间早于所用证据")
+                selected.append(annotation)
+                sources.append(source)
+            source_ids = [source.evidence_id for source in sources]
+            if (
+                len(set(source_ids)) != len(source_ids)
+                or manifest.get("evidence_ids") != source_ids
+            ):
+                raise ValueError("舆情快照的证据引用与已登记标注不一致")
+            coverage = summarize_evidence_coverage(sources, as_of=selection.cutoff_at)
+            if coverage["selected_evidence_ids"] != source_ids:
+                raise ValueError("舆情快照引用的证据晚于 cutoff_at")
+            return {
+                "snapshot_id": snapshot_id,
+                "snapshot_recorded_at": saved["recorded_at"],
+                "manifest": manifest,
+                "source_coverage": coverage,
+                "cases": [
+                    {
+                        "annotation": annotation.model_dump(mode="json"),
+                        "evidence": source.model_dump(mode="json"),
+                    }
+                    for annotation, source in zip(selected, sources, strict=True)
+                ],
+                "interpretation": [
+                    "固定快照的原标注与证据，不自动替换为最新修订；重复内容保留。",
+                    "核验CSV哈希、所选引用及输入截止，不重算特征或重放旧方法。",
+                    "来源类型、发布时间与标注理由是原记录，不认证语义、原网页真实性或独立人数。",
+                ],
+            }
 
     def _validate_forecast_sentiment(
         self,
