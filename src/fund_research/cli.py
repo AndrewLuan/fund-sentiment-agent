@@ -15,6 +15,8 @@ prepare-web-capture 复用同一检查器，将四字段工具封装转为检索
 --request-only 只输出可交给 search-run 的 JSON，转换过程不调用 Ledger 或写文件。
 evidence-coverage 读取账本并汇总材料层级、声明账号及来源ID，支持显式证据ID选取，保留重复和日期未知，
 只用于后续采集判断，不认证人数、来源完整性或基金情绪。
+search-coverage 复用 coverage 汇总实际检索调用的状态、原查询参数和返回域名，
+保留空结果与重复URL，不从查询文字猜测平台覆盖或把错误页当作已读正文。
 audit-gdelt 复用 DuckDB 检查本地历史归档，分别导出有效记录和全部解析拒绝项。
 prepare-epu/prepare-titles 共用本地净值裁剪与带哈希的导出交接；标题适配只计算字面词频，
 来源路径相对调用者提供的清单解析，完整清单进入 provenance，不下载或补齐缺失文件。
@@ -609,6 +611,31 @@ def forecast_report(ctx: typer.Context, expected_count: int | None = None):
 def records(ctx: typer.Context, kind: str):
     """读取 search_runs、证据、方法、预测、结果、实验、annotations 或 sentiment_snapshots。"""
     output(ledger(ctx).records(kind))
+
+
+@app.command("search-coverage")
+@friendly_errors
+def search_coverage(
+    ctx: typer.Context,
+    as_of: Annotated[str | None, typer.Option(help="带时区的可用截止，默认当前UTC")] = None,
+    completed_since: Annotated[
+        str | None, typer.Option(help="带时区的调用完成起点；不是来源发布时间")
+    ] = None,
+    search_run_id: Annotated[
+        list[str] | None, typer.Option(help="显式选取检索调用ID，可重复传入；仍应用时间筛选")
+    ] = None,
+):
+    """只读检索返回范围；URL结果数不代表可读正文或独立人群。"""
+    from .coverage import summarize_search_coverage
+
+    output(
+        summarize_search_coverage(
+            ledger(ctx).records("search_runs"),
+            as_of=as_of if as_of is not None else datetime.now(timezone.utc),
+            completed_since=completed_since,
+            search_run_ids=search_run_id,
+        )
+    )
 
 
 @app.command("evidence-coverage")

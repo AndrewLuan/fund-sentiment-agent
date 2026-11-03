@@ -9,17 +9,22 @@ summarize_evidence_coverage 复用 Evidence/Pydantic 校验，按获取与登记
 输入列表的规范化 JSON 哈希和选中证据ID随结果保留。重复 evidence_id 拒绝，
 但不同 evidence_id 的相同正文、来源ID或URL全部保留，不认证独立人群或完整性。
 本模块无网络、账本写入、训练与语义推断；cli 的 evidence-coverage 使用此入口。
+SearchCoverageRequest 与 summarize_search_coverage 为检索账本提供同类只读概览，
+按完成和登记时间、显式调用ID选取；返回每次原查询、参数、状态与URL域名计数。
+_search_hosts 使用 pandas 汇总结果条目及涉及调用数，重复URL仍计为多个返回条目。
+不从查询文字猜平台、不把URL结果当作可读正文；无结果和失败调用仍列在报告中。
 """
 
 import json
 from datetime import datetime
 from hashlib import sha256
 from typing import Annotated, Self
+from uuid import UUID
 
 import pandas as pd
 from pydantic import AwareDatetime, Field, TypeAdapter, model_validator
 
-from .models import Evidence, FundCode, Nonempty, Record
+from .models import Evidence, FundCode, Nonempty, Record, SearchRun
 
 
 class CoverageRequest(Record):
@@ -35,6 +40,120 @@ class CoverageRequest(Record):
         if self.evidence_ids is not None and len(self.evidence_ids) != len(set(self.evidence_ids)):
             raise ValueError("evidence_ids 不能重复；不同证据ID的重复内容仍保留")
         return self
+
+
+class SearchCoverageRequest(Record):
+    as_of: AwareDatetime
+    completed_since: AwareDatetime | None = None
+    search_run_ids: Annotated[list[UUID], Field(min_length=1)] | None = None
+
+    @model_validator(mode="after")
+    def interval(self) -> Self:
+        if self.completed_since is not None and self.completed_since > self.as_of:
+            raise ValueError("completed_since 不能晚于 as_of")
+        if self.search_run_ids is not None and len(self.search_run_ids) != len(
+            set(self.search_run_ids)
+        ):
+            raise ValueError("search_run_ids 不能重复；不同调用中的重复结果仍保留")
+        return self
+
+
+def _search_hosts(frame: pd.DataFrame) -> list[dict]:
+    """按精确URL域名计数；调用ID去重只用于涉及调用数，不删除任何结果条目。"""
+    return [
+        {
+            "source_host": host,
+            "result_entries": len(group),
+            "search_runs": int(group.search_run_id.nunique()),
+        }
+        for host, group in frame.groupby("source_host", sort=True)
+    ]
+
+
+def summarize_search_coverage(
+    records: list[SearchRun | dict],
+    *,
+    as_of: datetime | str,
+    completed_since: datetime | str | None = None,
+    search_run_ids: list[str | UUID] | None = None,
+) -> dict:
+    """汇总实际登记的检索返回范围，保留失败、空结果及原查询参数，不推断正文覆盖。"""
+    request = SearchCoverageRequest(
+        as_of=as_of, completed_since=completed_since, search_run_ids=search_run_ids
+    )
+    runs = TypeAdapter(list[SearchRun]).validate_python(records)
+    ids = [run.search_run_id for run in runs]
+    if len(ids) != len(set(ids)):
+        raise ValueError("输入 search_run_id 不能重复")
+    requested = set(request.search_run_ids) if request.search_run_ids is not None else None
+    if requested is not None and (missing := requested - set(ids)):
+        raise ValueError(f"请求的检索ID不存在：{', '.join(sorted(str(x) for x in missing))}")
+    selected = [
+        run
+        for run in runs
+        if run.completed_at <= request.as_of
+        and run.recorded_at <= request.as_of
+        and (request.completed_since is None or run.completed_at >= request.completed_since)
+        and (requested is None or run.search_run_id in requested)
+    ]
+    frame = pd.DataFrame(
+        [
+            {"search_run_id": str(run.search_run_id), "source_host": result.url.host}
+            for run in selected
+            for result in run.results
+        ],
+        columns=["search_run_id", "source_host"],
+    )
+    normalized = [run.model_dump(mode="json") for run in runs]
+    return {
+        "selection": request.model_dump(mode="json"),
+        "input_records": len(runs),
+        "excluded_records": len(runs) - len(selected),
+        "input_records_sha256": sha256(
+            json.dumps(normalized, ensure_ascii=False, sort_keys=True).encode()
+        ).hexdigest(),
+        "hash_scope": "All normalized SearchRun records in input order, not ledger file bytes",
+        "selected_search_run_ids": [str(run.search_run_id) for run in selected],
+        "summary": {
+            "search_runs": len(selected),
+            "result_entries": len(frame),
+            "runs_without_results": sum(not run.results for run in selected),
+            "runs_with_raw_response": sum(run.raw_response is not None for run in selected),
+            "outcomes": {
+                state: sum(run.outcome == state for run in selected)
+                for state in ["completed", "partial", "failed"]
+            },
+        },
+        "by_source_host": _search_hosts(frame),
+        "runs": [
+            {
+                "search_run_id": str(run.search_run_id),
+                "provider": run.provider,
+                "query": run.query,
+                "parameters": run.model_dump(mode="json", include={"parameters"})["parameters"],
+                "started_at": run.started_at.isoformat(),
+                "completed_at": run.completed_at.isoformat(),
+                "recorded_at": run.recorded_at.isoformat(),
+                "method_id": run.method_id,
+                "outcome": run.outcome,
+                "error": run.error,
+                "raw_response_sha256": run.raw_response_sha256,
+                "result_entries": len(run.results),
+                "by_source_host": _search_hosts(
+                    frame.loc[frame.search_run_id == str(run.search_run_id)]
+                ),
+            }
+            for run in selected
+        ],
+        "interpretation": [
+            "Result entries are caller-recorded URLs, not verified readable pages, people or relevant discussions.",
+            "Queries and parameters are preserved without inferring requested platforms or per-query results.",
+            "Exact URL hosts remain separate; platform ownership and independent audiences are not inferred.",
+            "Repeated result entries and empty or failed calls are retained; outcomes describe calls, not each URL.",
+            "The completion window is not a source publication window; explicit IDs intersect time filters.",
+            "Raw response presence does not certify result-list completeness; use inspect-web-response when applicable.",
+        ],
+    }
 
 
 def _summary(frame: pd.DataFrame, observed_since: datetime | None) -> dict:

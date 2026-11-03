@@ -27,6 +27,7 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 | `audit-gdelt data/archive.zip --destination data/archive-audit` | 使用 DuckDB 检查本地 GKG 归档，导出有效记录与完整坏行诊断 |
 | `records KIND` | 读取 search_runs、evidence、methods、predictions、outcomes 或 experiments 等账本 |
 | `evidence-coverage` | 只读统计材料层级、声明账号与来源ID，帮助选择下一批来源；保留重复 |
+| `search-coverage` | 只读汇总检索调用的原查询、状态与返回域名；保留重复、空结果和失败调用 |
 
 每条命令前加 `uv run fund-research`。`--config PATH`、`--data-dir PATH` 是全局参数，应放在子命令之前。存储路径默认相对于配置文件所在 `config/` 的上一级项目根目录；`fetch-nav` 的输出路径相对于当前目录。数据与模型写在 `.gitignore` 排除的目录，GitHub 托管源码、设计和依赖锁，不自动备份运行资料。
 
@@ -196,6 +197,21 @@ uv run fund-research case-report data/development-result.json --summary-only
 需要检查概率是否过于自信时，使用 `probability-report RESULT.json`。它先复用同一开发案例校验，再比较模型、该折频率基线和固定 `p_up=0.5` 的评分，按十个固定概率区间汇总平均预测与实际上涨比例。原始案例在整个候选内按目标日等权；分箱保留这组权重，不能把不同箱内的基金重新按日期放大。空箱仍输出，均值为 `null`；未完成候选保留部分状态，不自动排名。
 
 固定 0.5 参照的 Brier 为 0.25；按当前 `p_up >= 0.5` 的规则，其方向判断是全部上涨，准确率并非恒为 50%。报告也给出相对于 0.5 的概率偏离项和与标签的对齐项，以核对 Brier 的代数关系。这不是 Murphy 校准分解，不拟合校准器、不改写旧预测。输入文件哈希与诊断代码哈希随报告保存；所有观察仍属于开发反馈。
+
+## 查看实际检索返回范围
+
+```sh
+uv run fund-research --data-dir data/research/ledger search-coverage \
+  --search-run-id SEARCH_RUN_UUID_1 --search-run-id SEARCH_RUN_UUID_2
+uv run fund-research --data-dir data/research/ledger search-coverage \
+  --completed-since 2026-11-03T00:00:00+08:00 --as-of 2026-11-03T08:00:00+08:00
+```
+
+该入口帮助比较一轮小批检索中实际出现的来源。`runs`按输入账本顺序列出原`query`、`parameters`、调用状态、错误、返回条数及精确URL域名计数；`by_source_host`汇总条目数和涉及调用数。重复URL仍逐条计数，空结果与失败调用仍保留。子域名不自动合并为平台，查询文字也不自动解析成请求平台；可据原参数判断是否需要追加某个平台的单查询。
+
+`--as-of`默认当前UTC；完成和登记时间均不晚于截止才可选入。`--completed-since`按调用完成时间筛选，包含边界，不按开始时间或网页发表时间筛选。可重复传入`--search-run-id`选择实际UUID；空、重复或不存在的显式清单会报错，合法清单仍与时间条件取交集。输入中重复调用ID或损坏记录也会报错，不因本次未选入而忽略。输出保留选择条件、选中ID和全部规范化输入的SHA256，不写账本。
+
+返回URL不证明原页可读，`partial`中的错误页仍可能带URL；`outcome`描述整次调用，不能代替逐页判断。原串存在也不保证结构化结果清单完整，需要时用`inspect-web-response`核对。报告不计算相关讨论、人群覆盖率或情绪；已登记正文与摘录的范围用下面的`evidence-coverage`查看。
 
 ## 查看已采集材料的范围
 
