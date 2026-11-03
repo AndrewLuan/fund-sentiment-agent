@@ -10,6 +10,8 @@ compare-forecasts 读取固定报告，在同组共同案例上比较两个方�
 resolve_sentiment 合并同方法及同特征集的账本快照，避免不同列被 concat 静默补空。
 probability-report 复用同一开发案例校验，按固定概率箱检查置信程度及常数概率参照，
 只输出诊断和输入文件哈希，不改写实验排名、模型概率或历史成绩。
+显式 --compare-column 改为比较 development_predictions 概率列的共同值及缺失范围，
+不要求或补造 OOF 折、不读取收益标签，也不重新评分。
 frequency-predict 复用 frequency 的近期合并上涨频率，读取显式净值文件并交接哈希；
 输出窗口与概率，不创建模型、账本预测或日程，不从空配置选择基金。
 search-run 登记实际检索调用及可见结果，evidence 可引用具体结果序号；不另写搜索器。
@@ -898,7 +900,13 @@ def case_report(
 
 @app.command("probability-report")
 @friendly_errors
-def probability_report(result_file: Path):
+def probability_report(
+    result_file: Path,
+    compare_column: Annotated[
+        list[str] | None,
+        typer.Option("--compare-column", help="重复指定至少两列，比较已保存开发概率；不重新评分"),
+    ] = None,
+):
     """检查已有开发预测的概率分布及参照评分，不训练、重新校准或选择模型。"""
     from .probability import summarize_probability_diagnostics
 
@@ -906,7 +914,12 @@ def probability_report(result_file: Path):
     record = json.loads(payload)
     if not isinstance(record, dict):
         raise ValueError("实验结果文件必须是 JSON 对象")
-    report = summarize_probability_diagnostics(record.get("result", record))
+    if compare_column:
+        from .probability_contrast import summarize_probability_contrasts
+
+        report = summarize_probability_contrasts(record.get("result", record), compare_column)
+    else:
+        report = summarize_probability_diagnostics(record.get("result", record))
     report["source_sha256"] = sha256(payload).hexdigest()
     report["source_ledger_record_id"] = record.get("experiment_id") if "result" in record else None
     output(report)

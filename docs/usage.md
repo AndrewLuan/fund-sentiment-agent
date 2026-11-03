@@ -231,6 +231,22 @@ uv run fund-research case-report data/development-result.json --summary-only
 
 固定 0.5 参照的 Brier 为 0.25；按当前 `p_up >= 0.5` 的规则，其方向判断是全部上涨，准确率并非恒为 50%。报告也给出相对于 0.5 的概率偏离项和与标签的对齐项，以核对 Brier 的代数关系。这不是 Murphy 校准分解，不拟合校准器、不改写旧预测。输入文件哈希与诊断代码哈希随报告保存；所有观察仍属于开发反馈。
 
+### 对照已保存的概率列
+
+小批研究若保存了`development_predictions`，可以显式比较舆情候选和固定修正的逐例输出：
+
+```sh
+uv run fund-research probability-report data/research/cross-source-white-liquor-cases/fit-result.json \
+  --compare-column directional --compare-column constant_plus_step \
+  --compare-column contrarian --compare-column constant_minus_step
+```
+
+该选项使用独立的只读诊断方式，不要求或补造验证折，也不读取标签、收益和`test_predictions`。输入须声明`evaluation_status`为`development_reuse`或`development_only`；每行带`fund_code`、`base_nav_date`、`target_nav_date`，身份组合不能重复。显式列须至少两列、名称不同，不能选身份列、`y_up`或`target_return`，已知值为0到1的有限数值。缺失键或`null`保留缺失，整列不存在视为参数错误。裸结果和账本`result`包装均支持；不传此选项时，原OOF报告行为不变。
+
+报告按列顺序生成两两对照，分别给出共同案例数、目标日期数、单侧缺失及双方缺失数。`exactly_equal_on_common_rows`表示共同位置严格相等，`close_on_common_rows`使用固定绝对容差`1e-12`、相对容差0；无共同概率时两者均为`null`。同时报告差异幅度和0.5阈值方向变化。`covers_all_input_rows`只说明该对覆盖了所给全部行，不认证历史时间段完整；差异均值按原行等权，不是收益评分。
+
+原始状态、档案说明、文件和代码哈希随报告保留。共同案例的输出相同不能证明模型机制相同；输出不同也不证明文本有效。该入口不核验生成过程、训练截止或历史版本，不能替代实验中的时间检查，也不据此自动排名或采用方法。
+
 ## 查看实际检索返回范围
 
 ```sh
