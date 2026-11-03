@@ -9,6 +9,10 @@ inspect_web_response 复用标准正则、SHA256 和 Pydantic URL/结果契约�
 正文内已观察到的数字引用单列为 body_numeric_citations，保留字符区间及重复，
 不作为来源边界或解释为数值事实；只接受来源引用行之后的完整 ASCII 数字标记。
 引用之间若有多个可能分隔符、缺失边界或未知格式则报错，不能认证无歧义的解析。
+没有独立80横线边界时，_JOINED_SEPARATOR 检查正文尾横线与分隔符相连的格式；
+仅接受后接合法来源头的唯一候选，将末80横线解释为工具分隔符，其余保留为正文。
+joined_separators 显式记录此解释及原字符区间；不把普通正文长横线普遍当作边界，
+多个候选仍拒绝，既有独立边界检查和前置 robots 提示的格式要求保持不变。
 返回来源字符区间和哈希，供调用者核对原串；可对比既有 results 的标题/URL顺序，
 只报告差异，不补写或修改搜索记录。工具样式可以变化，此入口不是通用网页解析器。
 cli 的 inspect-web-response 调用本模块；不联网、执行网页内容、解析时间或写账本。
@@ -26,6 +30,7 @@ _CITATION = re.compile(r"^\ue200cite\ue202[^\r\n\ue201]+\ue201[^\r\n]*", re.MULT
 _MARKER_START = re.compile(r"\ue200cite\ue202")
 _BODY_NUMERIC_CITATION = re.compile(r"\ue200cite\ue202(?P<number>[0-9]+)\ue201")
 _SEPARATOR = re.compile(r"(?<!-)-{80}(?!-)\r?\n")
+_JOINED_SEPARATOR = re.compile(r"(?<!-)(?P<body_hyphens>-+)(?P<separator>-{80}\r?\n)")
 _ROBOTS_PREFIX = re.compile(
     r"\ABlocked by robots\.txt\r?\nThe following domains cannot be accessed"
 )
@@ -71,17 +76,40 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
         raise ValueError("未识别 robots 访问提示边界；保留原串并人工检查")
 
     boundaries = []
-    for previous, current in zip(citations, citations[1:]):
+    joined_separators = []
+    for index, (previous, current) in enumerate(zip(citations, citations[1:])):
         candidates = list(_SEPARATOR.finditer(raw_response, previous.end(), current.start()))
+        if not candidates:
+            joined = []
+            for candidate in _JOINED_SEPARATOR.finditer(
+                raw_response, previous.end(), current.start()
+            ):
+                header = raw_response[candidate.end() : current.start()]
+                if _HEADER.fullmatch(header) and not re.search(r"^L\d+:", header, re.MULTILINE):
+                    joined.append(candidate)
+            if len(joined) != 1:
+                raise ValueError("来源边界缺失或有多个候选；不能只按横线猜测")
+            candidate = joined[0]
+            boundaries.append(candidate.span("separator"))
+            joined_separators.append(
+                {
+                    "preceding_source_index": index,
+                    "body_hyphen_count": len(candidate["body_hyphens"]),
+                    "raw_run_character_span": list(candidate.span()),
+                    "separator_character_span": list(candidate.span("separator")),
+                    "interpretation": "last_80_hyphens_are_tool_separator",
+                }
+            )
+            continue
         if len(candidates) != 1:
             raise ValueError("来源边界缺失或有多个候选；不能只按横线猜测")
-        boundaries.append(candidates[0])
+        boundaries.append(candidates[0].span())
 
     sources = []
     body_numeric_citations = []
     for index, citation in enumerate(citations):
-        start = boundaries[index - 1].end() if index else first_source_start
-        end = boundaries[index].start() if index < len(boundaries) else len(raw_response)
+        start = boundaries[index - 1][1] if index else first_source_start
+        end = boundaries[index][0] if index < len(boundaries) else len(raw_response)
         header = raw_response[start : citation.start()]
         match = _HEADER.fullmatch(header)
         if not match or re.search(r"^L\d+:", header, re.MULTILINE):
@@ -145,6 +173,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
         "source_count": len(sources),
         "sources": sources,
         "tool_notices": tool_notices,
+        "joined_separators": joined_separators,
         "body_numeric_citations": body_numeric_citations,
         "results_audit": audit,
         "coverage_scope": "supplied_tool_string_only",

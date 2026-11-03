@@ -7,6 +7,8 @@
 CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错误的非零退出。
 前置 robots 提示与首标题分开，CRLF/字符区间可还原原串；正文同文不移除，
 未知提示边界拒绝，重新检查旧标题清单报告差异而不改写原记录。
+正文尾横线与工具分隔符相连时，检查唯一来源头、原正文/区间/哈希与解释记录；
+多处长横线仍可能造成歧义，不能通过选择最后一处隐藏候选。
 """
 
 import json
@@ -58,6 +60,56 @@ def test_repeated_urls_and_titles_are_not_deduplicated():
     assert output["results_audit"]["mismatch_indices"] == [2]
     supplied.append({"url": "https://example.org/a", "title": "另一标题"})
     assert inspect_web_response(raw, results=supplied)["results_audit"]["matches"] is True
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("body_hyphens", [1, 2, 23])
+def test_joined_separator_preserves_body_hyphens_and_duplicate_sources(newline, body_hyphens):
+    piece = block(body="表格末项😀 " + "-" * body_hyphens).replace("\n", newline)
+    separator = SEP.replace("\n", newline)
+    raw = separator.join([piece, piece, piece])
+    result = inspect_web_response(raw)
+    assert result["source_count"] == 3
+    assert len(result["joined_separators"]) == 2
+    for source in result["sources"]:
+        assert raw[slice(*source["raw_character_span"])] == piece
+        assert source["raw_block_sha256"] == sha256(piece.encode()).hexdigest()
+    for index, joined in enumerate(result["joined_separators"]):
+        assert joined["preceding_source_index"] == index
+        assert joined["body_hyphen_count"] == body_hyphens
+        assert raw[slice(*joined["separator_character_span"])] == separator
+        assert raw[slice(*joined["raw_run_character_span"])] == "-" * body_hyphens + separator
+    assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+
+
+def test_numbered_body_long_rule_is_not_a_joined_source_header():
+    first = block(body="L0: 前文\nL1: " + "-" * 103 + "\nL2: 表格 --")
+    raw = SEP.join([first, block(title="下一\n来源", ref="sample1")])
+    result = inspect_web_response(raw)
+    assert result["source_count"] == 2
+    assert result["sources"][1]["title"] == "下一\n来源"
+    assert raw[slice(*result["sources"][0]["raw_character_span"])] == first
+    assert result["joined_separators"][0]["body_hyphen_count"] == 2
+
+
+def test_ordinary_boundary_keeps_body_long_rule_without_joined_interpretation():
+    first = block(body="正文\n" + "-" * 82 + "\n更多正文")
+    result = inspect_web_response(SEP.join([first, block(ref="sample1")]))
+    assert result["source_count"] == 2
+    assert result["joined_separators"] == []
+    assert result["sources"][0]["raw_block_sha256"] == sha256(first.encode()).hexdigest()
+
+
+def test_multiple_joined_header_candidates_are_rejected():
+    first = block(body="正文\n" + "-" * 82 + "\n可能是多行标题也可能是正文 --")
+    with pytest.raises(ValueError, match="多个候选"):
+        inspect_web_response(SEP.join([first, block(ref="sample1")]))
+
+
+def test_joined_rule_followed_by_numbered_header_is_rejected():
+    raw = SEP.join([block(body="正文 --"), block(title="L2: 不明确标题", ref="sample1")])
+    with pytest.raises(ValueError):
+        inspect_web_response(raw)
 
 
 def test_inventory_order_and_titles_are_checked_but_snippets_are_not():

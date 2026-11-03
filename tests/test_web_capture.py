@@ -4,6 +4,7 @@
 坏时间、错误状态和混合工具参数应拒绝。CLI 验证只读整理不创建账本，
 其 request-only 输出可由既有 search-run 在临时目录登记，并保持原始返回哈希。
 带前置 robots 提示的返回必须声明部分失败；来源标题纠正但原串、重复和映射保持。
+正文末尾横线与工具分隔符相连时，复用检查器的显式解释，搜索片段保留正文横线。
 """
 
 import json
@@ -76,6 +77,24 @@ def test_all_error_response_can_be_saved_as_failed_without_fabricated_results():
     assert report["source_map"] == [{"source_index": 0, "search_result_index": None}]
     with pytest.raises(ValueError, match="无 URL"):
         prepare_web_capture(capture(raw), outcome="completed")
+
+
+def test_joined_separator_keeps_complete_search_snippet_and_actual_capture():
+    piece = block(body="表格数值 --")
+    original = capture(SEP.join([piece, piece]))
+    saved = deepcopy(original)
+    result = prepare_web_capture(original, outcome="completed")
+    assert original == saved
+    assert result["search_run"]["raw_response"] == original["result"]
+    assert len(result["search_run"]["results"]) == 2
+    for row in result["search_run"]["results"]:
+        assert row["snippet"] == piece[piece.index("\ue200") :]
+    assert result["source_map"] == [
+        {"source_index": 0, "search_result_index": 0},
+        {"source_index": 1, "search_result_index": 1},
+    ]
+    assert result["inspection"]["results_audit"]["matches"]
+    assert result["inspection"]["joined_separators"][0]["body_hyphen_count"] == 2
 
 
 def test_robots_notice_requires_partial_and_preserves_search_results():
