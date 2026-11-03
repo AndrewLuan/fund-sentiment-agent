@@ -249,9 +249,13 @@ uv run fund-research schema sentiment
 
 Codex 根据 Schema 填写标注 JSON，使用 `annotate data/annotation.json` 登记。输入引用证据、基金和标注方法，包含 `polarity`（−1 至 1）、`panic_level`、`relevance`（后两项 0 至 1）及依据；登记时间由账本产生，不能在输入里指定。相同请求返回已有记录；修订须通过 `supersedes_id` 指向旧标注，旧版保留。
 
+`polarity` 和 `panic_level` 可以分别显式为 `null`，但至少一项须有数值，两字段都不能省略；`relevance` 仍为必填数值。这样可以保留已明确的情绪维度，而不为未知维度编造中性分数。两项均无法判断时只保存原证据。依据中说明未知原因；作者没有给出次日预测本身不构成情绪未知。
+
 `build-sentiment data/feature-request.json --destination data/features/example` 接受显式 `annotation_ids`、基金、基准净值日期、截止时间和两个方法 ID。导出目录必须不存在；省略 `--destination` 时仍把 CSV 全文和清单保存在 `sentiment_snapshots` 账本。若导出文件失败，命令返回非零和已经保存的快照 ID，可以继续从账本恢复。
 
 聚合的数值列是负面表达比例、平均恐慌程度、平均态度、平均相关性；所有显式选入标注等权，不按相关性暗中筛选。重复内容的不同证据记录都参与计算；同一证据只能选一个标注版本。没有标注时报错，不把缺失伪装成情绪为零。来源域名、不同查询字符串和纳入条数单独作为诊断，不默认入模，也不是独立信息量或全网覆盖率。
+
+部分标注按每个特征自己的已知子集等权聚合。`negative_share` 的分母是已知态度条数，明确中性计入、未知不计入；`panic_mean` 独立使用已知恐慌条数。清单 `diagnostics.feature_known_counts/feature_missing_counts` 报告四列各自的有效和缺失条数，不默认入模。整列未知时 CSV 为空；研究加载器保留缺失，原训练 Pipeline 仅在训练折拟合 imputer。当前 `model-predict` 仍拒绝模型所需的最新特征缺失，不因支持部分标注而自动放宽。不同特征可能来自不同材料子集，比较日期或方法时应同时查看这些分母。
 
 CSV 的 `observed_at` 取证据获取/登记、标注登记以及方法登记时间的最大值，任何一项晚于截止都会被拒绝。聚合方法须保存当前 `sentiment.py` 的完整文本；变更算法后不能借用旧方法的登记时间。生成时间单独留存，重新导出旧的已冻结标注不会改写历史预测。
 

@@ -2,7 +2,9 @@
 # 不调用模型、不训练预测器，也不写账本或输出文件。
 # 主要职责：AnnotationInput/Annotation 定义语义、恐慌、相关性及不可回写的标注身份；
 # SnapshotInput 定义 CLI 与账本共用的选取条件；build_snapshot 校验引用、版本和时间，
-# 返回单行 CSV 文本及 manifest。负面比例以 polarity < 0 计数，全部选入标注等权，
+# 返回单行 CSV 文本及 manifest。态度和恐慌可分别显式为 null，但至少一项已知；
+# 相关性仍必填。各特征只在自身已知项上等权计算，负面比例以已知 polarity < 0
+# 计数，分母不含未知态度；整列未知时 CSV 留空，清单报告各列有效与缺失条数。
 # relevance 只汇总、不自动筛选或加权；同一证据不能同时选多个 revision，重复内容若
 # 属于不同 evidence_id 则全部保留。diagnostics 只描述这批样本，不表示独立信息量。
 # 代码库关系：复用 models.Record/Evidence/Method、Pydantic 与 pandas；现有 experiment
@@ -37,11 +39,17 @@ class AnnotationInput(Record):
     evidence_id: Nonempty
     fund_code: FundCode
     method_id: Nonempty
-    polarity: Annotated[float, Field(ge=-1, le=1, allow_inf_nan=False)]
-    panic_level: Probability
+    polarity: Annotated[float, Field(ge=-1, le=1, allow_inf_nan=False)] | None
+    panic_level: Probability | None
     relevance: Probability
     rationale: Nonempty
     supersedes_id: Nonempty | None = None
+
+    @model_validator(mode="after")
+    def known_signal(self) -> Self:
+        if self.polarity is None and self.panic_level is None:
+            raise ValueError("polarity 和 panic_level 至少一项已知；均未知时保留证据而不填零标注")
+        return self
 
 
 class Annotation(AnnotationInput):
@@ -194,16 +202,26 @@ def build_snapshot(
         raise ValueError("证据、标注或方法在 cutoff_at 之后取得或登记，不能作为当时特征")
 
     values = pd.DataFrame(
-        [item.model_dump(include={"polarity", "panic_level", "relevance"}) for item in selected]
+        [item.model_dump(include={"polarity", "panic_level", "relevance"}) for item in selected],
+        dtype=float,
     )
+    known = values.count()
+    feature_known_counts = {
+        "negative_share": int(known["polarity"]),
+        "panic_mean": int(known["panic_level"]),
+        "polarity_mean": int(known["polarity"]),
+        "relevance_mean": int(known["relevance"]),
+    }
     row = {
         "fund_code": request.fund_code,
         "base_nav_date": request.base_nav_date.isoformat(),
         "observed_at": _iso(effective_observed),
         "cutoff_at": _iso(request.cutoff_at),
-        "negative_share": float((values["polarity"] < 0).mean()),
-        "panic_mean": float(values["panic_level"].mean()),
-        "polarity_mean": float(values["polarity"].mean()),
+        "negative_share": (
+            float((values["polarity"].dropna() < 0).mean()) if known["polarity"] else None
+        ),
+        "panic_mean": float(values["panic_level"].mean()) if known["panic_level"] else None,
+        "polarity_mean": float(values["polarity"].mean()) if known["polarity"] else None,
         "relevance_mean": float(values["relevance"].mean()),
     }
     csv = pd.DataFrame([row]).to_csv(index=False, lineterminator="\n")
@@ -242,6 +260,10 @@ def build_snapshot(
         "latest_annotation_recorded_at": _iso(latest_annotated),
         "diagnostics": {
             "annotation_count": len(selected),
+            "feature_known_counts": feature_known_counts,
+            "feature_missing_counts": {
+                name: len(selected) - count for name, count in feature_known_counts.items()
+            },
             "evidence_count": len(sources),
             "domain_count": len(domains),
             "domains": domains,

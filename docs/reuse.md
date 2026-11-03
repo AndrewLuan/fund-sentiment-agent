@@ -267,3 +267,7 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 ## 近期频率的指数权重
 
 原日更入口采用等权频率，没有历史衰减选项。本次有限适配复用`daily-fund-prior/run.py:load`及`run_daily_price_research.training_for_day`，只把按日平均的训练标签交给pandas `Series.ewm(halflife=63, adjust=True, min_periods=252, ignore_na=False)`。每个预测日仍使用同一个252日窗口，评分和日期块比较调用原入口；独占运行及失败保留也不另写。没有新增估计器、优化器、依赖或生产候选。[结果](research.md#近期涨跌指数加权未通过继续条件)与冻结位于`data/research/decayed-daily-prior/`，独立核验用numpy显式几何权重点积，不重跑原价格模型。
+
+## 部分情绪标注的逐特征聚合
+
+原`AnnotationInput`要求态度与恐慌同时为数值，无法单独保存一个已明确的维度。本次复用Pydantic可空字段及模型校验，允许两者分别显式为null、至少一项已知；相关性仍必填。聚合继续使用pandas的count、dropna和mean，按列报告有效／缺失条数，整列未知输出空CSV单元格。没有新增标注框架、填补器或模型服务。账本修订、方法全文绑定、截止校验与实验训练Pipeline沿用原入口；原快照不重算，正式模型推理所需特征完整性检查仍生效。

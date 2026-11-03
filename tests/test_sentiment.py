@@ -2,7 +2,9 @@
 # fixture 复用 Ledger.add_method 生成真实内容哈希，其他输入均在内存或 tmp_path 中；
 # 测试覆盖晚标注/晚方法拒绝、明确选取 revision、重复表达保留、无标注拒绝、
 # 方法全文绑定和 CSV/manifest 一致性，并检验未知引用、基金及时间约束。
-# 仅调用 sentiment 的模型和 build_snapshot；不读取项目 data、不访问网络或调用 LLM。
+# 部分标注测试区分显式未知、零值与遗漏字段，检查逐特征分母及整列缺失的CSV交接。
+# 调用 sentiment 的模型、build_snapshot 及既有研究特征加载器；不读取项目 data、
+# 不访问网络、不训练或调用 LLM。
 
 import io
 import json
@@ -262,3 +264,89 @@ def test_snapshot_input_roundtrip_can_be_passed_to_builder(case):
         generated_at=case["generated_at"],
     )
     assert result["manifest"]["fund_code"] == "000001"
+
+
+@pytest.mark.parametrize("unknown_field", ["polarity", "panic_level"])
+def test_partial_annotation_requires_explicit_null_and_one_known_signal(case, unknown_field):
+    data = case["annotations"][0].model_dump(exclude={"annotation_id", "recorded_at"})
+    data[unknown_field] = None
+    partial = AnnotationInput.model_validate(data)
+    assert getattr(partial, unknown_field) is None
+    assert AnnotationInput.model_validate_json(partial.model_dump_json()) == partial
+    del data[unknown_field]
+    with pytest.raises(ValidationError, match="Field required"):
+        AnnotationInput.model_validate(data)
+    data.update(polarity=None, panic_level=None)
+    with pytest.raises(ValidationError, match="至少一项已知"):
+        AnnotationInput.model_validate(data)
+
+
+def test_partial_features_use_separate_denominators_and_retain_zero(case):
+    original = case["annotations"][0]
+    case["annotations"] = []
+    case["evidence"] = [
+        case["evidence"][0].model_copy(update={"evidence_id": f"e{i}"}) for i in range(3)
+    ]
+    for i, (polarity, panic) in enumerate([(-1, None), (None, 0.8), (0, 0)]):
+        data = original.model_dump()
+        data.update(
+            annotation_id=f"a{i}", evidence_id=f"e{i}", polarity=polarity, panic_level=panic
+        )
+        case["annotations"].append(Annotation.model_validate(data))
+    case["annotation_ids"] = ["a2", "a0", "a1"]
+    result = build_snapshot(**case)
+    row = pd.read_csv(io.StringIO(result["csv"])).iloc[0]
+    assert row.negative_share == 0.5  # 未知不进入分母，明确中性仍进入。
+    assert row.polarity_mean == -0.5
+    assert row.panic_mean == 0.4
+    counts = result["manifest"]["diagnostics"]
+    assert counts["annotation_count"] == 3
+    assert counts["feature_known_counts"] == {
+        "negative_share": 2,
+        "polarity_mean": 2,
+        "panic_mean": 2,
+        "relevance_mean": 3,
+    }
+    assert counts["feature_missing_counts"] == {
+        "negative_share": 1,
+        "polarity_mean": 1,
+        "panic_mean": 1,
+        "relevance_mean": 0,
+    }
+    case["annotation_ids"].reverse()
+    assert build_snapshot(**case) == result
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    "unknown_field,empty_features",
+    [
+        ("polarity", ["negative_share", "polarity_mean"]),
+        ("panic_level", ["panic_mean"]),
+    ],
+)
+def test_all_unknown_feature_is_blank_and_still_respects_time(case, unknown_field, empty_features):
+    from fund_research.experiment import _add_sentiment
+
+    data = case["annotations"][0].model_dump()
+    data[unknown_field] = None
+    case["annotations"] = [Annotation.model_validate(data)]
+    result = build_snapshot(**case)
+    strings = pd.read_csv(io.StringIO(result["csv"]), keep_default_na=False)
+    for feature in empty_features:
+        assert strings.loc[0, feature] == ""
+        assert result["manifest"]["diagnostics"]["feature_known_counts"][feature] == 0
+        assert result["manifest"]["diagnostics"]["feature_missing_counts"][feature] == 1
+    # 既有研究加载器保留缺失；没有在聚合/加载时把未知当零或补成整体均值。
+    frame = pd.read_csv(io.StringIO(result["csv"]), dtype={"fund_code": str})
+    samples = pd.DataFrame(
+        {"fund_code": [case["fund_code"]], "base_nav_date": [pd.Timestamp(case["base_nav_date"])]}
+    )
+    joined, _ = _add_sentiment(samples, frame)
+    assert joined[empty_features].isna().all().all()
+    json.dumps(result, allow_nan=False)
+    case["annotations"][0] = case["annotations"][0].model_copy(
+        update={"recorded_at": case["cutoff_at"] + timedelta(seconds=1)}
+    )
+    with pytest.raises(ValueError, match="cutoff_at 之后"):
+        build_snapshot(**case)

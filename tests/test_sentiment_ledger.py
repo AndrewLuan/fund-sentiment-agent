@@ -2,6 +2,7 @@
 # 主要职责：case 提供可控时钟和已登记的合成证据/方法；_snapshot_request 生成明确
 # 选取标注的请求。测试检查调用者不能指定身份或时间、重试不重复写入、修订只追加、
 # 引用及基金匹配、旧版本不能分叉，以及晚标注不能回填历史 cutoff。
+# 部分标注经过真实序列化、重新读取和修订，核对 null 保留且旧快照不随补全而变化。
 # 代码库关系：直接组合 ledger.Ledger、models.EvidenceInput 与 sentiment 的输入契约，
 # 通过新建 Ledger 重读磁盘验证 CSV、manifest 和哈希一致；重复内容的不同 evidence_id
 # 全部进入聚合。篡改测试只破坏 tmp_path 中的 CSV 字符串，确认读取拒绝且不自动修复。
@@ -79,6 +80,30 @@ def _snapshot_request(case, annotations, *, cutoff=None):
         annotation_method_id=case["annotation_method"].method_id,
         feature_method_id=case["feature_method"].method_id,
     )
+
+
+def test_partial_annotation_roundtrip_and_revision_do_not_fill_old_snapshot(case):
+    store, clock = case["store"], case["clock"]
+    data = case["request"].model_dump()
+    data["polarity"] = None
+    request = AnnotationInput.model_validate(data)
+    original = store.add_annotation(request)
+    saved = store.build_sentiment(_snapshot_request(case, [original]))
+    frozen = (store.root / "sentiment_snapshots.jsonl").read_bytes()
+    reopened = Ledger(store.root, clock=lambda: clock[0])
+    assert reopened.records("annotations")[0]["polarity"] is None
+    assert reopened.add_annotation(request) == original
+    clock[0] += timedelta(minutes=1)
+    data.update(polarity=-1, supersedes_id=original.annotation_id, rationale="补充态度判断")
+    revision = reopened.add_annotation(AnnotationInput.model_validate(data))
+    updated = reopened.build_sentiment(_snapshot_request(case, [revision]))
+    assert reopened.sentiment_snapshot(saved["snapshot_id"]) == saved
+    assert (store.root / "sentiment_snapshots.jsonl").read_bytes().startswith(frozen)
+    old_row = pd.read_csv(StringIO(saved["result"]["csv"])).iloc[0]
+    new_row = pd.read_csv(StringIO(updated["result"]["csv"])).iloc[0]
+    assert pd.isna(old_row.polarity_mean) and pd.isna(old_row.negative_share)
+    assert old_row.panic_mean == new_row.panic_mean == 0.9
+    assert new_row.polarity_mean == -1 and new_row.negative_share == 1
 
 
 @pytest.mark.parametrize("field", ["recorded_at", "annotation_id"])
