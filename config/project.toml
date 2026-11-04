@@ -18,8 +18,8 @@ horizon = "next_fund_valuation_date"
 target = "official_unit_nav_return"
 
 [schedule]
-enabled = true
-# Codex 原生 heartbeat 已设置；此字段本身不启动任务。
+enabled = false
+# 2026-11-04 核对两个原生 heartbeat 均已暂停；此字段本身不控制任务。
 forecast_time = "20:30"
 evidence_cutoff_time = "20:45"
 
