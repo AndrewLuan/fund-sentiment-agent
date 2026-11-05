@@ -288,6 +288,12 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 
 历史研究运行器会先合并评价结果再保存JSON，因而不可序列化字段可能同时破坏成功和失败输出。`research_output.json_checked_evaluator`只补合并前的标准库JSON和UTF-8检查，复用现有运行器的锁、计算时限、独占写入和失败记录；没有新增执行框架或依赖。历史运行器已被多项研究按字节冻结，因此以显式评价器适配供新脚本使用，旧源码与历史冻结不改。验证实际调用同一个运行器，并检查失败文件、防重复计算、合法部分结果与计时器清理，使用方式见[使用说明](usage.md#研究脚本的结果可保存性检查)。
 
+## 稀疏风险信号的固定窗口比较
+
+`risk_replay.evaluate_risk_window` 补充已审阅日信号与历史净值的交接，复用 `frequency.predict_frequency` 的252日完整共同窗口、`experiment.build_features/_metrics` 的标签和日期等权评分，以及 `probability_contrast` 的输出比较。原入口没有共同信号日期、缺失日期和恒定移位的联合报告，因此只新增这一层组合，没有另写训练器或引入依赖。
+
+正反向修正固定为频率加减 `0.1 × risk_share`，另列不读取文本的加减0.1对照。pandas保留缺失与已知零的区别，NumPy完成概率裁剪。函数不取数、不写账本；调用者冻结原文、日期、标签和输入，再由实际运行子会话执行。见[使用说明](usage.md#比较稀疏风险信号)与[本轮结果](research.md#先筛日期后取得一条可用原文)。
+
 ## 频率基线的只读推理
 
 日更研究已有252日合并频率，但运行时只有需要训练产物的`model-predict`。新增`frequency-predict`只补这一交接：净值与获取时间检查复用`ledger.validate_history`，下一条净值标签和预热复用`experiment.build_features`，按日期等权统计调用pandas的groupby/mean。共同基金窗口检查避免输入缺失悄悄改变参照；没有新增训练器、依赖或自动采用流程。旧冻结研究脚本不改写，说明见[近期上涨频率](usage.md#直接计算近期上涨频率)。

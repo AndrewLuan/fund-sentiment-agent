@@ -1,0 +1,34 @@
+# 原批次先截取搜索排名，日期不符的位置占满预算；本次先筛日期线索再打开。
+[parent]
+protocol = "config/september-small-batch-research.toml"
+protocol_sha256 = "deb45de51ae662f004e55186c20e3ca7c5aac5be231f7ba5c665c21cec3b1e5e"
+inherit = "Same frozen source/base dates, four historical funds, annotation, strict training cutoff and six probability comparisons. Existing selections and errors remain unchanged."
+
+[source]
+captures_in_order = [
+  "data/research/september-small-batch/search-2.json",
+  "data/research/september-small-batch/search-3.json",
+  "data/research/september-small-batch/search-4.json",
+  "data/research/september-explicit-date-search/search-1.json",
+  "data/research/september-explicit-date-search/search-2.json",
+  "data/research/september-explicit-date-search/search-3.json",
+]
+expected_source_counts = [12, 12, 34, 21, 24, 17]
+first_missing_capture = "Original first query was lost during transfer. No reconstruction or replacement."
+
+[selection]
+search_calls = 0
+open_positions = 6
+rule = "Review all 120 source headers and associated search fragments in original call/source order. Select first six positions with explicit full-date clues in 2025-09-07..11 AND plausible original authored China-equity/fund opinion. Record every inclusion/exclusion. Do not select by bullish/bearish direction, keywords implying panic, returns or model errors."
+date_clue = "Literal full date in returned title/fragment or date-shaped URL path can establish a discovery clue only. Relative ages, bare month/day and query parameters cannot establish the year. Conflicting dates are unresolved. Page date must still be verified after opening."
+content_clue = "Author's outlook/holding/market review, original reader/creator discussion, or original institutional commentary may qualify. Exclude generic tools/lists, market-data-only summaries and media-reported voices. No fixed domain whitelist. Video title alone cannot supply a numeric label."
+duplicates = "Preserve each source position and duplicate material; repeated URL is not a new independent author. Budget counts selected positions, not unique URLs."
+freeze_before_open = true
+no_replacements = true
+message_scope = "After opening selected positions, retain first three native messages in page order before applying the parent date and asset criteria. Unknown or missing remains missing."
+
+[evaluation]
+read_nav_only_after = "Selection, source evidence and labels frozen and reviewed by the development session."
+no_eligible_text = "Record missing coverage, do not run financial evaluation or substitute snippets."
+interpretation = "Adaptive source discovery from already exposed results, not a randomized search experiment or independent historical test. No publication-time or historical-version certification."
+write_scope = "data/research/september-source-screen/ only; no live accounts, schedules, existing ledger, or previous files."
