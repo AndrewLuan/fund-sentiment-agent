@@ -1,0 +1,18 @@
+# 第一批的日期运算符未保证结果日期；原封存批次保持不变，本轮只另立发现方式。
+[parent]
+protocol = "config/september-small-batch-research.toml"
+protocol_sha256 = "deb45de51ae662f004e55186c20e3ca7c5aac5be231f7ba5c665c21cec3b1e5e"
+frozen_selection = "data/research/september-small-batch/selection-closed.json"
+inherit = "Same source/base dates, message eligibility, annotation and financial evaluation rules. Do not read NAV until the new selection and labels are closed and reviewed."
+
+[collection]
+queries = [
+  "2025年9月8日 股市 基金 收盘 复盘",
+  "2025年9月9日 基金 持仓 看法",
+  "site:bilibili.com 2025年9月10日 股市 复盘",
+]
+search_calls = 3
+open_positions = 9
+selection = "First three returned URLs per query in returned order; no replacement, repeat searching, or padding. First three native messages per readable page before date screening, as in parent protocol."
+capture = "Preflight already verified; store exact result before writing. Keep full tool returns, observed times, source order and duplicates. New directory only; never overwrite original failed capture."
+interpretation = "Adaptive discovery after observing accessibility failures, before financial outcomes. Query wording and platform scope both change; no causal search-quality or recall claim."

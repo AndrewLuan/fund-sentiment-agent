@@ -1,6 +1,7 @@
 """离线验证工具封装到检索草稿的交接，不调用搜索、模型或真实研究账本。
 
 合成返回覆盖错误块与重复来源交错、正文数字引用、行内编号、CRLF及搜索/页面差别；
+纯汉字行内标签也保留在原摘要中，不拆成新来源或改写原返回。
 坏时间、错误状态和混合工具参数应拒绝。CLI 验证只读整理不创建账本，
 其 request-only 输出可由既有 search-run 在临时目录登记，并保持原始返回哈希。
 带前置 robots 提示的返回必须声明部分失败；来源标题纠正但原串、重复和映射保持。
@@ -219,8 +220,12 @@ def test_cli_unknown_format_fails_without_creating_ledger(tmp_path):
     assert not data.exists()
 
 
-def test_inline_identifier_keeps_search_snippet_and_does_not_add_source():
-    marker = "\ue200cite\ue202TR2025SH1000042-2\ue201"
+@pytest.mark.parametrize(
+    ("label", "field"),
+    [("TR2025SH1000042-2", "inline_identifier_citations"), ("消息面", "inline_text_citations")],
+)
+def test_inline_label_keeps_search_snippet_and_does_not_add_source(label, field):
+    marker = f"\ue200cite\ue202{label}\ue201"
     piece = block().replace("[wordlim: 200]", f"[wordlim: 200] Published: yesterday; 项目{marker}")
     original = capture(SEP.join([piece, piece]))
     saved = deepcopy(original)
@@ -235,6 +240,4 @@ def test_inline_identifier_keeps_search_snippet_and_does_not_add_source():
     for item in result["search_run"]["results"]:
         assert item["snippet"] == piece[piece.index("\ue200") :]
     assert result["inspection"]["results_audit"]["matches"]
-    assert [c["placement"] for c in result["inspection"]["inline_identifier_citations"]] == [
-        "source_citation_line"
-    ] * 2
+    assert [c["placement"] for c in result["inspection"][field]] == ["source_citation_line"] * 2

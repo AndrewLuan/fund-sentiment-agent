@@ -2,6 +2,7 @@
 
 复现正文长横线和多行标题导致的漏项，检查重复、错误块、字符区间、CRLF与哈希。
 验证正文数字引用及行内字母数字编号保持原串且不增加来源数；编号区分引用行与正文。
+纯汉字行内标签独立记录，混合或残缺标签、标题和行首位置继续拒绝。
 未知、残缺、嵌套及标题标记仍拒绝；数字引用仍只允许在引用行之后。
 模糊分隔符及未知格式应失败；结果比较只核对标题/URL，不冒充正文与全网完整性。
 CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错误的非零退出。
@@ -398,5 +399,47 @@ def test_inline_identifier_in_source_line_and_body_preserves_offsets_and_repeats
     ],
 )
 def test_inline_identifier_does_not_relax_unknown_or_source_boundary_formats(raw):
+    with pytest.raises(ValueError):
+        inspect_web_response(raw)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_inline_chinese_label_keeps_duplicate_sources_and_offsets(newline):
+    marker = "\ue200cite\ue202消息面\ue201"
+    piece = block(body=f"L0: 正文😀{marker}").replace(
+        "[wordlim: 200]", f"[wordlim: 200] 表格 | ---{marker}"
+    )
+    raw = SEP.join([piece, piece]).replace("\n", newline)
+    report = inspect_web_response(raw)
+    assert report["source_count"] == 2
+    assert "inline_identifier_citations" not in report
+    assert [row["source_index"] for row in report["inline_text_citations"]] == [0, 0, 1, 1]
+    assert [row["placement"] for row in report["inline_text_citations"]] == [
+        "source_citation_line",
+        "body",
+    ] * 2
+    for row in report["inline_text_citations"]:
+        assert row["label_text"] == "消息面"
+        assert raw[slice(*row["raw_character_span"])] == marker
+    for row in report["sources"]:
+        assert raw[slice(*row["raw_character_span"])] == piece.replace("\n", newline)
+    assert report["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        block(title="标题\ue200cite\ue202消息面\ue201"),
+        block(ref="sample\ue200cite\ue202消息面\ue201"),
+        block(body="正文\n\ue200cite\ue202消息面\ue201"),
+        block(body="正文\n  \ue200cite\ue202消息面\ue201"),
+        block(body="正文\ue200cite\ue202消息面"),
+        *[
+            block(body=f"正文\ue200cite\ue202{label}\ue201")
+            for label in ["消息1", "消息 面", "消息-面", "消息。", "消息面" * 11]
+        ],
+    ],
+)
+def test_chinese_label_does_not_relax_other_boundaries(raw):
     with pytest.raises(ValueError):
         inspect_web_response(raw)

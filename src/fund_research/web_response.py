@@ -11,6 +11,8 @@ inspect_web_response 复用标准正则、SHA256 和 Pydantic URL/结果契约�
 字母数字分段的行内编号可出现在来源引用行附带的片段或后续正文，
 inline_identifier_citations 分别记录位置与原编号；仅支持字母开头、短横线分段的
 完整 ASCII 标记，不认证文档身份。标题、嵌套或行首标记不因此放宽。
+已观察到的纯汉字行内引用标签（如消息面）由 inline_text_citations 单列；
+只接受1—32个基本汉字，沿用相同位置边界，保留标签及字符区间，不当作来源ID。
 引用之间若有多个可能分隔符、缺失边界或未知格式则报错，不能认证无歧义的解析。
 没有独立80横线边界时，_JOINED_SEPARATOR 检查正文尾横线与分隔符相连的格式；
 仅接受后接合法来源头的唯一候选，将末80横线解释为工具分隔符，其余保留为正文。
@@ -36,6 +38,9 @@ _MARKER_START = re.compile(r"\ue200cite\ue202")
 _BODY_NUMERIC_CITATION = re.compile(r"\ue200cite\ue202(?P<number>[0-9]+)\ue201")
 _INLINE_IDENTIFIER_CITATION = re.compile(
     r"\ue200cite\ue202(?P<identifier>[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+)\ue201"
+)
+_INLINE_TEXT_CITATION = re.compile(
+    r"\ue200cite\ue202(?P<label>[\u3400-\u4dbf\u4e00-\u9fff]{1,32})\ue201"
 )
 _SEPARATOR = re.compile(r"(?<!-)-{80}(?!-)\r?\n")
 _JOINED_SEPARATOR = re.compile(r"(?<!-)(?P<body_hyphens>-+)(?P<separator>-{80}\r?\n)")
@@ -120,6 +125,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
     sources = []
     body_numeric_citations = []
     inline_identifier_citations = []
+    inline_text_citations = []
     for index, citation in enumerate(citations):
         start = boundaries[index - 1][1] if index else first_source_start
         end = boundaries[index][0] if index < len(boundaries) else len(raw_response)
@@ -137,6 +143,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
                 continue
             numeric = _BODY_NUMERIC_CITATION.match(raw_response, marker.start(), end)
             identifier = _INLINE_IDENTIFIER_CITATION.match(raw_response, marker.start(), end)
+            text_label = _INLINE_TEXT_CITATION.match(raw_response, marker.start(), end)
             if marker.start() >= citation.end() and numeric is not None:
                 body_numeric_citations.append(
                     {
@@ -147,19 +154,28 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
                 )
             elif (
                 marker.start() >= primary_token_end
-                and identifier is not None
+                and (identifier is not None or text_label is not None)
                 and raw_response[
                     raw_response.rfind("\n", start, marker.start()) + 1 : marker.start()
                 ].strip()
             ):
-                inline_identifier_citations.append(
+                inline = identifier if identifier is not None else text_label
+                collection = (
+                    inline_identifier_citations if identifier is not None else inline_text_citations
+                )
+                label = (
+                    {"identifier_text": inline["identifier"]}
+                    if identifier is not None
+                    else {"label_text": inline["label"]}
+                )
+                collection.append(
                     {
                         "source_index": index,
-                        "identifier_text": identifier["identifier"],
+                        **label,
                         "placement": (
                             "source_citation_line" if marker.start() < citation.end() else "body"
                         ),
-                        "raw_character_span": [identifier.start(), identifier.end()],
+                        "raw_character_span": [inline.start(), inline.end()],
                     }
                 )
             else:
@@ -215,6 +231,8 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
     }
     if inline_identifier_citations:
         report["inline_identifier_citations"] = inline_identifier_citations
+    if inline_text_citations:
+        report["inline_text_citations"] = inline_text_citations
     if empty_search:
         report["empty_search_result"] = True
     return report

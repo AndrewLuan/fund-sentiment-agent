@@ -1,0 +1,40 @@
+# 新短窗口先冻结日期与采样，不按结果挑选帖子或补齐单一来源长样本。
+[scope]
+question = "Can dated small-batch native risk expressions add information beyond a constant probability shift?"
+source_dates = ["2025-09-07", "2025-09-08", "2025-09-09", "2025-09-10", "2025-09-11"]
+base_dates = ["2025-09-08", "2025-09-09", "2025-09-10", "2025-09-11", "2025-09-12"]
+fund_codes = ["000001", "000051", "110022", "161725"]
+selection_reason = "One fixed calendar week after the previously studied August windows; not selected from NAV returns or model errors. All archive dates remain development-only."
+
+[collection]
+search_calls = 4
+open_positions = 12
+max_native_messages_per_page = 3
+queries = [
+  "site:finance.sina.com.cn 基金 投资者 持仓 看法 after:2025-09-06 before:2025-09-12",
+  "site:zhihu.com 股市 基金 持仓 看法 after:2025-09-06 before:2025-09-12",
+  "site:bilibili.com A股 基金 持仓 复盘 after:2025-09-06 before:2025-09-12",
+  "基金 持仓 讨论 看法 after:2025-09-06 before:2025-09-12",
+]
+selection = "Read first three URL results per actual search return, in returned order, without substituting failed pages. Keep other results as discovery metadata. Duplicate URLs/messages remain. No source-specific sample quota."
+eligibility = "Readable native author or reader messages about China-equity/fund outlook with an explicit complete source calendar date in the frozen window. Retain the first three native messages in page order before applying date eligibility. Lists, snippets, questions without views, and media-reported voices cannot supply numeric labels."
+labels = "Reuse config/market-risk-cross-source-annotation.toml: broad risk warning present=1, absent=0, unresolved=null. Preserve speaker, asset, horizon, exact support and reason. Mean resolved eligible native messages per source day; missing is never zero."
+time = "Source-stated dates and historical versions are archival assumptions, not verified historical availability. Use next calendar day 23:00 Beijing as the research base cutoff under the existing conservative displayed-date protocol."
+capture = "Save complete actual tool returns, request parameters, retrieval timestamps, hashes and excerpt provenance with existing web_capture/ledger tools. No login, bypass, retries or new collector."
+outcomes_must_remain_unread_until = "Selection and labels frozen; main development session reviews returned source evidence first."
+
+[evaluation]
+mode = "development_only"
+nav_path = "data/research/initial-cohort/nav.csv"
+nav_sha256 = "09f2c4ff8997e4e200b844bf1c346b6139fbe35ccf1f9236c66a4463278099e1"
+label_cutoff = "training.target_nav_date < prediction.base_nav_date"
+recent_target_dates = 252
+candidates = ["daily_recent252_prior", "prior_minus_0.1_risk_share", "prior_plus_0.1_risk_share", "prior_minus_0.1", "prior_plus_0.1", "constant_half"]
+probability_clip = [0.01, 0.99]
+scoring = "Reuse existing date-weighted Brier and accuracy; same common fund/dates for all candidates, full-window references and missing days separately. Also report signal-day count, changed-probability-day count and unique signal values. No significance or parameter search with this small window."
+no_eligible_text = "Save accessibility and missing-coverage result; do not compute a purported sentiment score or substitute old/out-of-window material."
+auto_adoption = false
+read_2026_nav = false
+model_export = false
+live_forecast = false
+schedule_changes = false
