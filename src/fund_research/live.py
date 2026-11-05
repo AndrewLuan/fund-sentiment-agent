@@ -3,6 +3,7 @@
 LiveSettings 固定本轮基金、资金与策略阈值；load_live 从显式JSON读取配置。
 LiveSession 复用 market/forward/Ledger/PaperStore：refresh 取得真实净值并结算，
 cycle 登记频率基线及模拟指令，apply_sentiment 消费当前Codex已登记的预测。
+舆情申请必须引用该轮基线冻结的行情快照；不同输入在创建应用记录和订单前拒绝。
 write_report 原子替换看板报告，错误和滞后数据保留；浏览器刷新不触发交易。
 交易日历仅用于本次明确配置的境内基金，基金暂停日仍须配置。历史研究目录不改写。
 每个公开写入入口持同一个运行锁，失败不自动重试；模拟引擎另用SQLite事务幂等。
@@ -362,6 +363,9 @@ class LiveSession:
                 for p in predictions
             ):
                 raise ValueError("舆情预测须准时、基础日期匹配且引用实际证据")
+            cycle_digest = sha256(Path(cycle["snapshot"]).read_bytes()).hexdigest()
+            if any(p.data_snapshot_sha256 != cycle_digest for p in predictions):
+                raise ValueError("舆情预测须使用本轮基线冻结的行情快照")
             application = self.root / "applications" / f"{target}.json"
             identity = {
                 "method_id": method_id,

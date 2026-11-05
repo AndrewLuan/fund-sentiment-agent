@@ -180,7 +180,7 @@ def test_sentiment_application_identity(rig):
         )
     )
 
-    def create_method(name):
+    def create_method(name, snapshot=path):
         method = live.ledger.add_method(name=name, hypothesis="fixture", files={"method.txt": name})
         for code in live.funds:
             live.ledger.add_forecast(
@@ -193,12 +193,22 @@ def test_sentiment_application_identity(rig):
                     p_up=0.8,
                     method_id=method.method_id,
                     evidence_ids=[evidence.evidence_id],
-                    data_snapshot_sha256=sha256(path.read_bytes()).hexdigest(),
+                    data_snapshot_sha256=sha256(snapshot.read_bytes()).hexdigest(),
                     rationale="合成测试观点",
                 ),
-                snapshot=path,
+                snapshot=snapshot,
             )
         return method.method_id
+
+    alternate = live.root / "alternate.csv"
+    frame = pd.read_csv(path, dtype={"fund_code": str})
+    frame["unit_nav"] *= 2
+    frame.to_csv(alternate, index=False)
+    mismatched = create_method("different market snapshot", alternate)
+    with pytest.raises(ValueError, match="本轮基线冻结的行情快照"):
+        live.apply_sentiment(mismatched)
+    assert not (live.root / "applications" / "2025-03-04.json").exists()
+    assert not live.paper.report("sentiment", [])["orders"]
 
     first = create_method("sentiment fixture")
     report = live.apply_sentiment(first)

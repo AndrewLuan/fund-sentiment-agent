@@ -720,3 +720,5 @@ result = runner.main(
 本地只读看板可用 `.venv/bin/python -m streamlit run src/fund_research/dashboard.py --server.address 127.0.0.1 --server.port 8501 --server.headless true -- --report data/forward/report.json` 启动，每 30 秒读取报告，地址为 `http://127.0.0.1:8501`。它展示最新取得的官方日频净值，不是盘中实时报价；主机和 Codex 必须可运行才能执行计划任务。
 
 模拟假设 T+1 交易日确认、T+2 可赎回、T+7 交易日到账；按配置的原费率、无渠道折扣计算，I 类申购费为零仍待核实。实际申赎限制须另行核对；分红和拆分尚未实现。账户规则冻结，不能通过静默修改配置重置账户。
+
+开发主对话将实际运行委派给 `gpt-6.1-terra`、推理强度 `medium` 的 Codex 原生子会话；主对话只做开发、审查和离线测试。`forward-apply` 除检查基金、日期、截止与证据外，还要求舆情预测的行情 SHA256 等于该轮基线快照，防止不同输入混入同一轮账户对照。拒绝时不创建应用记录或模拟订单。
