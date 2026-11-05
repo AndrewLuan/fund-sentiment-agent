@@ -1,6 +1,7 @@
 """离线验证事件抓取、来源目录和净值审计的命令交接。
 
 HTTP 入口用固定 HTML 字节替代；验证失败留证、禁止覆盖、路径边界与本地审计。
+生命周期CLI复用同一来源目录，验证发放日发现、重复保留、失败不输出以及只读边界。
 所有文件写 pytest 临时目录，不取实际行情，不拟合模型，不修改预测目标。
 """
 
@@ -97,6 +98,60 @@ def test_failed_fetch_saves_partial_and_returns_nonzero(tmp_path, monkeypatch):
     assert (tmp_path / "failed/000001.partial").read_bytes() == payload
     saved = json.loads((tmp_path / "failed/source-manifest.json").read_text())
     assert saved["records"][0]["status"] == "failed"
+
+
+def test_inspect_lifecycles_is_read_only_and_retains_repeated_sources(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "000001.html").write_bytes(HTML)
+    (source / "source-manifest.json").write_text(
+        json.dumps({"records": [{**manifest(), "path": "000001.html"}]})
+    )
+    before = {p.name: p.read_bytes() for p in source.iterdir()}
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Inspection must not fetch or access ledger")
+
+    monkeypatch.setattr("fund_research.market.fetch_event_page", forbidden)
+    monkeypatch.setattr("fund_research.market.fetch_nav_history", forbidden)
+    monkeypatch.setattr("fund_research.cli.ledger", forbidden)
+    result = invoke(
+        "inspect-event-lifecycles",
+        "--event-directory",
+        source,
+        "--event-directory",
+        source,
+        "--start-date",
+        "2020-01-06",
+        "--end-date",
+        "2020-01-06",
+    )
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert len(report["sources"]) == 2
+    assert report["sources"][0] == report["sources"][1]
+    assert report["sources"][0]["events"][0]["milestones_in_window"] == ["payment_date"]
+    assert report["automatic_settlement"] is False
+    assert {p.name: p.read_bytes() for p in source.iterdir()} == before
+
+
+@pytest.mark.parametrize("relative", ["../outside.html", "/tmp/outside.html"])
+def test_inspect_lifecycles_rejects_paths_and_prints_no_partial_result(tmp_path, relative):
+    (tmp_path / "000001.html").write_bytes(HTML)
+    records = [{**manifest(), "path": "000001.html"}, {"path": relative}]
+    (tmp_path / "source-manifest.json").write_text(json.dumps({"records": records}))
+    result = invoke(
+        "inspect-event-lifecycles",
+        "--event-directory",
+        tmp_path,
+        "--start-date",
+        "2020-01-01",
+        "--end-date",
+        "2020-01-10",
+    )
+    assert result.exit_code != 0
+    assert "路径必须位于" in result.output
+    assert '"sources"' not in result.stdout
 
 
 def test_fetch_rejects_existing_destination_before_network(tmp_path, monkeypatch):

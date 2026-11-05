@@ -1,6 +1,8 @@
 # 功能概述：解析已保存的基金分红/份额折算页，并审计这些事件与原始单位净值跳变的关系。
 # 主要职责：parse_event_page 核验字节、下载清单和基金身份，用 BeautifulSoup 定位表头与
 # 明确空占位，再用 pandas.read_html 解析数据行；仅输出指定事件日期窗口，保留原文与重复。
+# window_basis=lifecycle_overlap 另以登记日至发放日的闭区间选分红（拆分仍按折算日），
+# 核验全表日期顺序并标注窗口内节点；使用独立输出格式，不能传入旧净值审计或自动结算。
 # audit_nav_events 用 pandas 关联既有净值，列出事件相邻记录、原始收益、未匹配事件的
 # 大幅变化及保守的特征影响窗口；不修改净值、标签、样本，也不推导含分红总收益。
 # 代码库关系：复用 experiment._validate_history 与 PRICE_FEATURES 的基础行情契约；
@@ -118,8 +120,11 @@ def parse_event_page(
     source_manifest: dict,
     start_date: str,
     end_date: str,
+    window_basis: str = "event_date",
 ) -> dict[str, Any]:
-    """解析可信本地下载的事件表；日期窗口以除息日或拆分折算日为准。"""
+    """默认按事件日；显式生命周期模式包含与窗口相交的登记至发放区间。"""
+    if window_basis not in {"event_date", "lifecycle_overlap"}:
+        raise ValueError("window_basis 必须为 event_date 或 lifecycle_overlap")
     _fund_code(fund_code)
     start, end = _day(start_date, "start_date"), _day(end_date, "end_date")
     if start > end:
@@ -170,10 +175,22 @@ def parse_event_page(
         event_date_field = "除息日" if kind == "dividend" else "拆分折算日"
         for position, row in enumerate(frames[0].to_dict(orient="records")):
             event_day = _day(row[event_date_field], event_date_field)
-            if event_day < start:
+            lifecycle_start = lifecycle_end = event_day
+            milestones = {"event_date": event_day}
+            if window_basis == "lifecycle_overlap" and kind == "dividend":
+                lifecycle_start = _day(row["权益登记日"], "权益登记日")
+                lifecycle_end = _day(row["分红发放日"], "分红发放日")
+                if not lifecycle_start <= event_day <= lifecycle_end:
+                    raise ValueError("分红日期必须满足登记日 <= 除息日 <= 发放日")
+                milestones = {
+                    "record_date": lifecycle_start,
+                    "ex_date": event_day,
+                    "payment_date": lifecycle_end,
+                }
+            if lifecycle_end < start:
                 info["excluded_before"] += 1
                 continue
-            if event_day > end:
+            if lifecycle_start > end:
                 info["excluded_after"] += 1
                 continue
             event = {
@@ -226,10 +243,20 @@ def parse_event_page(
                     ratio_right=float(right),
                     factor=float(right / left),
                 )
+            if window_basis == "lifecycle_overlap":
+                event.update(
+                    lifecycle_start=lifecycle_start.date().isoformat(),
+                    lifecycle_end=lifecycle_end.date().isoformat(),
+                    milestones_in_window=[
+                        name for name, day in milestones.items() if start <= day <= end
+                    ],
+                )
             events.append(event)
             info["included_rows"] += 1
-    return {
-        "format": "fund-research-nav-events",
+    result = {
+        "format": "fund-research-nav-events"
+        if window_basis == "event_date"
+        else "fund-research-event-lifecycles",
         "schema_version": 1,
         "status": "parsed",
         "fund_code": fund_code,
@@ -242,6 +269,14 @@ def parse_event_page(
         "point_in_time_status": "historical_publication_unverified",
         "event_verification": "source_table_only_requires_manager_announcement",
     }
+    if window_basis == "lifecycle_overlap":
+        result.update(
+            window_basis=window_basis,
+            selection_rule="record_date <= window_end and payment_date >= window_start; splits use event_date",
+            purpose="event_discovery_only",
+            automatic_settlement=False,
+        )
+    return result
 
 
 def audit_nav_events(

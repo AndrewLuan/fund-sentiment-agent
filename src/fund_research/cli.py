@@ -34,6 +34,8 @@ prepare-epu/prepare-titles 共用本地净值裁剪与带哈希的导出交接�
 prepare-titles 检查集合及各文件的显式来源时间状态；共用导出入口再次检查完整 provenance，
 challenged/rejected 不写出特征目录，未验证声明原样保留，方法登记仍可用于记录问题。
 fetch-events 仅取得基金事件页；audit-nav 将本地事件来源与指定区间净值关联，保留原始目标。
+inspect-event-lifecycles 只读已有事件快照，检查登记至发放区间与窗口重叠，不能直接结算。
+read_event_sources 共用来源目录、相对路径与哈希交接；旧审计仍按除息/折算日筛选。
 只负责参数和文件交接，不自行搜索、不调用 LLM、不创建定时任务。配置路径决定项目根，
 --data-dir 可让演练写到独立输出目录。输入错误以非零退出码返回，输出采用 JSON。
 forward-cycle/forward-refresh/forward-apply 通过 live 模块连接单独前向账本和模拟账户；
@@ -330,38 +332,12 @@ def fetch_events(
         raise typer.Exit(1)
 
 
-@app.command("audit-nav")
-@friendly_errors
-def audit_nav(
-    nav: Path,
-    event_directory: Annotated[
-        list[Path], typer.Option(help="含 source-manifest.json 的事件来源目录，可重复提供")
-    ],
-    start_date: Annotated[str, typer.Option(help="审计起始日期 YYYY-MM-DD")],
-    end_date: Annotated[str, typer.Option(help="审计末尾日期 YYYY-MM-DD")],
-    destination: Annotated[Path, typer.Option(help="审计输出目录，必须尚不存在")],
-):
-    """只审计本地净值和事件来源，不复权、填补日期、删除案例或重新训练。"""
-    from .nav_audit import audit_nav_events, parse_event_page
+def read_event_sources(directories, start_date, end_date, *, window_basis="event_date"):
+    """读取显式快照目录，复用同一解析器并保留清单哈希，不下载或写文件。"""
+    from .nav_audit import parse_event_page
 
-    if destination.exists():
-        raise ValueError("净值审计目录已存在，不能覆盖旧结果")
-    start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
-    if end < start:
-        raise ValueError("审计末尾日期不能早于起始日期")
-    nav_bytes = nav.read_bytes()
-    history = pd.read_csv(BytesIO(nav_bytes), dtype={"fund_code": str})
-    from .experiment import _date_column
-
-    if "nav_date" not in history:
-        raise ValueError("净值输入缺少 nav_date")
-    history["nav_date"] = _date_column(history["nav_date"], "nav_date")
-    selected = history.loc[
-        history["nav_date"].between(pd.Timestamp(start), pd.Timestamp(end))
-    ].copy()
-    sources = []
-    source_manifests = []
-    for directory in event_directory:
+    sources, source_manifests = [], []
+    for directory in directories:
         manifest_bytes = (directory / "source-manifest.json").read_bytes()
         manifest = json.loads(manifest_bytes)
         records = manifest.get("records") if isinstance(manifest, dict) else None
@@ -381,11 +357,61 @@ def audit_nav(
                     source_manifest=entry,
                     start_date=start_date,
                     end_date=end_date,
+                    window_basis=window_basis,
                 )
             )
         source_manifests.append(
             {"directory": str(directory), "sha256": sha256(manifest_bytes).hexdigest()}
         )
+    return sources, source_manifests
+
+
+@app.command("inspect-event-lifecycles")
+@friendly_errors
+def inspect_event_lifecycles(
+    event_directory: Annotated[
+        list[Path], typer.Option(help="含 source-manifest.json 的已有快照目录，可重复提供")
+    ],
+    start_date: Annotated[str, typer.Option(help="查询起始日期 YYYY-MM-DD")],
+    end_date: Annotated[str, typer.Option(help="查询末尾日期 YYYY-MM-DD")],
+):
+    """发现与窗口重叠的分红生命周期及拆分；不联网、不读取净值、不登记或结算。"""
+    sources, manifests = read_event_sources(
+        event_directory, start_date, end_date, window_basis="lifecycle_overlap"
+    )
+    output({"sources": sources, "input_manifests": manifests, "automatic_settlement": False})
+
+
+@app.command("audit-nav")
+@friendly_errors
+def audit_nav(
+    nav: Path,
+    event_directory: Annotated[
+        list[Path], typer.Option(help="含 source-manifest.json 的事件来源目录，可重复提供")
+    ],
+    start_date: Annotated[str, typer.Option(help="审计起始日期 YYYY-MM-DD")],
+    end_date: Annotated[str, typer.Option(help="审计末尾日期 YYYY-MM-DD")],
+    destination: Annotated[Path, typer.Option(help="审计输出目录，必须尚不存在")],
+):
+    """只审计本地净值和事件来源，不复权、填补日期、删除案例或重新训练。"""
+    from .nav_audit import audit_nav_events
+
+    if destination.exists():
+        raise ValueError("净值审计目录已存在，不能覆盖旧结果")
+    start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
+    if end < start:
+        raise ValueError("审计末尾日期不能早于起始日期")
+    nav_bytes = nav.read_bytes()
+    history = pd.read_csv(BytesIO(nav_bytes), dtype={"fund_code": str})
+    from .experiment import _date_column
+
+    if "nav_date" not in history:
+        raise ValueError("净值输入缺少 nav_date")
+    history["nav_date"] = _date_column(history["nav_date"], "nav_date")
+    selected = history.loc[
+        history["nav_date"].between(pd.Timestamp(start), pd.Timestamp(end))
+    ].copy()
+    sources, source_manifests = read_event_sources(event_directory, start_date, end_date)
     report = audit_nav_events(selected, sources)
     report["input"] = {
         "nav_sha256": sha256(nav_bytes).hexdigest(),

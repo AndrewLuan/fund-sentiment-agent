@@ -294,6 +294,10 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 
 正反向修正固定为频率加减 `0.1 × risk_share`，另列不读取文本的加减0.1对照。pandas保留缺失与已知零的区别，NumPy完成概率裁剪。函数不取数、不写账本；调用者冻结原文、日期、标签和输入，再由实际运行子会话执行。见[使用说明](usage.md#比较稀疏风险信号)与[本轮结果](research.md#先筛日期后取得一条可用原文)。
 
+## 分红生命周期的发现
+
+旧事件页入口只按除息/折算日筛选，不足以发现查询窗口内登记或待发放的分红。新增 `lifecycle_overlap` 模式继续使用原 `nav_audit.parse_event_page`、BeautifulSoup和pandas，只补日期顺序及闭区间重叠判断。`inspect-event-lifecycles` 与旧 `audit-nav` 共用来源目录、路径边界和哈希读取，不另写下载器、表格解析器或账户模块，也不新增依赖。默认模式保持原协议；新输出与旧净值审计分开，待管理人公告核验后才可能用于账务。见[接口说明](usage.md#检查分红登记至发放区间)。
+
 ## 频率基线的只读推理
 
 日更研究已有252日合并频率，但运行时只有需要训练产物的`model-predict`。新增`frequency-predict`只补这一交接：净值与获取时间检查复用`ledger.validate_history`，下一条净值标签和预热复用`experiment.build_features`，按日期等权统计调用pandas的groupby/mean。共同基金窗口检查避免输入缺失悄悄改变参照；没有新增训练器、依赖或自动采用流程。旧冻结研究脚本不改写，说明见[近期上涨频率](usage.md#直接计算近期上涨频率)。

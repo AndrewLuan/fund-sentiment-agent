@@ -2,6 +2,7 @@
 # 主要职责：页面工厂覆盖表头定位、每份/每十份分红、拆分比例、重复与窗外行；测试拒绝
 # 清单损坏、身份错误、失败下载、错误空占位和含糊单位，保留实际来源时间而不伪造可见性。
 # 审计测试检查精确事件日期关联、原始收益、五个观测行影响窗口、未匹配事件和日历提示。
+# 生命周期测试覆盖登记/除息/支付边界、跨越查询窗口、重复、日期倒置和旧消费者拒绝。
 # 代码库关系：仅调用 nav_audit 两个纯入口，并确认 pandas 输入与来源对象不被修改；
 # 所有 source_manifest 的字节数与哈希由合成页面即时计算，无网络、模型训练或文件写入。
 
@@ -139,6 +140,75 @@ def test_outside_window_events_are_not_confirmed_empty():
     assert info["source_status"] == "events_present"
     assert info["total_rows"] == info["excluded_before"] == 1
     assert info["included_rows"] == 0 and info["empty_marker"] is None
+
+
+@pytest.mark.parametrize(
+    ("day", "milestones", "included"),
+    [
+        ("2020-01-02", [], False),
+        ("2020-01-03", ["record_date"], True),
+        ("2020-01-05", ["ex_date"], True),
+        ("2020-01-07", [], True),
+        ("2020-01-10", ["payment_date"], True),
+        ("2020-01-11", [], False),
+    ],
+)
+def test_lifecycle_overlap_includes_between_milestones_and_preserves_duplicates(
+    day, milestones, included
+):
+    dividend = ["2020年", "2020-01-03", "2020-01-05", "每10份派现金1.00元", "2020-01-10"]
+    raw = _page([dividend, dividend])
+    result = _parse(raw, start_date=day, end_date=day, window_basis="lifecycle_overlap")
+    legacy = _parse(raw, start_date=day, end_date=day)
+    assert len(result["events"]) == (2 if included else 0)
+    assert len(legacy["events"]) == (2 if day == "2020-01-05" else 0)
+    assert "window_basis" not in legacy
+    assert result["format"] == "fund-research-event-lifecycles"
+    assert result["automatic_settlement"] is False
+    for index, row in enumerate(result["events"]):
+        assert row["milestones_in_window"] == milestones
+        assert row["lifecycle_start"] == "2020-01-03"
+        assert row["lifecycle_end"] == "2020-01-10"
+        assert row["source_row_number"] == index + 2
+        assert row["raw_cells"] == dividend
+    info = result["tables"]["dividend"]
+    assert info["excluded_before"] == (2 if day == "2020-01-11" else 0)
+    assert info["excluded_after"] == (2 if day == "2020-01-02" else 0)
+    assert info["source_status"] == "events_present"
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    ("record", "ex", "payment"),
+    [
+        ("2020-01-06", "2020-01-05", "2020-01-10"),
+        ("2020-01-03", "2020-01-05", "2020-01-04"),
+        ("--", "2020-01-05", "2020-01-10"),
+    ],
+)
+def test_lifecycle_rejects_unknown_or_inverted_dates_even_outside_window(record, ex, payment):
+    raw = _page([["2020年", record, ex, "每10份派现金1.00元", payment]])
+    with pytest.raises(ValueError):
+        _parse(raw, start_date="2021-01-01", window_basis="lifecycle_overlap")
+    # 原模式只核验窗内分红字段，保持旧研究协议。
+    assert _parse(raw, start_date="2021-01-01")["events"] == []
+
+
+def test_lifecycle_split_empty_unknown_mode_and_old_audit_boundary():
+    empty = _parse(_page(), window_basis="lifecycle_overlap")
+    assert all(info["source_status"] == "confirmed_empty" for info in empty["tables"].values())
+    raw = _page(splits=[["2020年", "2020-01-03", "份额折算", "1:2"]])
+    result = _parse(
+        raw, start_date="2020-01-03", end_date="2020-01-03", window_basis="lifecycle_overlap"
+    )
+    event = result["events"][0]
+    assert event["lifecycle_start"] == event["lifecycle_end"] == "2020-01-03"
+    assert event["milestones_in_window"] == ["event_date"]
+    with pytest.raises(ValueError, match="window_basis"):
+        _parse(raw, window_basis="anything")
+    history = pd.DataFrame({"fund_code": ["000001"], "nav_date": ["2020-01-03"], "unit_nav": [1.0]})
+    with pytest.raises(ValueError, match="非本模块解析结果"):
+        audit_nav_events(history, [result])
 
 
 @pytest.mark.parametrize(
