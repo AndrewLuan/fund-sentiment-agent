@@ -4,6 +4,9 @@ PaperStore 使用 SQLite 事务和调用方提供的净值快照，不访问网�
 FundRules 保存假设费率、开放日和确认周期；未知公司行为会使报告标为暂定。
 submit_order 冻结资金或份额；advance 仅以提交后取得的指定日净值推进状态；
 report 是只读估值。金额使用 Decimal，时间必须带时区。
+confirmed_units_at 按已保存订单重建指定收盘日的确认份额，供分红资格核验使用；
+拒绝未收盘日期和该日前尚未定价的应确认订单，不使用已被后续交易改变的当前lots。
+它不认证产品分红规则、不处理折算或派息，不改变账户或历史收益。
 收益记录在权益或已取得的共同净值日期变化时追加，现金策略的零收益也保留日期。
 """
 
@@ -381,6 +384,49 @@ class PaperStore:
         with closing(self._connect()) as db:
             state = self._load(db, account_id)
         return self._report_state(state, history, _instant(self.clock()))
+
+    def confirmed_units_at(self, account_id, fund_code, record_date):
+        """只读重建当前无折算模型下的收盘确认份额，保留订单计算依据。"""
+        day = _day(record_date)
+        close = datetime.combine(
+            day, datetime.min.time(), tzinfo=timezone(timedelta(hours=8))
+        ) + timedelta(hours=15)
+        now = _instant(self.clock())
+        if now < close:
+            raise ValueError("record date has not closed")
+        with closing(self._connect()) as db:
+            state = self._load(db, account_id)
+        units, contributions = D(0), []
+        for order in state["orders"]:
+            if order["fund_code"] != fund_code:
+                continue
+            if order["status"] == "pending":
+                rules = FundRules.model_validate(order["rules"])
+                expected = _offset(
+                    _day(order["execution_date"]), rules.confirmation_sessions, rules
+                )
+                if expected <= day:
+                    raise ValueError("unresolved order prevents confirmed unit reconstruction")
+                continue
+            if order["status"] not in ("executed", "confirmed", "awaiting_payment", "paid"):
+                raise ValueError("unsupported order status in confirmed unit reconstruction")
+            if _day(order["confirm_date"]) > day:
+                continue
+            quantity = D(order["units"])
+            signed = quantity if order["side"] == "buy" else -quantity
+            units += signed
+            contributions.append({"order_id": order["order_id"], "units_change": str(signed)})
+        if units < 0:
+            raise ValueError("negative reconstructed confirmed units")
+        return {
+            "account_id": account_id,
+            "fund_code": fund_code,
+            "record_date": day.isoformat(),
+            "calculated_at": now.isoformat(),
+            "basis": "confirmation_date_no_share_conversions",
+            "units_exact": str(units),
+            "contributions": contributions,
+        }
 
     @staticmethod
     def _report_state(state, history, now):

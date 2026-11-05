@@ -1,6 +1,7 @@
 """验证模拟账户的未知价成交、幂等及确认与到账边界。"""
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -301,3 +302,43 @@ def test_confirmation_and_redemption_availability_are_separate(tmp_path):
     )
     store.advance(history)
     assert float(store.report("a", history)["orders"][-1]["fee"]) == 1.5
+
+
+def test_historical_confirmed_units_survive_later_sale(tmp_path):
+    now = [datetime(2026, 11, 3, 13, tzinfo=timezone.utc)]
+    store = PaperStore(tmp_path / "paper.db", clock=lambda: now[0])
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate="0",
+        redemption_fee_bands=[dict(fee_rate="0")],
+        confirmation_sessions=1,
+        redemption_available_sessions=1,
+        redemption_payment_sessions=2,
+    )
+    store.create_account("a", "A", 100)
+    buy = store.submit_order("a", "buy", "f", "buy", "2026-11-04", rules, amount=100)
+    now[0] = datetime(2026, 11, 5, 13, tzinfo=timezone.utc)
+    with pytest.raises(ValueError, match="unresolved order"):
+        store.confirmed_units_at("a", "f", "2026-11-05")
+    history = [dict(fund_code="f", nav_date="2026-11-04", nav="1", observed_at=now[0].isoformat())]
+    store.advance(history)
+    sell = store.submit_order("a", "sell", "f", "sell", "2026-11-06", rules, units=100)
+    now[0] = datetime(2026, 11, 6, 13, tzinfo=timezone.utc)
+    history.append(
+        dict(fund_code="f", nav_date="2026-11-06", nav="1.1", observed_at=now[0].isoformat())
+    )
+    store.advance(history)
+    assert not store.report("a", history)["positions"]
+    before = Path(store.path).read_bytes()
+    on_sale = store.confirmed_units_at("a", "f", "2026-11-06")
+    assert on_sale["units_exact"] == "100"
+    assert on_sale["contributions"] == [{"order_id": buy["order_id"], "units_change": "100"}]
+    assert store.confirmed_units_at("a", "f", "2026-11-04")["units_exact"] == "0"
+    assert store.confirmed_units_at("a", "other", "2026-11-06")["units_exact"] == "0"
+    with pytest.raises(ValueError, match="has not closed"):
+        store.confirmed_units_at("a", "f", "2026-11-09")
+    assert Path(store.path).read_bytes() == before
+    now[0] = datetime(2026, 11, 9, 13, tzinfo=timezone.utc)
+    result = store.confirmed_units_at("a", "f", "2026-11-09")
+    assert result["units_exact"] == "0"
+    assert result["contributions"][-1] == {"order_id": sell["order_id"], "units_change": "-100"}
