@@ -1,5 +1,6 @@
 # 功能概述：只读展示前向模拟账户报告，比较收益、风险与订单。
 # 主要职责：load_report 校验本地 JSON；render 展示账户、收益曲线和预测。
+# 账户资金分别展示现金、交易待结算资金和已登记现金分红的应收款；不据页面计算派息。
 # 代码库关系：由 Streamlit 命令启动，--report 指向其他流程生成的报告。
 # 输入输出与副作用：每 30 秒重读文件；不写文件、不下单、不请求网络或调用模型。
 import argparse
@@ -169,6 +170,7 @@ def render(path):
                     "已付费用": amount(account.get("fees_paid")),
                     "现金": amount(account.get("cash")),
                     "待结算资金": amount(account.get("pending_cash")),
+                    "应收分红": amount(account.get("dividend_receivable", 0)),
                 }
             )
             for point in account.get("equity_curve", []):

@@ -72,6 +72,8 @@ AKShare 源码核验版本为 `68f2977203a07d5b3e82d747904f2afb0dc525fc`，实�
 
 已评估 WealthAgent [`FundPaperEngine`](https://github.com/hkwuks/WealthAgent/blob/05c87a061aae606f82d2b2e29fcae5c433b01a7d/backend/fund_quant/paper/paper_engine.py)（源码 commit `05c87a061aae606f82d2b2e29fcae5c433b01a7d`）：GPL-3.0，JSON 状态覆盖及坏状态静默返回 None，缺少所需的确认、到账和幂等事务契约，因此未直接集成或复制代码。现有 AKShare、Ledger、sklearn、频率基线和 FileLock 继续复用；新增 exchange_calendars、Streamlit 与标准库 SQLite，以薄适配补齐交易时间和账户状态契约。
 
+现金分红继续复用 `PaperStore` 的 SQLite 事务、历史订单与 Decimal，以及 Pydantic 输入校验；现有事件解析器仅提供来源表，不处理权益和资金。新增 `register_cash_dividend` 只补显式核验事件的登记、应收与到账状态，不重写公告采集器或自动改变现有账户政策。范围和限制见[事件处理设计](paper-events.md)。
+
 GEPA 的优化 Skill 明确包含 LLM proposer 和 Claude 子进程入口；RD-Agent 的金融工作流包含自主提案与实现。当前只借鉴接口和实验组织方式，不把它们描述成已有“无需模型 API”模式。只有单独核验过调用链、确认不触发任何 LLM 的纯计算组件，才可进入后续复用清单；本次尚未选定此类组件。[GEPA Skill](https://github.com/gepa-ai/gepa/blob/main/.claude/skills/gepa-optimize-anything/SKILL.md)、[RD-Agent 工作流](https://github.com/microsoft/RD-Agent#-run-the-application)
 
 现有能力对应的具体模块：

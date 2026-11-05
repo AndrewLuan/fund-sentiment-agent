@@ -7,6 +7,10 @@ report 是只读估值。金额使用 Decimal，时间必须带时区。
 confirmed_units_at 按已保存订单重建指定收盘日的确认份额，供分红资格核验使用；
 拒绝未收盘日期和该日前尚未定价的应确认订单，不使用已被后续交易改变的当前lots。
 它不认证产品分红规则、不处理折算或派息，不改变账户或历史收益。
+register_cash_dividend 为显式启用现金分红的账户冻结事件和登记日份额；
+advance 在除息和模拟到账日推进应收与现金，SQLite 事务保证重复刷新不重复入账。
+CashDividend 仅接受调用者已核验的公告身份、精确金额和显式模拟口径；不下载或认证公告，
+也不支持公告更正、再投资和折算。缺少除息后净值时报告不计算总权益。
 收益记录在权益或已取得的共同净值日期变化时追加，现金策略的零收益也保留日期。
 """
 
@@ -58,6 +62,37 @@ class FundRules(BaseModel):
             raise ValueError("payment precedes confirmation")
         xcals.get_calendar(self.calendar)
         return self
+
+
+class CashDividend(BaseModel):
+    """已核验公告的现金分红输入；日期和金额均由调用者显式提供。"""
+
+    model_config = ConfigDict(extra="forbid")
+    event_id: str = Field(min_length=1)
+    fund_code: str = Field(min_length=1)
+    source_url: str = Field(pattern=r"^https?://\S+$")
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    observed_at: datetime
+    record_date: date
+    ex_date: date
+    payment_date: date
+    amount_per_unit: Decimal = Field(gt=0, allow_inf_nan=False)
+    entitlement_basis: Literal["confirmation_date_no_share_conversions"]
+    payment_basis: Literal["simulated_payment_date_close"]
+    rounding_basis: Literal["exact_decimal_no_channel_rounding"]
+
+    @model_validator(mode="after")
+    def validate_event(self):
+        _instant(self.observed_at)
+        if not self.record_date <= self.ex_date <= self.payment_date:
+            raise ValueError("dividend dates must be record <= ex <= payment")
+        return self
+
+
+def _close(day):
+    return datetime.combine(
+        day, datetime.min.time(), tzinfo=timezone(timedelta(hours=8))
+    ) + timedelta(hours=15)
 
 
 def _instant(value):
@@ -363,6 +398,17 @@ class PaperStore:
                     ).date() >= _day(o["payment_date"]):
                         state["cash"] = str(D(state["cash"]) + D(o["proceeds"]))
                         o["status"] = "paid"
+                for dividend in state.get("cash_dividends", []):
+                    event = dividend["event"]
+                    if dividend["status"] == "registered" and now >= _close(_day(event["ex_date"])):
+                        dividend["status"] = "receivable"
+                        dividend["recognized_at"] = now.isoformat()
+                    if dividend["status"] == "receivable" and now >= _close(
+                        _day(event["payment_date"])
+                    ):
+                        state["cash"] = str(D(state["cash"]) + D(dividend["amount_exact"]))
+                        dividend["status"] = "paid"
+                        dividend["paid_at"] = now.isoformat()
                 snapshot = self._report_state(state, history, now)
                 if snapshot["equity"] is not None:
                     point = dict(
@@ -387,15 +433,52 @@ class PaperStore:
 
     def confirmed_units_at(self, account_id, fund_code, record_date):
         """只读重建当前无折算模型下的收盘确认份额，保留订单计算依据。"""
-        day = _day(record_date)
-        close = datetime.combine(
-            day, datetime.min.time(), tzinfo=timezone(timedelta(hours=8))
-        ) + timedelta(hours=15)
-        now = _instant(self.clock())
-        if now < close:
-            raise ValueError("record date has not closed")
         with closing(self._connect()) as db:
             state = self._load(db, account_id)
+        return self._confirmed_units(state, fund_code, _day(record_date), _instant(self.clock()))
+
+    def register_cash_dividend(self, account_id, event):
+        """冻结已核验事件与份额；同一身份内容冲突时拒绝，刷新负责实际入账。"""
+        event = CashDividend.model_validate(event)
+        now = _instant(self.clock())
+        if _instant(event.observed_at) > now:
+            raise ValueError("future dividend observation")
+        payload = event.model_dump(mode="json")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = self._load(db, account_id)
+            if state["policy"].get("distribution_mode") != "cash":
+                raise ValueError("account requires explicit cash distribution policy")
+            dividends = state.setdefault("cash_dividends", [])
+            for prior in dividends:
+                if (prior["event"]["fund_code"], prior["event"]["event_id"]) == (
+                    event.fund_code,
+                    event.event_id,
+                ):
+                    if prior["event"] != payload:
+                        raise ValueError(
+                            "dividend identity reused with different payload; correction unsupported"
+                        )
+                    return prior
+            entitlement = self._confirmed_units(state, event.fund_code, event.record_date, now)
+            dividend = dict(
+                event=payload,
+                entitlement=entitlement,
+                amount_exact=str(D(entitlement["units_exact"]) * event.amount_per_unit),
+                registered_at=now.isoformat(),
+                status="registered",
+                recognized_at=None,
+                paid_at=None,
+            )
+            dividends.append(dividend)
+            self._save(db, state)
+            db.commit()
+            return dividend
+
+    @staticmethod
+    def _confirmed_units(state, fund_code, day, now):
+        if now < _close(day):
+            raise ValueError("record date has not closed")
         units, contributions = D(0), []
         for order in state["orders"]:
             if order["fund_code"] != fund_code:
@@ -419,7 +502,7 @@ class PaperStore:
         if units < 0:
             raise ValueError("negative reconstructed confirmed units")
         return {
-            "account_id": account_id,
+            "account_id": state["account_id"],
             "fund_code": fund_code,
             "record_date": day.isoformat(),
             "calculated_at": now.isoformat(),
@@ -495,7 +578,8 @@ class PaperStore:
             ),
             D(0),
         )
-        # Executed purchases are valued at their execution NAV until confirmation.
+        valuation_marks = [(position["fund_code"], position["nav_date"]) for position in positions]
+        # Executed purchases use the latest available NAV, falling back to execution NAV.
         pending_units_value = D(0)
         for order in state["orders"]:
             if order["side"] == "buy" and order["status"] == "executed":
@@ -504,6 +588,8 @@ class PaperStore:
                     for r in history
                     if r["fund_code"] == order["fund_code"]
                     and _instant(r["observed_at"]) <= now
+                    and _day(r["nav_date"])
+                    <= _instant(r["observed_at"]).astimezone(timezone(timedelta(hours=8))).date()
                     and _day(r["nav_date"]) >= _day(order["execution_date"])
                 ]
                 latest = (
@@ -514,13 +600,28 @@ class PaperStore:
                 pending_units_value += D(order["units"]) * (
                     D(str(latest["nav"])) if latest else D(order["nav"])
                 )
+                valuation_marks.append(
+                    (order["fund_code"], latest["nav_date"] if latest else order["execution_date"])
+                )
+        dividends = state.get("cash_dividends", [])
+        dividend_receivable = sum(
+            (D(item["amount_exact"]) for item in dividends if item["status"] == "receivable"), D(0)
+        )
+        stale_dividend_nav = any(
+            item["status"] in ("receivable", "paid")
+            and item["event"]["fund_code"] == code
+            and (nav_date is None or _day(nav_date) < _day(item["event"]["ex_date"]))
+            for item in dividends
+            for code, nav_date in valuation_marks
+        )
         equity = (
             None
-            if any(p["market_value"] is None for p in positions)
+            if stale_dividend_nav or any(p["market_value"] is None for p in positions)
             else float(
                 D(state["cash"])
                 + pending
                 + pending_units_value
+                + dividend_receivable
                 + sum((D(str(p["market_value"])) for p in positions), D(0))
             )
         )
@@ -536,6 +637,8 @@ class PaperStore:
             cash=float(state["cash"]),
             pending_cash=float(pending),
             pending_units_value=float(pending_units_value),
+            dividend_receivable=float(dividend_receivable),
+            cash_dividends=dividends,
             equity=equity,
             total_return=equity / float(state["initial_cash"]) - 1 if equity is not None else None,
             max_drawdown=drawdown,
@@ -544,5 +647,6 @@ class PaperStore:
             equity_curve=curve,
             orders=state["orders"],
             provisional=True,
-            warnings=["公司行为未核验；净值可能滞后，收益为暂定值。"],
+            warnings=["公司行为可能不完整；净值可能滞后，收益为暂定值。"]
+            + (["缺少除息后净值，暂不计算总权益。"] if stale_dividend_nav else []),
         )

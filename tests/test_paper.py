@@ -1,4 +1,8 @@
-"""验证模拟账户的未知价成交、幂等及确认与到账边界。"""
+"""用临时 SQLite 和合成净值验证 PaperStore，不访问真实账户或网络。
+
+覆盖未知价成交、幂等、确认与到账边界、历史确认份额和失败事务回滚；
+报告估值需排除尚未发生的净值日期，不能因 observed_at 被提前填写而使用未来价格。
+"""
 
 from datetime import datetime, timezone
 from pathlib import Path
@@ -264,6 +268,8 @@ def test_exact_units_round_trip_and_pending_unit_value(tmp_path):
     assert report["pending_cash"] == 0
     assert report["pending_units_value"] == pytest.approx(100)
     assert report["equity"] == pytest.approx(100)
+    future_row = dict(history[0], nav_date="2026-11-05", nav="6")
+    assert store.report("a", history + [future_row])["equity"] == pytest.approx(100)
     now[0] = datetime(2026, 11, 5, 9, tzinfo=timezone.utc)
     store.advance(history)
     units = store.report("a", history)["positions"][0]["units_exact"]
