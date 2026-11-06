@@ -16,6 +16,9 @@ extract_web_excerpt 复用同一检查器，从单个页面来源按显式半开
 不认证调用真实性、历史可用性、方法存在性或未来时间，后两项继续由 Ledger 核验。
 检查器识别的完整空搜索提示仅能交给纯搜索参数；生成空 results/source_map，
 调用状态仍由调用者声明，不将提示改写为错误页、网页正文或全网无讨论的证明。
+read_web_source 复用四字段封装和来源检查器，按显式来源及字符偏移分页读取原串，
+每页最多4000个Unicode字符，返回下一偏移、局部/全局区间和哈希；不重复输出整批片段。
+支持搜索、页面及无URL错误块，保留原字符和重复；读完返回片段不认证网页全文或已人工审阅。
 """
 
 import json
@@ -33,6 +36,45 @@ class _Capture(Record):
     completed_at: AwareDatetime
     parameters: dict[str, JsonValue]
     result: StrictStr
+
+
+def read_web_source(
+    capture: dict, *, source_index: int, start_character: int = 0, max_characters: int = 2000
+) -> dict:
+    """分段读取已保存来源；字符偏移为Python字符串索引，不是UTF-8字节或网页行号。"""
+    if any(type(value) is not int for value in (source_index, start_character, max_characters)):
+        raise ValueError("来源序号、字符偏移及页长必须是整数")
+    if source_index < 0 or start_character < 0 or not 1 <= max_characters <= 4000:
+        raise ValueError("来源与偏移须非负，页长须为1至4000字符")
+    saved = _Capture.model_validate(capture)
+    if saved.completed_at < saved.started_at:
+        raise ValueError("调用完成时间不能早于开始时间")
+    inspection = inspect_web_response(saved.result)
+    if source_index >= inspection["source_count"]:
+        raise ValueError("来源序号超出返回范围")
+    source = inspection["sources"][source_index]
+    offset, limit = source["raw_character_span"]
+    length = limit - offset
+    if start_character >= length:
+        raise ValueError("字符偏移超出来源范围")
+    end = min(start_character + max_characters, length)
+    content = saved.result[offset + start_character : offset + end]
+    return {
+        "source_index": source_index,
+        "source_count": inspection["source_count"],
+        "source_characters": length,
+        "source_character_span": [start_character, end],
+        "raw_character_span": [offset + start_character, offset + end],
+        "next_start_character": end if end < length else None,
+        "entire_returned_source_in_this_page": start_character == 0 and end == length,
+        "content": content,
+        "content_sha256": sha256(content.encode()).hexdigest(),
+        "source_fragment_sha256": source["raw_block_sha256"],
+        "raw_response_sha256": inspection["raw_response_sha256"],
+        "observed_at": saved.completed_at.isoformat(),
+        "full_webpage_verified": False,
+        "human_review_verified": False,
+    }
 
 
 def prepare_web_capture(

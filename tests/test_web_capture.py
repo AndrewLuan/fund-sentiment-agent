@@ -7,6 +7,8 @@
 带前置 robots 提示的返回必须声明部分失败；来源标题纠正但原串、重复和映射保持。
 正文末尾横线与工具分隔符相连时，复用检查器的显式解释，搜索片段保留正文横线。
 完整空搜索提示可按显式状态整理并交给原账本；页面参数不能消费该提示。
+来源分页测试验证Unicode/CRLF逐字符拼回、错误块与重复来源、边界及CLI只读行为；
+分页不会将未读内容、空搜索或边界歧义认证为已读网页全文。
 """
 
 import json
@@ -19,7 +21,7 @@ from typer.testing import CliRunner
 
 from fund_research.cli import app
 from fund_research.models import MAX_RAW_RESPONSE_BYTES, SearchRunInput
-from fund_research.web_capture import prepare_web_capture
+from fund_research.web_capture import prepare_web_capture, read_web_source
 
 CONFIG = Path(__file__).resolve().parents[1] / "config/project.toml"
 SEP = "-" * 80 + "\n"
@@ -36,6 +38,92 @@ def capture(raw=None, parameters=None):
         "parameters": parameters or {"search_query": [{"q": "基金"}], "response_length": "long"},
         "result": block() if raw is None else raw,
     }
+
+
+def test_source_reader_pages_preserve_exact_unicode_errors_and_duplicates():
+    good = block("多行\n标题", body="搜索片段😀é\n" * 150)
+    bad = block("Internal Error", "", "Timed out")
+    raw = SEP.join([bad, good, good]).replace("\n", "\r\n")
+    original = capture(raw)
+    saved = deepcopy(original)
+    for index, expected in enumerate([bad, good, good]):
+        parts, start = [], 0
+        while start is not None:
+            page = read_web_source(
+                original, source_index=index, start_character=start, max_characters=37
+            )
+            parts.append(page["content"])
+            assert len(page["content"]) <= 37
+            assert raw[slice(*page["raw_character_span"])] == page["content"]
+            assert page["content_sha256"] == sha256(page["content"].encode()).hexdigest()
+            assert page["source_count"] == 3 and page["source_index"] == index
+            assert page["source_character_span"][0] == start
+            start = page["next_start_character"]
+        assert "".join(parts) == expected.replace("\n", "\r\n")
+        assert page["source_fragment_sha256"] == sha256("".join(parts).encode()).hexdigest()
+        assert page["full_webpage_verified"] is False
+        assert page["human_review_verified"] is False
+        assert page["entire_returned_source_in_this_page"] is False
+    assert original == saved
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"source_index": True},
+        {"source_index": 1},
+        {"source_index": -1},
+        {"source_index": 0, "start_character": 10**8},
+        {"source_index": 0, "max_characters": 4001},
+        {"source_index": 0, "max_characters": 0},
+    ],
+)
+def test_source_reader_rejects_bad_boundaries(options):
+    with pytest.raises(ValueError):
+        read_web_source(capture(), **options)
+
+
+def test_source_reader_empty_unknown_format_and_reversed_times():
+    for value in [
+        capture("Empty search results\nNo results were found for the provided queries"),
+        capture("unknown"),
+        {**capture(), "completed_at": "2024-01-01T00:00:00Z"},
+    ]:
+        with pytest.raises(ValueError):
+            read_web_source(value, source_index=0)
+    page = read_web_source(capture(), source_index=0)
+    assert page["content"] == capture()["result"]
+    assert page["next_start_character"] is None
+    assert page["entire_returned_source_in_this_page"] is True
+
+
+def test_source_reader_cli_is_read_only_and_continues_at_explicit_offset(tmp_path):
+    path, ledger_path = tmp_path / "capture.json", tmp_path / "ledger"
+    payload = json.dumps(capture(), ensure_ascii=False)
+    path.write_text(payload)
+    response = CliRunner().invoke(
+        app,
+        [
+            "--config",
+            str(CONFIG),
+            "--data-dir",
+            str(ledger_path),
+            "read-web-source",
+            str(path),
+            "--source-index",
+            "0",
+            "--start-character",
+            "7",
+            "--max-characters",
+            "20",
+        ],
+    )
+    assert response.exit_code == 0, response.output
+    result = json.loads(response.stdout)
+    assert result["content"] == capture()["result"][7:27]
+    assert result["next_start_character"] == 27
+    assert not ledger_path.exists()
+    assert path.read_text() == payload
 
 
 def test_completed_empty_search_has_no_sources_and_preserves_capture():

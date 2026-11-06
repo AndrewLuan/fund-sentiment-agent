@@ -24,6 +24,8 @@ search-run 登记实际检索调用及可见结果，evidence 可引用具体结
 inspect-web-response 只读检查已保存工具字符串的来源边界和可选结果清单，不登记或改写账本。
 prepare-web-capture 复用同一检查器，将四字段工具封装转为检索草稿和来源序号映射；
 --request-only 只输出可交给 search-run 的 JSON，转换过程不调用 Ledger 或写文件。
+read-web-source 按来源序号及字符偏移读取有界原串片段，显示下一偏移，避免整批显示截断；
+不下载或认证全文/审阅完成，来源边界继续由同一检查器核验。
 evidence-coverage 读取账本并汇总材料层级、声明账号及来源ID，支持显式证据ID选取，保留重复和日期未知，
 只用于后续采集判断，不认证人数、来源完整性或基金情绪。
 search-coverage 复用 coverage 汇总实际检索调用的状态、原查询参数和返回域名，
@@ -299,6 +301,27 @@ def prepare_web_capture_command(
 
     report = prepare_web_capture(read_json(path), outcome=outcome, error=error, method_id=method_id)
     output(report["search_run"] if request_only else report)
+
+
+@app.command("read-web-source")
+@friendly_errors
+def read_web_source_command(
+    path: Path,
+    source_index: Annotated[int, typer.Option(help="inspect检查清单中的零起始来源序号")],
+    start_character: Annotated[int, typer.Option(help="来源内Unicode字符偏移，非网页行号")] = 0,
+    max_characters: Annotated[int, typer.Option(help="每页1至4000字符")] = 2000,
+):
+    """分段读取真实保存的四字段网页返回；不搜索、不写文件或登记账本。"""
+    from .web_capture import read_web_source
+
+    output(
+        read_web_source(
+            read_json(path),
+            source_index=source_index,
+            start_character=start_character,
+            max_characters=max_characters,
+        )
+    )
 
 
 @app.command("fetch-events")

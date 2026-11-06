@@ -79,6 +79,17 @@ uv run fund-research search-run data/search-draft.json
 
 ### 检查网页工具返回的来源边界
 
+完整四字段调用封装可直接用 `read-web-source` 分段阅读某个来源，避免整批显示截断：
+
+```bash
+uv run fund-research read-web-source data/capture.json --source-index 0 --max-characters 2000
+uv run fund-research read-web-source data/capture.json --source-index 0 --start-character 2000 --max-characters 2000
+```
+
+按返回的 `next_start_character` 继续，直到它为 `null`；然后查看下一个来源。偏移为来源内Python Unicode字符索引，半开区间，不是UTF-8字节或网页行号。默认每页2000、最多4000字符；内容逐字符保留标题、引用、CRLF和正文，不另拆网站结构。输出包含原串、来源和本页哈希及全局／局部区间，重复来源和无URL错误块也可读。空搜索没有可选来源，越界或未知格式报错。
+
+`entire_returned_source_in_this_page` 只表示本页包含整个已返回来源块；最后一页并不自动获得该标志。读完全部页也只覆盖工具实际返回的片段，不认证网页全文、作者或人工审阅完成；相应两个验证标志始终为false。审阅范围、选择及标签仍由Codex另记。Python入口为 `web_capture.read_web_source`；它与CLI均不联网、不写文件或账本。
+
 `uv run fund-research inspect-web-response data/search.json` 接收含 `raw_response` 的 JSON，也可直接读取保存过的单条检索记录。可选 `results` 会与原串中有 URL 的来源标题逐项比较；重复保留，不检查摘要。检查成功输出 `sources` 的原字符串字符区间 `[start, end)`、各块哈希及 `results_audit`。清单不匹配时正常输出 `matches=false` 和差异位置；这些位置可能包含漏项导致的后续错位，不等于缺失条数。没有提供清单时 `results_audit=null`。
 
 审阅长返回前，可将草稿交给此命令，先查看不含正文的来源清单，避免整份草稿中的`raw_response`和长摘要占满显示窗口：

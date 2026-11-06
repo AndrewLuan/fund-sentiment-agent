@@ -1,0 +1,43 @@
+# 九月窗口已关闭；新窗口按日历推进，不按基金涨跌或模型错误挑选。
+[scope]
+question = "Can a new cross-platform small batch supply dated native risk expressions that actually vary the fixed probability adjustment?"
+source_dates = ["2025-11-30", "2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04"]
+base_dates = ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04", "2025-12-05"]
+fund_codes = ["000001", "000051", "110022", "161725"]
+reason = "First full business week in the last month of the permitted 2025 archive. Not selected from returns, errors, or discovered source sentiment. Development only."
+
+[collection]
+search_calls = 4
+open_positions = 6
+queries = [
+  "2025年12月1日 A股 基金 持仓 复盘 看法",
+  "site:finance.sina.com.cn 2025年12月2日 投资者 基金 持仓 观点",
+  "site:zhihu.com 2025年12月 股市 基金 持有 讨论",
+  "site:bilibili.com 2025年12月 A股 基金 复盘",
+]
+selection = "Read complete returned source headers and fragments in call/source order. Select first six positions with explicit full-date clues within the frozen source window and plausible original China-equity/fund opinion. Freeze all inclusions/exclusions before opening. Do not select by sentiment, panic keywords, price returns or model errors. No replacement after a failed or ineligible open."
+date_clue = "Full literal date or date-shaped URL path is a discovery clue only; relative time, bare month/day, query parameters and sidebar dates do not establish the native message date. Conflicts remain unresolved."
+native_scope = "First three native author/reader messages in page order before date/asset eligibility. Preserve speaker, original text, quoted voices, asset and horizon. Readable native bodies only; lists, video metadata, snippets and reported investor psychology do not create numeric labels."
+annotation = "config/market-risk-cross-source-annotation.toml annotation section: broad market-risk present=1, absent=0, unresolved=null; this is not a panic-exit label. Mean resolved eligible messages per source date; missing days remain null."
+deduplicate = false
+capture = "Save full actual responses with times and parameters before parsing. Use existing web_capture/web_response/excerpt functions. No login, bypass, retry, transcription or external model. A missing capture remains a recorded gap."
+availability = "Displayed historical dates and publication versions remain unverified archival assumptions. Next calendar day 23:00 Beijing is the research cutoff assumption; preserve actual current observed_at."
+read_nav_after = "Collection, selected text and labels frozen and reviewed by the development session. No NAV or financial evaluation during collection."
+
+[evaluation]
+entrypoint = "fund_research.risk_replay.evaluate_risk_window"
+nav_path = "data/research/initial-cohort/nav.csv"
+nav_sha256 = "09f2c4ff8997e4e200b844bf1c346b6139fbe35ccf1f9236c66a4463278099e1"
+recent_target_dates = 252
+training_target_cutoff = "strictly before base_nav_date"
+probability_step = 0.1
+candidates = ["daily_recent252_prior", "prior_minus_0.1_risk_share", "prior_plus_0.1_risk_share", "prior_minus_0.1", "prior_plus_0.1", "constant_half"]
+mode = "development_reuse"
+no_eligible_text = "Do not score. Preserve coverage and actual failures without substituting snippets or treating missing as zero."
+interpretation = "Report common signal dates and full-window references separately, changed-probability days, unique signal values, and constant-shift controls. Shared same-day text is not multiple independent observations; do not claim global prevalence or proven panic reversal."
+read_2026_nav = false
+model_export = false
+auto_adoption = false
+formal_prediction = false
+schedule_changes = false
+write_scope = "data/research/december-small-batch/; original records, forward accounts and schedules remain unchanged"
