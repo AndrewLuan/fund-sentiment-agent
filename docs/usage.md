@@ -772,4 +772,4 @@ result = runner.main(
 
 `PaperStore.register_cash_dividend` 可为显式配置现金分红的研究账户登记核验后的公告与份额，再由 `advance` 推进应收和模拟到账。`register_cash_dividend_batch` 将多个账户的登记放入同一事务，任一失败全部回滚。接口字段、截止时间和旧净值保护见上述设计。
 
-对三个已有前向账户，先用 `forward-distribution-status` 检查原政策哈希和选择；`schema cash-election` 给出选择JSON格式，`forward-elect-cash PATH` 保存一次性、生效日15:00前的现金分红选择。`schema cash-dividend` 给出公告格式，核验原件后用 `forward-register-dividend PATH` 原子登记三个账户，后续 `forward-refresh` 推进应收与模拟到账。这些显式入口不下载公告、生成订单或改写初始政策；错误数据库路径不创建空库。[完整说明](paper-events.md#旧账户选择与前向登记)列出范围及重试行为。2026-11-07只读检查时，三个真实前向账户均尚未选择启用。
+对三个已有前向账户，先用 `forward-distribution-status` 检查原政策哈希和选择；`schema cash-election` 给出选择JSON格式，`forward-elect-cash PATH` 保存一次性、生效日15:00前的现金分红选择。`schema cash-dividend` 给出公告格式，核验原件后用 `forward-register-dividend PATH` 原子登记三个账户，后续 `forward-refresh` 推进应收与模拟到账。这些显式入口不下载公告、生成订单或改写初始政策；错误数据库路径不创建空库。[完整说明](paper-events.md#旧账户选择与前向登记)列出范围及重试行为。三个前向模拟账户已于2026-11-07登记11月9日起的现金分红选择，原政策、资金、订单及历史曲线保持不变，详见[方案与执行证据](forward-distribution-rules.md#本次执行结果)。
