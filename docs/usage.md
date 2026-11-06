@@ -228,6 +228,25 @@ uv run fund-research audit-nav data/nav.csv \
 
 事件页是当前取得的历史归档，可能包含当前摘要；程序只解析指定日期的事件，不提取页面中的行情。源表并非基金管理人的原始公告，折算比例可能仅展示四位小数。审计只提供核验线索，不复权、不删除样本、不重算旧成绩。若需要改变目标或处理事件后的价格特征，应另存研究协议和方法版本。
 
+## 检查消息与基金的关系
+
+`fund-risk-coverage` 只读一份人工审阅JSON，查看同一批消息分别与哪些基金有关。它复用原文案例和逐段语境结构，保留原整条广义风险标签，再单独汇总每个讨论对象的风险标签。
+
+```bash
+.venv/bin/fund-research schema fund-risk
+.venv/bin/fund-research fund-risk-coverage path/to/reviewed-relations.json
+```
+
+输入顶层为 `review_ref`、`fund_codes`、`messages`。每条消息含 `case`（`case_id/text/label/source_date`）、`source_ref` 和 `relations`。每个请求基金必须恰好有一条关系，未知也显式填写，不能通过遗漏使分母变小。不同ID的重复文本保留；同ID冲突拒绝。
+
+关系分为 `product`、`tracked_index`、`disclosed_holding`、`general_market`、`unrelated`、`unresolved`。前三类须有 `basis_refs`、`rationale` 和包含逐字 `quote`、明确 `target` 的 `contexts`。基金代码标签可支持产品关联，但不能独自证明同文风险语句以该基金为对象；披露持仓关系保留报告期，不能当作消息当日的持仓认证。
+
+`risk_label` 是对该对象的 `present/absent/unresolved`，与原 `case.label` 分开。后三类关系必须为 `unresolved`；原市场风险判断仍保留在原标签中。`absent` 只表示选定语境没有定义内的风险表达，不代表看涨、投资安全或零损失。
+
+报告的 `by_fund` 显示关系及标签覆盖，`by_fund_source_date` 按声明来源日期汇总。比例分母只含前三类关系中标签明确的消息；没有合格消息或日期未知时为 `null`，不会填零。已知关系但风险未知仍单独计数。原始与标准化输入分别用 `source_sha256`、`input_sha256` 绑定，标准化输入会补齐省略的可选空字段。
+
+输出固定为 `semantic_review_only`，`forecast_feature_ready=false`。程序核对结构和引文存在，不认证实体关系、依据引用、历史版本、日期真实性或预测期限；没有取得这些依据前，不能直接作为历史回测或前向特征。实际材料读取及交接由Terra／medium子会话执行，开发主会话使用合成测试。当前研究方案见[逐基金关系协议](../config/fund-risk-relations.toml)。
+
 ## 检查分红登记至发放区间
 
 `inspect-event-lifecycles` 只读取 `fetch-events` 已保存的来源目录，查找与指定窗口相交的分红区间。它不取新行情，不登记事件或推进账户；真实原件检查由Terra／medium子会话执行。

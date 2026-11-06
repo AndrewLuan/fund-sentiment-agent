@@ -1,0 +1,24 @@
+# 在旧小批消息上检查逐基金关联，不以收益或风险方向选择消息，不改原标签。
+[scope]
+question = "Can reviewed native messages support fund-specific risk judgments rather than copying a common market share to all funds?"
+fund_codes = ["000001", "000051", "110022", "161725"]
+input_batches = ["august-native-risk", "september-source-screen", "december-small-batch"]
+selection = "All previously reviewed message bodies in these three batches, including unresolved original risk labels. Keep repeated text and source identities; no new source search, return labels, NAV or saved predictions."
+classification = "Product, tracked index, disclosed holding subset, general market, unrelated, unresolved. Require explicit relation for every fund/message pair, source quote, object, supporting reference and rationale for specific relations. Do not infer current holdings from product names or investment scope."
+scoped_risk = "Retain original whole-message broad-risk label. Judge risk for each mapped object separately; another asset's warning cannot be transferred. General-market/unrelated/unresolved relations have unresolved fund-scoped labels. This changes both scope and labeling and is not a pure filter of the old risk-share experiment."
+time = "Preserve actual source observations and shown dates in provenance. Unknown dates remain unknown. This semantic report does not certify historical availability, basis applicability or next-day horizon."
+references = ["config/research-fund-identities.json", ".agents/skills/fund-research/references/annotation.md"]
+
+[validation]
+entrypoint = "fund-risk-coverage"
+freeze = "Save protocol and selected input hashes before text review. Save new mapping as a new artifact; preserve old labels and all old results. Freeze mapping before running the report."
+checks = "Retain all selected messages; complete fund/message matrix; exact quoted substrings; separate original/scoped labels; independently recount relation coverage and known-label fractions; preserve unknown and repeated messages; input/source hashes unchanged."
+next_decision = "Review actual relation and date coverage before proposing any financial comparison; never fill four-fund coverage or interpret absent relation as neutral risk."
+network = false
+read_nav = false
+financial_scoring = false
+model_export = false
+ledger_write = false
+formal_prediction = false
+schedule_changes = false
+write_scope = "data/research/fund-risk-relations/ only"

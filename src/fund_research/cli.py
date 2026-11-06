@@ -1,6 +1,7 @@
 """Typer 命令入口，将 Codex 的研究判断连接到现成数据和数值工具。
 
 callback 读取 config/project.toml；status/schema 展示状态与 Pydantic 输入格式；
+fund-risk-coverage只读逐消息基金关系，复用fund_risk检查引用与范围，不写特征或账本。
 forward-cycle/refresh/apply 通过 LiveSession 读显式前向配置，分别登记基线与模拟申请、
 更新真实净值和结算、应用当前Codex已登记舆情预测；独立前向账本不混入历史研究。
 forward-distribution-status/elect-cash/register-dividend 读取已有三账户的政策指纹、
@@ -247,11 +248,13 @@ def forward_register_dividend(
 @friendly_errors
 def schema(kind: str):
     """输出研究请求、现金分红选择或公告输入的 JSON Schema。"""
+    from .fund_risk import FundRiskRequest
     from .paper import CashDistributionElection, CashDividend
 
     models = {
         "cash-election": CashDistributionElection,
         "cash-dividend": CashDividend,
+        "fund-risk": FundRiskRequest,
         "search": SearchRunInput,
         "evidence": EvidenceInput,
         "forecast": ForecastInput,
@@ -259,7 +262,7 @@ def schema(kind: str):
         "sentiment": SnapshotInput,
     }
     if kind not in models:
-        raise ValueError("kind 必须是 search、evidence、forecast、annotation 或 sentiment")
+        raise ValueError(f"kind 必须是 {', '.join(models)}")
     output(models[kind].model_json_schema())
 
 
@@ -1085,6 +1088,18 @@ def probability_report(
         report = summarize_probability_diagnostics(record.get("result", record))
     report["source_sha256"] = sha256(payload).hexdigest()
     report["source_ledger_record_id"] = record.get("experiment_id") if "result" in record else None
+    output(report)
+
+
+@app.command("fund-risk-coverage")
+@friendly_errors
+def fund_risk_coverage(request_file: Path):
+    """检查已审阅消息的逐基金关联与风险覆盖，不取数、评分或生成预测特征。"""
+    from .fund_risk import summarize_fund_risk
+
+    payload = request_file.read_bytes()
+    report = summarize_fund_risk(json.loads(payload))
+    report["source_sha256"] = sha256(payload).hexdigest()
     output(report)
 
 
