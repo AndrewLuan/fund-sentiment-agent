@@ -306,6 +306,8 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 
 既有 `inspect_web_response` 已能识别来源边界，但整批输出的正文可能超过显示容量，编号摘录也不适用于无行号搜索片段。新增 `web_capture.read_web_source` 复用原四字段Pydantic契约、同一来源区间和SHA256，用标准字符串切片提供有界分页、下一偏移及精确原字符；不新增网站解析器、抓取器或存储格式。CLI只读交接，人工判断和旧失败记录仍保留。141项相关离线测试及80来源、101页的缓存拼接核验通过，见[使用说明](usage.md#检查网页工具返回的来源边界)。
 
+三批风险窗口的[累计回顾](research.md#三批风险信号的累计回顾)只需组合已有结果，因此用pandas拼接已保存行，调用原 `experiment._metrics` 和 `probability_contrast.summarize_probability_contrasts`。没有新增生产入口、评分实现、训练器或依赖。先核对逐批指标，再分别报告共同四候选与后两批六候选；旧概率、缺失和输入哈希均保留。新的逐查询采集继续复用原来源检查与摘录入口，预算由研究协议指定，没有另建检索框架。
+
 ## 频率基线的只读推理
 
 日更研究已有252日合并频率，但运行时只有需要训练产物的`model-predict`。新增`frequency-predict`只补这一交接：净值与获取时间检查复用`ledger.validate_history`，下一条净值标签和预热复用`experiment.build_features`，按日期等权统计调用pandas的groupby/mean。共同基金窗口检查避免输入缺失悄悄改变参照；没有新增训练器、依赖或自动采用流程。旧冻结研究脚本不改写，说明见[近期上涨频率](usage.md#直接计算近期上涨频率)。

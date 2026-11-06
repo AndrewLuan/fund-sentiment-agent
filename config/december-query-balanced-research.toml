@@ -1,0 +1,43 @@
+# 在查看新来源或收益前，按下一完整工作周推进；各查询分别保留位置。
+[scope]
+question = "Can query-specific small budgets obtain more varied dated native views without selecting on sentiment or subsequent returns?"
+source_dates = ["2025-12-07", "2025-12-08", "2025-12-09", "2025-12-10", "2025-12-11"]
+base_dates = ["2025-12-08", "2025-12-09", "2025-12-10", "2025-12-11", "2025-12-12"]
+fund_codes = ["000001", "000051", "110022", "161725"]
+reason = "Next full business week after the December pilot, chosen by calendar progression, not source labels or financial outcomes. Previously exposed 2025 archive remains development reuse."
+
+[collection]
+search_calls = 4
+open_positions_per_query = [2, 2, 1, 1]
+queries = [
+  "2025年12月8日 A股 基金 持仓 复盘 看法",
+  "site:finance.sina.com.cn 2025年12月9日 基金 持有 观点",
+  "site:zhihu.com 2025年12月10日 股市 基金 讨论",
+  "site:bilibili.com 2025年12月11日 A股 基金 复盘",
+]
+selection = "Read all original returned headers and fragments for each query, using saved-source pagination where needed. Within each query select its first eligible positions in source order up to its own budget. Require an explicit full-date discovery clue within the source window and plausible native China-equity/fund opinion. Freeze all positions and exclusion reasons before any open. Do not transfer unused budget between queries, select by sentiment, or replace failed/ineligible opens. Preserve duplicate positions."
+date_clue = "Full literal date or date-shaped URL path is a discovery clue only. Relative time, bare month/day, query parameters and sidebar dates do not establish the native message date; conflicts stay unresolved."
+native_scope = "First three native author/reader messages in page order before date/asset eligibility. Read each selected returned body to its end, preserve speaker/quotes/asset/horizon and truncation. Lists, video metadata, snippets and speculative investor psychology do not create numeric labels."
+annotation = "Reuse config/market-risk-cross-source-annotation.toml annotation section unchanged: broad market-risk present=1, absent=0, unresolved=null. Mean resolved eligible messages by source date; unknown days remain null. This is not panic-exit or next-day sentiment ground truth."
+deduplicate = false
+capture = "Before searching, persist protocol and source-code hashes and pass a synthetic Unicode transfer precheck. Save every complete actual response with started_at/completed_at/parameters/result before parsing; use existing web_capture/web_response helpers. No login, bypass, retry, transcription, external model or unplanned new source."
+availability = "Preserve actual observed_at. Historical publication version remains unverified. Next calendar day 23:00 Beijing is the archive cutoff assumption, not evidence of historic availability. Later modification excludes the message from numeric historical labels."
+read_nav_after = "Source positions, full selected text, dates and labels frozen and reviewed by development session. Collection does not read NAV or previously saved predictions for these dates."
+
+[evaluation]
+entrypoint = "fund_research.risk_replay.evaluate_risk_window"
+nav_path = "data/research/initial-cohort/nav.csv"
+nav_sha256 = "09f2c4ff8997e4e200b844bf1c346b6139fbe35ccf1f9236c66a4463278099e1"
+recent_target_dates = 252
+training_target_cutoff = "strictly before base_nav_date"
+probability_step = 0.1
+candidates = ["daily_recent252_prior", "prior_minus_0.1_risk_share", "prior_plus_0.1_risk_share", "prior_minus_0.1", "prior_plus_0.1", "constant_half"]
+mode = "development_reuse"
+no_eligible_text = "Do not read NAV or score. Preserve missing coverage; do not replace bodies with snippets or unknown with zero."
+interpretation = "Report actual query/platform/body coverage, common signal dates, full-window references, changed-probability dates and constant-shift controls. Query-specific budgets do not establish causal retrieval improvement or independent-person coverage. Keep all results and do not adopt a strategy on this small sample."
+read_2026_nav = false
+model_export = false
+auto_adoption = false
+formal_prediction = false
+schedule_changes = false
+write_scope = "data/research/december-query-balanced/ only; preserve all existing records, forward accounts and schedules"

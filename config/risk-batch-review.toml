@@ -1,0 +1,40 @@
+# 对已见开发结果作累计回顾；只读取原概率，不训练、不重算频率或补造候选。
+[scope]
+question = "Do existing broad-risk adjustments show consistent incremental value across all compatible completed small batches?"
+status = "development_reuse"
+fund_codes = ["000001", "000051", "110022", "161725"]
+selection = "All three completed multi-date native broad-risk windows reviewed by the development session: August, September source-screen, December first week. Exclude single-case/attitude/action studies with different selection or labels; failed September discovery attempts are coverage of the same window, not extra dates."
+shared_semantics = "Broad market-risk expression under config/market-risk-cross-source-annotation.toml; source plus one calendar day base; target is next recorded NAV; shared 252-day frequency; step0.1. Historical versions remain unverified archival assumptions."
+collection_difference = "Source discovery and message selection differ across batches; pooled dates are a convenience development set, not a common sampling distribution or independent forward test."
+
+[[inputs]]
+name = "august_native_risk"
+path = "data/research/august-native-risk/fit-result.json"
+sha256 = "36e8e9fefa780730b2d7fbe66b50b725c00af520c7cdd54fa71d8bb60c215e57"
+
+[[inputs]]
+name = "september_source_screen"
+path = "data/research/september-source-screen/evaluation/result.json"
+sha256 = "7383f07970c50806bb0eed1e514bd3120c240e9123a071977ddf559ef2fb1a80"
+
+[[inputs]]
+name = "december_small_batch"
+path = "data/research/december-small-batch/evaluation/result.json"
+sha256 = "7c355ab4b253233694658136f1910d2f9611ea5850c94a886791f0780a7a7441"
+
+[review]
+common_candidates = ["daily_recent252_prior", "prior_minus_0.1_risk_share", "prior_plus_0.1_risk_share", "constant_half"]
+constant_control_subset = ["september_source_screen", "december_small_batch"]
+constant_control_candidates = ["daily_recent252_prior", "prior_minus_0.1_risk_share", "prior_plus_0.1_risk_share", "prior_minus_0.1", "prior_plus_0.1", "constant_half"]
+identity = "Within each base date require exactly the four declared funds, one source/target date and one identical risk_share including null. Reject duplicate base/target dates across inputs, conflicting labels and partial candidate columns; do not silently deduplicate or invent missing August constant shifts."
+metrics = "Reuse experiment._metrics on saved probabilities; equal target-date weighting. Keep common known-signal dates distinct from full-window frequency/0.5 reference. Report per-input and per-date metrics, planned/missing/signal/changed dates and source provenance. Validate reconstructed per-input metrics against originals before pooling."
+probability_comparison = "Reuse probability_contrast.summarize_probability_contrasts on concatenated saved cases. Missing August control columns remain missing and receive no values."
+interpretation = "No candidate selection, fitting, p-values, confidence interval or adoption claim. Few shared market dates are not multiplied by fund count. Numerical aggregate improvement alone would not establish sentiment contribution or panic reversal."
+read_nav = false
+new_probabilities = false
+rewrite_originals = false
+ledger_write = false
+formal_prediction = false
+model_export = false
+schedule_changes = false
+write_scope = "data/research/risk-batch-review/ only"
