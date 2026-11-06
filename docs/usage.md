@@ -764,10 +764,12 @@ result = runner.main(
 
 本地只读看板可用 `.venv/bin/python -m streamlit run src/fund_research/dashboard.py --server.address 127.0.0.1 --server.port 8501 --server.headless true -- --report data/forward/report.json` 启动，每 30 秒读取报告，地址为 `http://127.0.0.1:8501`。它展示最新取得的官方日频净值，不是盘中实时报价；主机和 Codex 必须可运行才能执行计划任务。
 
-模拟假设 T+1 交易日确认、T+2 可赎回、T+7 交易日到账；按配置的原费率、无渠道折扣计算，I 类申购费为零仍待核实。实际申赎限制须另行核对；分红和拆分尚未实现。账户规则冻结，不能通过静默修改配置重置账户。
+模拟假设 T+1 交易日确认、T+2 可赎回、T+7 交易日到账；按配置的原费率、无渠道折扣计算，I 类申购费为零仍待核实。实际申赎限制须另行核对；现金分红已有显式选择和登记入口，再投资与拆分尚未实现。账户规则冻结，不能通过静默修改配置重置账户。
 
 开发主对话将实际运行委派给 `gpt-6.1-terra`、推理强度 `medium` 的 Codex 原生子会话；主对话只做开发、审查和离线测试。`forward-apply` 除检查基金、日期、截止与证据外，还要求舆情预测的行情 SHA256 等于该轮基线快照，防止不同输入混入同一轮账户对照。拒绝时不创建应用记录或模拟订单。
 
 分红与拆分的实现边界见[事件处理设计](paper-events.md)。`PaperStore.confirmed_units_at` 可只读重建历史收盘确认份额及订单依据；未决订单导致无法确定时拒绝计算。它尚不产生分红现金或再投资份额，不解除收益暂定状态。
 
-`PaperStore.register_cash_dividend` 可为显式配置现金分红的研究账户登记核验后的公告与份额，再由 `advance` 推进应收和模拟到账。接口字段、截止时间和旧净值保护见上述设计；真实前向账户尚未迁移或自动接入，红利再投资与拆分仍未实现。
+`PaperStore.register_cash_dividend` 可为显式配置现金分红的研究账户登记核验后的公告与份额，再由 `advance` 推进应收和模拟到账。`register_cash_dividend_batch` 将多个账户的登记放入同一事务，任一失败全部回滚。接口字段、截止时间和旧净值保护见上述设计。
+
+对三个已有前向账户，先用 `forward-distribution-status` 检查原政策哈希和选择；`schema cash-election` 给出选择JSON格式，`forward-elect-cash PATH` 保存一次性、生效日15:00前的现金分红选择。`schema cash-dividend` 给出公告格式，核验原件后用 `forward-register-dividend PATH` 原子登记三个账户，后续 `forward-refresh` 推进应收与模拟到账。这些显式入口不下载公告、生成订单或改写初始政策；错误数据库路径不创建空库。[完整说明](paper-events.md#旧账户选择与前向登记)列出范围及重试行为。2026-11-07只读检查时，三个真实前向账户均尚未选择启用。

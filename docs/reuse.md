@@ -298,6 +298,12 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 
 旧事件页入口只按除息/折算日筛选，不足以发现查询窗口内登记或待发放的分红。新增 `lifecycle_overlap` 模式继续使用原 `nav_audit.parse_event_page`、BeautifulSoup和pandas，只补日期顺序及闭区间重叠判断。`inspect-event-lifecycles` 与旧 `audit-nav` 共用来源目录、路径边界和哈希读取，不另写下载器、表格解析器或账户模块，也不新增依赖。默认模式保持原协议；新输出与旧净值审计分开，待管理人公告核验后才可能用于账务。见[接口说明](usage.md#检查分红登记至发放区间)。
 
+## 前向现金分红的显式接入
+
+原 `PaperStore` 已能重建登记日份额和结算分红，但只接受创建时设定现金方式的账户，且登记事务一次只处理一个账户。新 `CashDistributionElection` 复用Pydantic保存一次性选择与生效日期，原policy保持不变；政策指纹使用标准JSON和hashlib。批量登记抽出同一内部核心，复用SQLite事务、Decimal、原历史份额和advance，覆盖全组三账户而不循环提交单账户事务。没有新账户框架、迁移库、会计引擎或依赖。
+
+LiveSession复用既有配置、运行锁和原刷新；Typer只增加状态、选择、公告登记及两种schema交接。SQLite只读连接在构造会话前检查已有数据库和账户，避免误路径创建空库。公告核验仍由Codex完成，不把第三方事件表自动转为账户事件。52项相关合成测试与Terra独立交接验证通过，证据见[分红说明](paper-events.md#前向接入验证)。
+
 ## 看板预测评分
 
 原看板只展示收益和预测明细，无法直接区分同日案例数与验证日期数。`LiveSession.write_report` 直接保存现有 `Ledger.score` 的日期等权结果与方法名称，看板仅用已有Streamlit表格显示分组、日期数、待结算数和分数；不另写评分、排名或回测逻辑。报告更新时间提示使用标准库带时区时间差，不引入调度器，也不从网页刷新触发取数。见[使用说明](usage.md#在看板查看预测验证)。

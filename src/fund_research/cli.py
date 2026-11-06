@@ -3,6 +3,9 @@
 callback 读取 config/project.toml；status/schema 展示状态与 Pydantic 输入格式；
 forward-cycle/refresh/apply 通过 LiveSession 读显式前向配置，分别登记基线与模拟申请、
 更新真实净值和结算、应用当前Codex已登记舆情预测；独立前向账本不混入历史研究。
+forward-distribution-status/elect-cash/register-dividend 读取已有三账户的政策指纹、
+显式选择现金分红及登记已核验公告，构造会话前先只读检查已有数据库及三账户，
+沿用运行锁与SQLite事务，不取数或自动建账户。
 fetch-nav 通过 AKShare 取数，evidence/method/forecast 接收 Codex 提供的材料并固化；
 settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成功或失败记录；
 compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
@@ -158,11 +161,17 @@ def status(ctx: typer.Context):
     )
 
 
-def _live_session(ctx, path):
-    from .live import LiveSession, load_live
+def _live_session(ctx, path, *, require_existing=False):
+    from .live import ACCOUNT_NAMES, LiveSession, load_live
+    from .paper import PaperStore
 
     selected = path if path.is_absolute() else ctx.obj["root"] / path
-    return LiveSession(load_live(selected), ctx.obj["root"])
+    settings = load_live(selected)
+    if require_existing:
+        PaperStore.require_existing_accounts(
+            ctx.obj["root"] / settings.root / "paper.sqlite3", list(ACCOUNT_NAMES)
+        )
+    return LiveSession(settings, ctx.obj["root"])
 
 
 @app.command("forward-cycle")
@@ -205,11 +214,44 @@ def forward_apply(
     output({"status": report["status"], "report": str(session.root / "report.json")})
 
 
+@app.command("forward-distribution-status")
+@friendly_errors
+def forward_distribution_status(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """检查已有三账户的初始政策指纹及现金分红选择，不取数或初始化账户。"""
+    output(_live_session(ctx, live_config, require_existing=True).distribution_status())
+
+
+@app.command("forward-elect-cash")
+@friendly_errors
+def forward_elect_cash(
+    ctx: typer.Context, request_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """按显式选择JSON为已有三账户启用指定日起的模拟现金分红。"""
+    request = json.loads(request_file.read_bytes())
+    output(_live_session(ctx, live_config, require_existing=True).elect_cash_distribution(request))
+
+
+@app.command("forward-register-dividend")
+@friendly_errors
+def forward_register_dividend(
+    ctx: typer.Context, event_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """向三个模拟账户原子登记已核验的CashDividend公告JSON，不取数或支付。"""
+    event = json.loads(event_file.read_bytes())
+    output(_live_session(ctx, live_config, require_existing=True).register_cash_dividend(event))
+
+
 @app.command()
 @friendly_errors
 def schema(kind: str):
-    """输出检索、证据、预测、标注或舆情快照请求的 JSON Schema。"""
+    """输出研究请求、现金分红选择或公告输入的 JSON Schema。"""
+    from .paper import CashDistributionElection, CashDividend
+
     models = {
+        "cash-election": CashDistributionElection,
+        "cash-dividend": CashDividend,
         "search": SearchRunInput,
         "evidence": EvidenceInput,
         "forecast": ForecastInput,

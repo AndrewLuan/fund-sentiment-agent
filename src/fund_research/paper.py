@@ -9,6 +9,13 @@ confirmed_units_at 按已保存订单重建指定收盘日的确认份额，供�
 它不认证产品分红规则、不处理折算或派息，不改变账户或历史收益。
 register_cash_dividend 为显式启用现金分红的账户冻结事件和登记日份额；
 advance 在除息和模拟到账日推进应收与现金，SQLite 事务保证重复刷新不重复入账。
+CashDistributionElection 为旧账户另存一次性现金分红选择，不改初始policy、订单或曲线；
+elect_cash_distribution 验证初始政策哈希，在同一事务写入全部账户，生效日收盘前才可新设。
+distribution_policies 返回已有账户的政策指纹与选择；policy_sha256 使用固定规范JSON。
+require_existing_accounts 以SQLite只读模式检查数据库和指定账户，供CLI构造会话前使用，
+避免配置路径错误时创建空数据库；不初始化表或目录。
+register_cash_dividend_batch 复用单账户核心，全部账户登记同一公告后统一提交；
+登记日早于选择生效日、份额未知或身份冲突均回滚，既有相同记录可幂等重试。
 CashDividend 仅接受调用者已核验的公告身份、精确金额和显式模拟口径；不下载或认证公告，
 也不支持公告更正、再投资和折算。缺少除息后净值时报告不计算总权益。
 收益记录在权益或已取得的共同净值日期变化时追加，现金策略的零收益也保留日期。
@@ -22,8 +29,9 @@ import uuid
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import exchange_calendars as xcals
 import pandas as pd
@@ -89,6 +97,41 @@ class CashDividend(BaseModel):
         return self
 
 
+class CashDistributionElection(BaseModel):
+    """明确选择模拟现金分红；绑定全部目标账户的初始政策，不回改原政策。"""
+
+    model_config = ConfigDict(extra="forbid")
+    election_id: str = Field(pattern=r"^\S+$")
+    distribution_mode: Literal["cash"]
+    effective_from: date
+    reason: str = Field(pattern=r"\S")
+    expected_initial_policy_sha256: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]]
+
+    @model_validator(mode="after")
+    def validate_accounts(self):
+        _account_ids(list(self.expected_initial_policy_sha256))
+        return self
+
+
+def policy_sha256(policy):
+    """sha256-canonical-json-v1：UTF-8、键排序、紧凑分隔符、禁止非有限数值。"""
+    raw = json.dumps(
+        policy, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+    return sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _account_ids(values):
+    if (
+        not isinstance(values, list)
+        or not values
+        or any(not isinstance(value, str) or not value.strip() for value in values)
+        or len(set(values)) != len(values)
+    ):
+        raise ValueError("account IDs must be a nonempty unique list")
+    return values
+
+
 def _close(day):
     return datetime.combine(
         day, datetime.min.time(), tzinfo=timezone(timedelta(hours=8))
@@ -121,6 +164,19 @@ def _offset(day, count, rules):
 
 
 class PaperStore:
+    @staticmethod
+    def require_existing_accounts(path, account_ids):
+        """打开前的只读检查；数据库缺失、结构不符或账户不齐时明确拒绝。"""
+        account_ids = _account_ids(account_ids)
+        try:
+            uri = Path(path).resolve(strict=True).as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                known = {row[0] for row in db.execute("SELECT id FROM accounts")}
+        except (OSError, sqlite3.Error) as exc:
+            raise ValueError("existing paper account database required") from exc
+        if set(account_ids) - known:
+            raise ValueError("required paper accounts are not initialized")
+
     def __init__(self, path, clock=None):
         self.path = str(Path(path))
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -172,6 +228,52 @@ class PaperStore:
     def accounts(self):
         with closing(self._connect()) as db:
             return [row[0] for row in db.execute("SELECT id FROM accounts ORDER BY id")]
+
+    @staticmethod
+    def _distribution_policy(state):
+        return {
+            "name": state["name"],
+            "initial_cash_exact": state["initial_cash"],
+            "initial_policy_sha256": policy_sha256(state["policy"]),
+            "hash_format": "sha256-canonical-json-v1",
+            "initial_distribution_mode": state["policy"].get("distribution_mode"),
+            "election": state.get("cash_distribution_election"),
+        }
+
+    def distribution_policies(self, account_ids):
+        """读取同一数据库快照中的政策与选择，不创建账户或更新资金。"""
+        account_ids = _account_ids(account_ids)
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            return {key: self._distribution_policy(self._load(db, key)) for key in account_ids}
+
+    def elect_cash_distribution(self, request):
+        """一次性显式选择；同载荷全组重试返回原记录，失败全组回滚。"""
+        request = CashDistributionElection.model_validate(request)
+        payload = request.model_dump(mode="json")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            # 写锁可能等待其他进程；取得锁后才核对截止，不能使用等待前的旧时间。
+            now = _instant(self.clock())
+            states = {key: self._load(db, key) for key in request.expected_initial_policy_sha256}
+            for key, state in states.items():
+                if policy_sha256(state["policy"]) != request.expected_initial_policy_sha256[key]:
+                    raise ValueError("initial account policy hash mismatch")
+                if state["policy"].get("distribution_mode") is not None:
+                    raise ValueError("initial account already has an explicit distribution policy")
+            prior = {key: state.get("cash_distribution_election") for key, state in states.items()}
+            if any(value is not None for value in prior.values()):
+                if not all(value and value["request"] == payload for value in prior.values()):
+                    raise ValueError("conflicting or partially applied cash distribution election")
+                return prior
+            if now >= _close(request.effective_from):
+                raise ValueError("new cash distribution election must precede effective-date close")
+            entry = {"request": payload, "recorded_at": now.isoformat()}
+            for state in states.values():
+                state["cash_distribution_election"] = entry
+                self._save(db, state)
+            db.commit()
+            return {key: entry for key in states}
 
     def submit_order(
         self,
@@ -439,41 +541,58 @@ class PaperStore:
 
     def register_cash_dividend(self, account_id, event):
         """冻结已核验事件与份额；同一身份内容冲突时拒绝，刷新负责实际入账。"""
+        return self.register_cash_dividend_batch([account_id], event)[account_id]
+
+    def register_cash_dividend_batch(self, account_ids, event):
+        """在同一事务中登记全部账户，复用既有相同记录且不重算其权益。"""
+        account_ids = _account_ids(account_ids)
         event = CashDividend.model_validate(event)
         now = _instant(self.clock())
         if _instant(event.observed_at) > now:
             raise ValueError("future dividend observation")
-        payload = event.model_dump(mode="json")
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            state = self._load(db, account_id)
-            if state["policy"].get("distribution_mode") != "cash":
-                raise ValueError("account requires explicit cash distribution policy")
-            dividends = state.setdefault("cash_dividends", [])
-            for prior in dividends:
-                if (prior["event"]["fund_code"], prior["event"]["event_id"]) == (
-                    event.fund_code,
-                    event.event_id,
-                ):
-                    if prior["event"] != payload:
-                        raise ValueError(
-                            "dividend identity reused with different payload; correction unsupported"
-                        )
-                    return prior
-            entitlement = self._confirmed_units(state, event.fund_code, event.record_date, now)
-            dividend = dict(
-                event=payload,
-                entitlement=entitlement,
-                amount_exact=str(D(entitlement["units_exact"]) * event.amount_per_unit),
-                registered_at=now.isoformat(),
-                status="registered",
-                recognized_at=None,
-                paid_at=None,
-            )
-            dividends.append(dividend)
-            self._save(db, state)
+            output = {}
+            for account_id in account_ids:
+                state = self._load(db, account_id)
+                output[account_id] = self._register_cash_dividend_state(state, event, now)
+                self._save(db, state)
             db.commit()
-            return dividend
+            return output
+
+    @classmethod
+    def _register_cash_dividend_state(cls, state, event, now):
+        """仅修改事务内载入的状态；支付和报告仍由原advance完成。"""
+        if state["policy"].get("distribution_mode") != "cash":
+            election = state.get("cash_distribution_election")
+            if not election:
+                raise ValueError("account requires explicit cash distribution policy")
+            if event.record_date < _day(election["request"]["effective_from"]):
+                raise ValueError("dividend record date precedes cash distribution election")
+        payload = event.model_dump(mode="json")
+        dividends = state.setdefault("cash_dividends", [])
+        for prior in dividends:
+            if (prior["event"]["fund_code"], prior["event"]["event_id"]) == (
+                event.fund_code,
+                event.event_id,
+            ):
+                if prior["event"] != payload:
+                    raise ValueError(
+                        "dividend identity reused with different payload; correction unsupported"
+                    )
+                return prior
+        entitlement = cls._confirmed_units(state, event.fund_code, event.record_date, now)
+        dividend = dict(
+            event=payload,
+            entitlement=entitlement,
+            amount_exact=str(D(entitlement["units_exact"]) * event.amount_per_unit),
+            registered_at=now.isoformat(),
+            status="registered",
+            recognized_at=None,
+            paid_at=None,
+        )
+        dividends.append(dividend)
+        return dividend
 
     @staticmethod
     def _confirmed_units(state, fund_code, day, now):
@@ -639,6 +758,7 @@ class PaperStore:
             pending_units_value=float(pending_units_value),
             dividend_receivable=float(dividend_receivable),
             cash_dividends=dividends,
+            distribution_policy=PaperStore._distribution_policy(state),
             equity=equity,
             total_return=equity / float(state["initial_cash"]) - 1 if equity is not None else None,
             max_drawdown=drawdown,

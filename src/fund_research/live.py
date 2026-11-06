@@ -10,6 +10,10 @@ write_report 原子替换看板报告，错误和滞后数据保留；浏览器�
 交易日历仅用于本次明确配置的境内基金，基金暂停日仍须配置。历史研究目录不改写。
 每个公开写入入口持同一个运行锁，失败不自动重试；模拟引擎另用SQLite事务幂等。
 信号记录日期和订单成交日期分开：晚间预测不获得次日买入之前的净值涨跌收益。
+distribution_status 核对三个已有账户与配置，返回原政策指纹及现金分红选择；
+elect_cash_distribution 和 register_cash_dividend 显式接收已审阅输入，复用PaperStore
+的三账户原子事务。不初始化账户、联网、推进支付或生成订单，也不改初始政策。
+选择和公告登记后由既有refresh推进结算；公告真实性、资格及金额须由调用者核验。
 """
 
 import json
@@ -31,7 +35,7 @@ from .forward import issue_frequency, register_forward_method, settle_previous
 from .ledger import Ledger, validate_history
 from .market import fetch_nav_history
 from .models import FundCode, Record
-from .paper import FundRules, PaperStore
+from .paper import CashDistributionElection, CashDividend, FundRules, PaperStore, policy_sha256
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 ACCOUNT_NAMES = {
@@ -132,16 +136,54 @@ class LiveSession:
         self.lock = FileLock(str(self.root / "cycle.lock"), timeout=0)
         self.funds = {f.code: f for f in settings.fund_codes}
 
-    def initialize(self):
-        policy = {
+    def _initial_policy(self):
+        return {
             "funds": sorted(self.funds),
             "buy_threshold": self.settings.buy_threshold,
             "sell_threshold": self.settings.sell_threshold,
             "allocation": "initial_cash_equal_sleeves",
             "rules": {k: v.rules.model_dump(mode="json") for k, v in self.funds.items()},
         }
+
+    def initialize(self):
+        policy = self._initial_policy()
         for key, name in ACCOUNT_NAMES.items():
             self.paper.create_account(key, name, self.settings.initial_cash, policy)
+
+    def _distribution_status(self):
+        policies = self.paper.distribution_policies(list(ACCOUNT_NAMES))
+        expected = policy_sha256(self._initial_policy())
+        for key, policy in policies.items():
+            if (
+                policy["initial_policy_sha256"] != expected
+                or policy["name"] != ACCOUNT_NAMES[key]
+                or Decimal(policy["initial_cash_exact"]) != Decimal(str(self.settings.initial_cash))
+            ):
+                raise ValueError("前向配置与已有账户不一致，不能改变分红设置或登记事件")
+        return {"accounts": policies}
+
+    def distribution_status(self):
+        """读取已初始化的三个账户，未初始化或配置漂移时拒绝，不自动建账户。"""
+        with self.lock:
+            return self._distribution_status()
+
+    def elect_cash_distribution(self, request):
+        """显式为三个旧账户选择现金分红，保留初始政策并绑定生效日期。"""
+        request = CashDistributionElection.model_validate(request)
+        if set(request.expected_initial_policy_sha256) != set(ACCOUNT_NAMES):
+            raise ValueError("现金分红选择必须完整包含三个前向账户")
+        with self.lock:
+            self._distribution_status()
+            return self.paper.elect_cash_distribution(request)
+
+    def register_cash_dividend(self, event):
+        """登记已核验的配置内基金公告；只冻结权益，后续refresh推进应收及到账。"""
+        event = CashDividend.model_validate(event)
+        if event.fund_code not in self.funds:
+            raise ValueError("分红基金不在前向配置中")
+        with self.lock:
+            self._distribution_status()
+            return self.paper.register_cash_dividend_batch(list(ACCOUNT_NAMES), event)
 
     def _deadline(self, *, bootstrap=False):
         now = self.clock()
