@@ -2,6 +2,7 @@
 
 覆盖对象范围标签与原标签分离、一般市场不转基金值、日期/标签缺失、重复内容、
 完整关联矩阵与原句约束。CLI只读临时JSON，schema可用，原输入字节和内容保持不变。
+行业范围关系须保留独立类别和引用依据，不由类别自动推导证券或组合权重。
 """
 
 import copy
@@ -101,6 +102,23 @@ def test_unknown_date_and_label_remain_distinct(request_data):
     assert [row["resolved_specific_messages"] for row in rows] == [1, 0]
     assert [row["unresolved_specific_messages"] for row in rows] == [0, 1]
     assert all(row["source_date"] is None and row["risk_share"] is None for row in rows)
+
+
+def test_declared_sector_scope_keeps_category_and_requires_basis(request_data):
+    relation = request_data["messages"][0]["relations"][1]
+    relation["relation"] = "sector_scope"
+    relation["rationale"] = "已声明白酒证券行业范围，不认证持仓或权重。"
+    result = summarize_fund_risk(request_data)
+    row = result["by_fund_source_date"][1]
+    assert row["relations"] == {"sector_scope": 1}
+    assert row["risk_share"] == 1
+    assert result["forecast_feature_ready"] is False
+    assert result["input"]["messages"][0]["relations"][1]["basis_refs"] == [
+        "synthetic-liquor-basis"
+    ]
+    relation["basis_refs"] = []
+    with pytest.raises(ValueError, match="依据引用"):
+        summarize_fund_risk(request_data)
 
 
 def test_different_identity_duplicate_text_kept_with_explicit_denominator(request_data):

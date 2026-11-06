@@ -1,0 +1,41 @@
+# 先固定新发现与对象关联规则，再检索；不根据旧预测错误或新收益挑选材料。
+[scope]
+question = "Can product/index-centered cross-platform queries obtain dated native views that distinguish fund-related risk from common market risk?"
+fund_codes = ["000001", "000051", "110022", "161725"]
+focus = ["沪深300及000051", "中证白酒及161725"]
+source_window = ["2025-05-30", "2025-12-29"]
+reason = "The two index-linked research funds have explicit product identities in the existing May-2025 source versions; recent complete-week broad-market searches rarely produced fund-specific material. This is an adaptive development discovery batch, not an unbiased or independent return test."
+
+[collection]
+queries = [
+  "2025 沪深300 定投 持有 看法",
+  "site:zhihu.com 2025 中证白酒 基金 持有",
+  "site:bilibili.com 2025 沪深300 基金 复盘",
+  "site:finance.sina.com.cn 2025 中证白酒 持仓 看法",
+  "site:jisilu.cn 2025 沪深300 定投 讨论",
+  "site:v2ex.com/t 2025 白酒 基金",
+]
+search_calls = 6
+open_positions_per_query = 2
+selection = "Review each entire saved response in source order. For each query select first two URLs with an explicit full-date or date-shaped-path clue in the window and a plausible native opinion about the named product/index or China-equity fund investment. Freeze positions/exclusions before opening that query. No sentiment-based selection, replacement of failures, extra query, retries or budget transfer; duplicates remain."
+messages = "Read each selected returned body to its end. Select first three native author/reader messages in page order before checking their date or asset eligibility; preserve visible-but-undated or out-of-window messages with reasons. Media/institutional authors, reposts, creators and readers remain separate. Lists, snippets, metadata and unread images do not become body labels."
+tools = "Existing Codex search/open and local web_capture/web_response/discussion helpers. Save complete actual tool return and timestamps before parsing; pass a synthetic Unicode transfer check before first call. No login, bypass, new crawler, video transcription or LLM calls."
+dates = "Search dates and URL dates are discovery clues only. Preserve each message's own original date and editing evidence; unknown or conflicting dates remain unresolved. Actual observed_at and later reviews are never backdated. Historical page versions remain unverified."
+price_boundary = "Do not open NAV files, prediction/result files or structured financial outcome sources. Ordinary price/performance discussion inside the selected original body may be read and retained as context; log accidental future-label exposure and editing evidence. Do not truncate a body merely because it mentions historical market prices."
+
+[annotation]
+original_label = "Use existing broad-risk present/absent/unresolved definition. Keep source quote, speaker, target, horizon, condition and original source identity."
+relations = "Complete four-fund matrix through FundRiskRequest. Product, tracked_index and disclosed_holding require explicit supporting references. sector_scope is allowed only for an explicit securities-sector view linked to a documented sector-focused fund/index; this batch may use white-liquor equities to 161725, not bottle prices or generic corporate sales as share-price risk. It does not certify current holdings or weights. Broad equity investment scope alone does not link every stock to active funds. General_market/unrelated/unresolved retain unresolved fund-scoped risk labels."
+scoped_risk = "Judge risk on the mapped object; do not copy a different asset's warning or the overall article label. Code tags establish association only. Missing labels remain unknown. Relation schema and annotation rules are frozen before new searches, with hashes."
+mapping_reference = "config/research-fund-identities.json and its saved source files; no new holdings lookup in this batch"
+
+[validation]
+semantic_entrypoint = "fund-risk-coverage"
+gate = "Freeze and independently review source positions, message dates, quotes, scope and labels before financial evaluation. This batch authorizes collection and semantic validation only; a separate fixed comparison protocol is required before reading NAV or old predictions. Preserve all outcomes including zero coverage."
+financial_scoring = false
+read_2026_nav = false
+ledger_write = false
+model_export = false
+formal_prediction = false
+schedule_changes = false
+write_scope = "data/research/index-specific-small-batch/ only, separate query subdirectories"

@@ -239,11 +239,13 @@ uv run fund-research audit-nav data/nav.csv \
 
 输入顶层为 `review_ref`、`fund_codes`、`messages`。每条消息含 `case`（`case_id/text/label/source_date`）、`source_ref` 和 `relations`。每个请求基金必须恰好有一条关系，未知也显式填写，不能通过遗漏使分母变小。不同ID的重复文本保留；同ID冲突拒绝。
 
-关系分为 `product`、`tracked_index`、`disclosed_holding`、`general_market`、`unrelated`、`unresolved`。前三类须有 `basis_refs`、`rationale` 和包含逐字 `quote`、明确 `target` 的 `contexts`。基金代码标签可支持产品关联，但不能独自证明同文风险语句以该基金为对象；披露持仓关系保留报告期，不能当作消息当日的持仓认证。
+关系分为 `product`、`tracked_index`、`disclosed_holding`、`sector_scope`、`general_market`、`unrelated`、`unresolved`。前四类须有 `basis_refs`、`rationale` 和包含逐字 `quote`、明确 `target` 的 `contexts`。基金代码标签可支持产品关联，但不能独自证明同文风险语句以该基金为对象；披露持仓关系保留报告期，不能当作消息当日的持仓认证。
+
+`sector_scope` 表示证券行业观点与已核对的基金或指数行业范围有关，例如白酒股观点与白酒行业指数。它与某个证券已在披露持仓中是不同关系，不能推出当前持仓或组合权重。实物商品价格、企业经营和证券价格仍分别判断；笼统的股票投资范围不能据此关联所有个股。程序只要求依据引用和原句存在，是否有该行业关系由审阅者核实。
 
 `risk_label` 是对该对象的 `present/absent/unresolved`，与原 `case.label` 分开。后三类关系必须为 `unresolved`；原市场风险判断仍保留在原标签中。`absent` 只表示选定语境没有定义内的风险表达，不代表看涨、投资安全或零损失。
 
-报告的 `by_fund` 显示关系及标签覆盖，`by_fund_source_date` 按声明来源日期汇总。比例分母只含前三类关系中标签明确的消息；没有合格消息或日期未知时为 `null`，不会填零。已知关系但风险未知仍单独计数。原始与标准化输入分别用 `source_sha256`、`input_sha256` 绑定，标准化输入会补齐省略的可选空字段。
+报告的 `by_fund` 显示关系及标签覆盖，`by_fund_source_date` 按声明来源日期汇总。比例分母只含前四类关系中标签明确的消息；没有合格消息或日期未知时为 `null`，不会填零。已知关系但风险未知仍单独计数。原始与标准化输入分别用 `source_sha256`、`input_sha256` 绑定，标准化输入会补齐省略的可选空字段。
 
 输出固定为 `semantic_review_only`，`forecast_feature_ready=false`。程序核对结构和引文存在，不认证实体关系、依据引用、历史版本、日期真实性或预测期限；没有取得这些依据前，不能直接作为历史回测或前向特征。实际材料读取及交接由Terra／medium子会话执行，开发主会话使用合成测试。当前研究方案见[逐基金关系协议](../config/fund-risk-relations.toml)。
 

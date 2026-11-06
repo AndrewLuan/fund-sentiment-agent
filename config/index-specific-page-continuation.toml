@@ -1,0 +1,33 @@
+# 先前已选页面成功返回部分行；只补指定页头，不替换来源或重试访问失败。
+[scope]
+parent_protocol = "config/index-specific-small-batch.toml"
+reason = "Two successful selected-page returns omitted their heads, preventing identification of the first native messages. Preserve original responses and selection decisions; this supplementary read was decided after observing that coverage gap."
+output = "data/research/index-specific-small-batch/page-continuation/"
+search_calls = 0
+additional_open_calls = 2
+selection_changes = false
+source_window = ["2025-05-30", "2025-12-29"]
+
+[[pages]]
+query = "query-04"
+source_index = 7
+url = "https://finance.sina.com.cn/roll/2025-09-01/doc-infnxxhp8050293.shtml"
+previous_response = "data/research/index-specific-small-batch/query-04/open-7.json"
+start_line = 0
+
+[[pages]]
+query = "query-05"
+source_index = 9
+url = "https://www.jisilu.cn/question/504693"
+previous_response = "data/research/index-specific-small-batch/query-05/open-9.json"
+start_line = 0
+
+[rules]
+read = "One line-zero open for each already-selected URL with a long response. Save complete actual response before parsing. Read returned head and prior tail, compare overlap; preserve differences or unknown versions. If first-three native message order or completeness still cannot be established, leave missing. No further paging, replacement, new URLs, images, logins or retries."
+messages = "Same first-three-message rule and date/asset checks as parent. Additional visible messages go in new supplemental artifacts; do not overwrite original messages, selections or draft files. Out-of-window/unknown dates stay documented and excluded from any later window-specific comparison."
+annotations = "Same pre-existing broad-risk definition and fund relation schema, including sector_scope. Preserve original provisional and independent labels, record new judgments separately."
+financial_scoring = false
+nav_reads = false
+ledger_write = false
+account_changes = false
+schedule_changes = false

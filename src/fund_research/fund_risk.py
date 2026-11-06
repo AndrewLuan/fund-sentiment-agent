@@ -1,7 +1,9 @@
 """检查已审阅消息与各基金的关系，保留范围限定的风险标签和缺失。
 
-FundRelation 保存产品、跟踪指数、披露持仓子集、一般市场、无关或未知关系；
+FundRelation 保存产品、跟踪指数、披露持仓子集、行业范围、一般市场、无关或未知关系；
 明确关系必须提供依据和原句，风险标签仅描述该对象，不自动继承整篇风险标签。
+sector_scope只声明经引用依据支持的证券行业范围，不认证当前持仓或组合权重；
+一般股票投资范围不能据此映射全部个股，实际语义仍由调用者审阅。
 MappedRiskMessage 复用 ReviewedCase 保留原文本、原标签和可空日期，复用
 AnnotationContext 保存逐段说话者、对象与期限，并检查引用逐字存在。
 FundRiskRequest 要求每条消息显式覆盖全部请求基金，拒绝身份冲突和遗漏；
@@ -24,7 +26,7 @@ from .market_risk_cases import ReviewedCase
 from .models import FundCode, Nonempty, Record
 from .sentiment import AnnotationContext
 
-SPECIFIC_RELATIONS = frozenset({"product", "tracked_index", "disclosed_holding"})
+SPECIFIC_RELATIONS = frozenset({"product", "tracked_index", "disclosed_holding", "sector_scope"})
 
 
 class FundRelation(Record):
@@ -32,7 +34,13 @@ class FundRelation(Record):
 
     fund_code: FundCode
     relation: Literal[
-        "product", "tracked_index", "disclosed_holding", "general_market", "unrelated", "unresolved"
+        "product",
+        "tracked_index",
+        "disclosed_holding",
+        "sector_scope",
+        "general_market",
+        "unrelated",
+        "unresolved",
     ]
     risk_label: Literal["present", "absent", "unresolved"]
     rationale: Nonempty
