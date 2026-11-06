@@ -298,6 +298,10 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 
 旧事件页入口只按除息/折算日筛选，不足以发现查询窗口内登记或待发放的分红。新增 `lifecycle_overlap` 模式继续使用原 `nav_audit.parse_event_page`、BeautifulSoup和pandas，只补日期顺序及闭区间重叠判断。`inspect-event-lifecycles` 与旧 `audit-nav` 共用来源目录、路径边界和哈希读取，不另写下载器、表格解析器或账户模块，也不新增依赖。默认模式保持原协议；新输出与旧净值审计分开，待管理人公告核验后才可能用于账务。见[接口说明](usage.md#检查分红登记至发放区间)。
 
+## 看板预测评分
+
+原看板只展示收益和预测明细，无法直接区分同日案例数与验证日期数。`LiveSession.write_report` 直接保存现有 `Ledger.score` 的日期等权结果与方法名称，看板仅用已有Streamlit表格显示分组、日期数、待结算数和分数；不另写评分、排名或回测逻辑。报告更新时间提示使用标准库带时区时间差，不引入调度器，也不从网页刷新触发取数。见[使用说明](usage.md#在看板查看预测验证)。
+
 ## 频率基线的只读推理
 
 日更研究已有252日合并频率，但运行时只有需要训练产物的`model-predict`。新增`frequency-predict`只补这一交接：净值与获取时间检查复用`ledger.validate_history`，下一条净值标签和预热复用`experiment.build_features`，按日期等权统计调用pandas的groupby/mean。共同基金窗口检查避免输入缺失悄悄改变参照；没有新增训练器、依赖或自动采用流程。旧冻结研究脚本不改写，说明见[近期上涨频率](usage.md#直接计算近期上涨频率)。

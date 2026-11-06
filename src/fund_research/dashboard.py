@@ -1,11 +1,15 @@
 # 功能概述：只读展示前向模拟账户报告，比较收益、风险与订单。
 # 主要职责：load_report 校验本地 JSON；render 展示账户、收益曲线和预测。
 # 账户资金分别展示现金、交易待结算资金和已登记现金分红的应收款；不据页面计算派息。
+# 预测验证展示报告内原账本评分，准时/迟到/回放分开，显示已结算日期与待验证数。
+# 不从页面预测明细重算分数；旧报告未附评分与没有预测分别提示，金额和方向成绩不混合。
+# 报告生成时间超过24小时则提示陈旧；此阈值只判断文件更新，不推断基金净值发布日历。
 # 代码库关系：由 Streamlit 命令启动，--report 指向其他流程生成的报告。
 # 输入输出与副作用：每 30 秒重读文件；不写文件、不下单、不请求网络或调用模型。
 import argparse
 import json
-from datetime import datetime
+import math
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -24,6 +28,35 @@ def load_report(path):
         for item in report.get("forecasts", []):
             if not isinstance(item, dict):
                 raise ValueError("forecasts 的条目必须是对象")
+        scores = report.get("prediction_scores")
+        if "prediction_scores" in report:
+            if (
+                not isinstance(scores, dict)
+                or not isinstance(scores.get("groups"), dict)
+                or not isinstance(scores.get("method_names", {}), dict)
+                or any(not isinstance(x, dict) for x in scores["groups"].values())
+                or any(not isinstance(x, str) for x in scores.get("method_names", {}).values())
+            ):
+                raise ValueError("prediction_scores 必须包含分组评分及方法名称映射")
+            for values in scores["groups"].values():
+                for key in ("brier_score", "direction_accuracy"):
+                    value = values.get(key)
+                    if value is not None and (
+                        isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not math.isfinite(value)
+                        or not 0 <= value <= 1
+                    ):
+                        raise ValueError(f"预测评分 {key} 必须为0至1的数值或空值")
+                for key in (
+                    "settled",
+                    "pending",
+                    "target_dates",
+                    "event_flagged",
+                    "events_not_checked",
+                ):
+                    if key in values and (type(values[key]) is not int or values[key] < 0):
+                        raise ValueError(f"预测计数 {key} 必须为非负整数")
         for account in report.get("accounts", []):
             if not isinstance(account, dict):
                 raise ValueError("accounts 的条目必须是对象")
@@ -114,6 +147,17 @@ def render(path):
     st.caption(
         f"报告更新时间：{beijing(report.get('generated_at'))} · 状态：{ {'provisional': '暂定', 'data_error': '数据错误'}.get(report.get('status'), report.get('status') or '未知') }"
     )
+    try:
+        generated = datetime.fromisoformat(report["generated_at"].replace("Z", "+00:00"))
+        age = (datetime.now(timezone.utc) - generated).total_seconds() / 3600
+    except (KeyError, TypeError, ValueError, AttributeError):
+        age = None
+    if age is not None and age > 24:
+        st.warning(
+            "报告已超过24小时未更新，以下收益和预测结果截至上方报告时间。页面刷新不会获取新净值。"
+        )
+    elif age is not None and age < 0:
+        st.warning("报告更新时间晚于本机时间，暂时无法判断报告时效。")
     warnings = report.get("warnings", [])
     if report.get("status") == "data_error":
         detail = report.get("error")
@@ -237,6 +281,39 @@ def render(path):
             else:
                 st.caption("暂无订单。")
     st.subheader("前向预测")
+    scores = report.get("prediction_scores")
+    if scores is None:
+        st.caption("此报告未附预测评分；下一次运行生成新报告后显示。")
+    elif scores["groups"]:
+        score_rows = []
+        groups = {"forward_on_time": "前向准时", "forward_late": "前向迟到", "replay": "历史回放"}
+        for identity, values in scores["groups"].items():
+            group, _, method_id = identity.partition("/")
+            name = scores.get("method_names", {}).get(method_id, method_id)
+            accuracy, brier = values.get("direction_accuracy"), values.get("brier_score")
+            score_rows.append(
+                {
+                    "方法": methods.get(name, name),
+                    "记录类型": groups.get(group, group),
+                    "已验证日期": values.get("target_dates", 0)
+                    if values.get("settled") == 0
+                    else values.get("target_dates"),
+                    "已验证预测": values.get("settled"),
+                    "待验证预测": values.get("pending"),
+                    "涨跌准确率": f"{accuracy:.2%}" if accuracy is not None else "待验证",
+                    "概率误差（Brier）": f"{brier:.4f}" if brier is not None else "待验证",
+                }
+            )
+        st.dataframe(score_rows, hide_index=True, width="stretch")
+        st.caption(
+            "按目标净值日期等权评分，Brier越低越好。多只基金共用一天不是多个独立日期；覆盖日期不同的方法不能直接排名。预测成绩不等于账户收益。"
+        )
+        unchecked = sum(v.get("events_not_checked", 0) for v in scores["groups"].values())
+        flagged = sum(v.get("event_flagged", 0) for v in scores["groups"].values())
+        if unchecked or flagged:
+            st.caption(
+                f"结算事件核验：{unchecked} 条尚未检查分红拆分，{flagged} 条带事件标记；评分目标仍是单位净值涨跌。"
+            )
     forecasts = report.get("forecasts", [])
     if forecasts:
         st.dataframe(

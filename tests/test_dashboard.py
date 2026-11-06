@@ -1,5 +1,6 @@
 # 功能概述：离线核验模拟收益看板的空报告、有效报告和损坏报告。
 # 主要职责：使用 Streamlit AppTest 执行页面并检查用户可见状态与只读行为。
+# 预测评分核对分组、已结算日期与待验证数；缺失旧格式不伪造零分，坏评分拒绝展示。
 # 代码库关系：对应 src/fund_research/dashboard.py，不启动网络或交易流程。
 # 输入输出与副作用：在临时目录创建报告，测试结束后由 pytest 清理。
 import json
@@ -20,6 +21,97 @@ def test_missing_report(monkeypatch, tmp_path):
     app = run_app(monkeypatch, tmp_path / "missing.json")
     assert not app.exception
     assert "尚未生成" in app.warning[0].value
+
+
+def test_prediction_scores_keep_groups_missing_values_and_one_shared_day(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    groups = {
+        "forward_on_time/a": {
+            "settled": 3,
+            "target_dates": 1,
+            "pending": 1,
+            "direction_accuracy": 0,
+            "brier_score": 0.288409,
+            "events_not_checked": 3,
+        },
+        "forward_late/a": {
+            "settled": 1,
+            "target_dates": 1,
+            "pending": 0,
+            "direction_accuracy": 1,
+            "brier_score": 0.1,
+        },
+        "replay/a": {"settled": 0, "pending": 2, "direction_accuracy": None, "brier_score": None},
+    }
+    content = json.dumps(
+        {
+            "prediction_scores": {
+                "groups": groups,
+                "method_names": {"a": "pooled_recent_up_frequency"},
+            }
+        }
+    )
+    path.write_text(content)
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    scores = app.dataframe[0].value
+    assert scores["记录类型"].tolist() == ["前向准时", "前向迟到", "历史回放"]
+    assert scores["已验证日期"].tolist() == [1, 1, 0]
+    assert scores["待验证预测"].tolist() == [1, 0, 2]
+    assert scores["涨跌准确率"].tolist() == ["0.00%", "100.00%", "待验证"]
+    assert scores["概率误差（Brier）"].tolist() == ["0.2884", "0.1000", "待验证"]
+    assert any("3 条尚未检查" in item.value for item in app.caption)
+    assert path.read_text() == content
+
+
+def test_old_report_does_not_invent_prediction_scores(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text('{"forecasts": [{"p_up": 0.6, "actual_return": 0.1}]}')
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("未附预测评分" in item.value for item in app.caption)
+    assert not any("涨跌准确率" in item.value.columns for item in app.dataframe)
+
+
+def test_old_timestamp_warns_without_changing_report_or_hiding_returns(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    content = json.dumps(
+        {
+            "generated_at": "2000-01-01T00:00:00+00:00",
+            "accounts": [
+                {
+                    "name": "旧账户",
+                    "equity": 102000,
+                    "total_return": 0.02,
+                    "orders": [{"status": "confirmed"}],
+                }
+            ],
+        }
+    )
+    path.write_text(content)
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("超过24小时未更新" in item.value for item in app.warning)
+    assert app.dataframe[0].value.iloc[0]["累计收益率"] == "2.00%"
+    assert path.read_text() == content
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        {"groups": []},
+        {"groups": {"a": {"brier_score": "0.2"}}},
+        {"groups": {"a": {"target_dates": -1}}},
+        {"groups": {"a": {"direction_accuracy": float("nan")}}},
+    ],
+)
+def test_invalid_score_is_reported_as_bad_data(monkeypatch, tmp_path, payload):
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({"prediction_scores": payload}))
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert "无法读取报告" in app.warning[0].value
 
 
 def test_valid_report(monkeypatch, tmp_path):

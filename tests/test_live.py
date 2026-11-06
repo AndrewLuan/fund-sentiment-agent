@@ -1,4 +1,8 @@
-"""用固定时钟和合成净值验证实时编排及模拟账户的离线行为。"""
+"""用固定时钟和合成净值验证实时编排及模拟账户的离线行为。
+
+覆盖预测、订单与错误恢复，核对报告保留账本评分及共同日期、待结算边界；
+所有调用写入临时目录，不运行真实行情、账户或日程。
+"""
 
 import json
 from datetime import date, datetime, timedelta
@@ -60,6 +64,9 @@ def test_cycle_refresh_and_error_recovery(rig):
     report = live.cycle()
     assert len(report["forecasts"]) == 2
     assert all(f["method"] == "pooled_recent_up_frequency" for f in report["forecasts"])
+    first_score = next(iter(report["prediction_scores"]["groups"].values()))
+    assert first_score["pending"] == 2 and first_score["settled"] == 0
+    assert first_score["brier_score"] is None
     accounts = {a["account_id"]: a for a in report["accounts"]}
     assert len(accounts["frequency"]["orders"]) == len(accounts["buy_hold"]["orders"]) == 2
     assert not accounts["sentiment"]["orders"]
@@ -72,6 +79,12 @@ def test_cycle_refresh_and_error_recovery(rig):
     updated = live.refresh()
     assert all(f["status"] == "settled" for f in updated["forecasts"])
     assert updated["generated_at"] == clock[0].isoformat()
+    score = next(iter(updated["prediction_scores"]["groups"].values()))
+    assert (score["settled"], score["target_dates"], score["pending"]) == (2, 1, 0)
+    assert updated["prediction_scores"]["weighting"] == "equal_target_date"
+    assert set(updated["prediction_scores"]["method_names"].values()) == {
+        "pooled_recent_up_frequency"
+    }
     assert all(
         o["status"] in ("executed", "confirmed")
         for a in updated["accounts"]
@@ -139,6 +152,7 @@ def test_cycle_refresh_and_error_recovery(rig):
     assert saved["status"] == "data_error"
     assert saved["market_data"] == updated["market_data"]
     assert any("fixture fetch failure" in x for x in saved["warnings"])
+    assert saved["prediction_scores"] == updated["prediction_scores"]
 
 
 def test_stale_and_windows(rig):

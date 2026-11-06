@@ -5,6 +5,8 @@ LiveSession 复用 market/forward/Ledger/PaperStore：refresh 取得真实净值
 cycle 登记频率基线及模拟指令，apply_sentiment 消费当前Codex已登记的预测。
 舆情申请必须引用该轮基线冻结的行情快照；不同输入在创建应用记录和订单前拒绝。
 write_report 原子替换看板报告，错误和滞后数据保留；浏览器刷新不触发交易。
+报告中的 prediction_scores 直接使用 Ledger.score 的日期等权分组，保留准时、迟到、
+回放及待结算边界；方法名称另附映射，不在看板重算或混入模拟交易收益。
 交易日历仅用于本次明确配置的境内基金，基金暂停日仍须配置。历史研究目录不改写。
 每个公开写入入口持同一个运行锁，失败不自动重试；模拟引擎另用SQLite事务幂等。
 信号记录日期和订单成交日期分开：晚间预测不获得次日买入之前的净值涨跌收益。
@@ -432,6 +434,7 @@ class LiveSession:
             "warnings": list(dict.fromkeys(warnings)),
             "accounts": accounts,
             "forecasts": forecasts,
+            "prediction_scores": {**self.ledger.score(), "method_names": names},
             "market_data": []
             if history is None
             else [
