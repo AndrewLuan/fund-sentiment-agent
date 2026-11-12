@@ -2,7 +2,8 @@
 
 复现正文长横线和多行标题导致的漏项，检查重复、错误块、字符区间、CRLF与哈希。
 验证正文数字引用及行内字母数字编号保持原串且不增加来源数；编号区分引用行与正文。
-纯汉字行内标签独立记录，混合或残缺标签、标题和行首位置继续拒绝。
+汉字及已观察字符集内的混合财经标签独立记录，残缺标签、标题和行首位置继续拒绝。
+混合标签覆盖空标题HTML、重复来源、长度上限及原字符区间；ASCII独立标签保持原规则。
 未知、残缺、嵌套及标题标记仍拒绝；数字引用仍只允许在引用行之后。
 模糊分隔符及未知格式应失败；结果比较只核对标题/URL，不冒充正文与全网完整性。
 CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错误的非零退出。
@@ -489,10 +490,52 @@ def test_inline_chinese_label_keeps_duplicate_sources_and_offsets(newline):
         block(body="正文\ue200cite\ue202消息面"),
         *[
             block(body=f"正文\ue200cite\ue202{label}\ue201")
-            for label in ["消息1", "消息 面", "消息-面", "消息。", "消息面" * 11]
+            for label in ["消息-面", "消息。", "消息面" * 65, "消息\t面", "消息/面"]
         ],
     ],
 )
 def test_chinese_label_does_not_relax_other_boundaries(raw):
     with pytest.raises(ValueError):
         inspect_web_response(raw)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_mixed_chinese_financial_labels_keep_empty_title_html_and_source_boundaries(newline):
+    labels = [
+        "指数上涨1.5% A股投资观点与市场回顾 " + "内容" * 12,
+        "4月CPI同比增长2.3% 核心CPI增长2.8%",
+        "消息1",
+        "消息 面",
+        "标题" * 64,
+    ]
+    tokens = [f"\ue200cite\ue202{label}\ue201" for label in labels]
+    body = "\n".join(f"L{i}: <p>{token} 原文😀</p>" for i, token in enumerate(tokens))
+    piece = block(title="", body=body)
+    raw = SEP.join([piece, piece]).replace("\n", newline)
+    report = inspect_web_response(raw)
+    assert report["source_count"] == 2
+    assert [source["title"] for source in report["sources"]] == ["", ""]
+    assert [entry["label_text"] for entry in report["inline_text_citations"]] == labels * 2
+    for entry, token in zip(report["inline_text_citations"], tokens * 2, strict=True):
+        assert raw[slice(*entry["raw_character_span"])] == token
+        assert entry["placement"] == "body"
+    for source in report["sources"]:
+        assert raw[slice(*source["raw_character_span"])] == piece.replace("\n", newline)
+    assert report["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\ue200cite\ue202市场CPI2.3%\ue201",
+        "  \ue200cite\ue202市场CPI2.3%\ue201",
+        "L0: \ue200cite\ue202CPI2.3%\ue201",
+        "L0: \ue200cite\ue202市场\nCPI2.3%\ue201",
+        "L0: \ue200cite\ue202市场CPI2.3%",
+        "L0: \ue200cite\ue202市场\ue200cite\ue202引用\ue201\ue201",
+        "L0: \ue200cite\ue202" + "中" * 129 + "\ue201",
+    ],
+)
+def test_mixed_label_unknown_or_misplaced_markers_still_fail(body):
+    with pytest.raises(ValueError):
+        inspect_web_response(block(body=body))

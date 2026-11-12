@@ -1,0 +1,43 @@
+# 以新的日历周补充跨平台小样本，复用现有采集、分页、摘录和基金关系资料。
+[scope]
+question = "Which dated investment views, reported actions and motives are readable across platforms in a new calendar week?"
+source_window = ["2025-05-12", "2025-05-16"]
+fund_codes = ["000001", "000051", "110022", "161725"]
+status = "adaptive_archival_development"
+selection_history = "This week was chosen after reviewing existing protocols and research documentation, before this collection or any new NAV reads. Prior historical price experiments may have exposed these dates. Source selection is topic-first; message dates are assessed after extraction."
+output = "data/research/may-cross-platform-discovery/"
+
+[budget]
+search_calls = 4
+initial_opens = 8
+head_supplements = 2
+allocation = "Two workers, each with two single-query searches, up to two selected URL positions per query and one optional head supplement. Preserve unused capacity."
+
+[[workers]]
+name = "media-web"
+directory = "data/research/may-cross-platform-discovery/media-web/"
+queries = ["2025年5月14日 沪深300 投资 看法", "site:finance.sina.com.cn 2025年5月 白酒 基金 投资"]
+
+[[workers]]
+name = "community"
+directory = "data/research/may-cross-platform-discovery/community/"
+queries = ["site:zhihu.com 2025年5月 沪深300 投资", "site:bilibili.com 2025年5月 白酒 基金"]
+
+[selection]
+positions = "Use the existing inspector to count all source blocks. Read saved fragments in returned order until two topic-eligible URL positions are found per query, or the return ends. Eligible fragments plausibly contain an authored investment view, experience or action concerning China-equity funds, CSI300 or liquor securities. Keep dates and opinion directions unrestricted at this position-selection stage. Retain duplicates as returned positions."
+freeze = "Before opening, save selected source indexes/URLs, preceding skipped reasons and exact inspected ranges. Full raw returns stay saved, and later unread fragments remain pending review."
+messages = "Read each actual page return to its end using existing pagination. Select the first three native author/reply messages in visible order, then assess each message date against the fixed window. An article counts as one authored message, with attributed speakers retained. Record the total declared versus returned page line range."
+supplement = "Each worker may make one separately captured head open for the first readable selected page whose missing beginning prevents first-message identification. Preserve inaccessible pages and move to the next originally selected position."
+
+[review]
+fields = "Actual URL/domain, author and actor type, exact date text and role, discussed object, directional outlook and horizon with exact quote, actual/planned/conditional action, stated motive, date eligibility, fund relation basis and unresolved fields."
+semantics = "Separate actual portfolio actions, future plans, contemporaneous outlook and retrospective price commentary. Keep other assets and periods in their own context. Unknowns stay explicit."
+relations = "Use existing identity references and their source dates. A document dated after May 2025 supplies current identity context only; any historical mapping requires an older supporting reference or an explicit unresolved status."
+
+[execution]
+runtime = "Native Codex gpt-6.1-terra with medium reasoning; existing browsing and project helpers."
+capture = "Freeze this protocol before network calls. Verify synthetic Unicode/newline transfer. Save actual parameters, start/end times and complete tool output before parsing. Use prepare_web_capture/read_web_source/extract_web_excerpt. Preserve original unsupported formats and all errors."
+files = "Exclusive new files in assigned directories. Amendments refer to original records and retain their bytes."
+financial_boundary = "Read project instructions, source helpers, identity documents and source pages. Financial price text inside pages remains source context and any later-outcome exposure is recorded. This collection performs zero NAV dataset reads, model fits or new forecasts."
+protected_state = "Formal accounts, historical outputs and paused schedules retain their state. Additional LLM APIs and nested Agent CLIs remain disabled."
+report = "Return actual commands/tool parameters and times, saved artifacts/hashes, search/open counts, source blocks and inspected ranges, readable pages/messages by date status, viewpoint/action types, repeated authors and all failures."

@@ -11,8 +11,9 @@ inspect_web_response 复用标准正则、SHA256 和 Pydantic URL/结果契约�
 字母数字分段的行内编号可出现在来源引用行附带的片段或后续正文，
 inline_identifier_citations 分别记录位置与原编号；仅支持字母开头、短横线分段的
 完整 ASCII 标记，不认证文档身份。标题、嵌套或行首标记不因此放宽。
-已观察到的纯汉字行内引用标签（如消息面）由 inline_text_citations 单列；
-只接受1—32个基本汉字，沿用相同位置边界，保留标签及字符区间，不当作来源ID。
+已观察到的汉字行内引用标签由 inline_text_citations 单列；标签可包含ASCII字母、
+数字、空格、小数点与百分号，总长1—128字符且至少含一个汉字。沿用相同位置
+边界，保留原标签及字符区间；混合财经标题和短标签使用同一记录格式。
 引用之间若有多个可能分隔符、缺失边界或未知格式则报错，不能认证无歧义的解析。
 没有独立80横线边界时，_JOINED_SEPARATOR 检查正文尾横线与分隔符相连的格式；
 仅接受后接合法来源头的唯一候选，将末80横线解释为工具分隔符，其余保留为正文。
@@ -45,8 +46,11 @@ _BODY_NUMERIC_CITATION = re.compile(r"\ue200cite\ue202(?P<number>[0-9]+)\ue201")
 _INLINE_IDENTIFIER_CITATION = re.compile(
     r"\ue200cite\ue202(?P<identifier>[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+)\ue201"
 )
+_TEXT_LABEL_CHARACTERS = r"\u3400-\u4dbf\u4e00-\u9fffA-Za-z0-9 .%"
 _INLINE_TEXT_CITATION = re.compile(
-    r"\ue200cite\ue202(?P<label>[\u3400-\u4dbf\u4e00-\u9fff]{1,32})\ue201"
+    r"\ue200cite\ue202"
+    rf"(?P<label>(?=[{_TEXT_LABEL_CHARACTERS}]*[\u3400-\u4dbf\u4e00-\u9fff])"
+    rf"[{_TEXT_LABEL_CHARACTERS}]{{1,128}})\ue201"
 )
 _SEPARATOR = re.compile(r"(?<!-)-{80}(?!-)\r?\n")
 _JOINED_SEPARATOR = re.compile(r"(?<!-)(?P<body_hyphens>-+)(?P<separator>-{80}\r?\n)")

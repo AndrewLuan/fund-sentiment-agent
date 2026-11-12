@@ -3,6 +3,7 @@
 复用真实入口及合成多来源返回，检查错误块、重复来源、CRLF、空行和重复正文。
 行内编号保持原样，不被解析器删除或解释成新的来源。
 方括号页面引用复用同一草稿、分页与摘录链路，核对原串拼接和跨来源行号隔离。
+HTML中的混合财经引用标签沿用原正文摘录，URL、空标题与引用字符完整保存。
 缺失行、重复行号、倒序、不明续行与搜索摘要均不得静默形成证据。
 """
 
@@ -57,6 +58,20 @@ def test_bracket_page_format_flows_through_capture_pagination_and_excerpt():
     assert excerpt["content"] == "原句😀\n【0†普通网页链接†example.org】"
     assert excerpt["source_fragment_sha256"] == sha256("".join(pieces).encode()).hexdigest()
     assert payload == before
+
+
+def test_html_financial_label_uses_existing_capture_and_excerpt():
+    marker = "\ue200cite\ue202市场CPI同比2.3% AI概念动态\ue201"
+    raw = f" (https://example.org/a)\n\ue200cite\ue202sample\ue201 [wordlim: 200]\nL0: <p>{marker}</p>\nL1: <p>原观点</p>"
+    payload = capture(raw)
+    draft = prepare_web_capture(payload, outcome="completed")
+    assert draft["search_run"]["raw_response"] == raw
+    assert draft["search_run"]["results"][0]["title"] == ""
+    result = extract_web_excerpt(
+        payload, source_index=0, start_line=0, end_line=2, outcome="completed"
+    )
+    assert result["content"] == f"<p>{marker}</p>\n<p>原观点</p>"
+    assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
 
 
 def test_source_mapping_preserves_duplicate_url_content_blanks_and_raw_hash():
