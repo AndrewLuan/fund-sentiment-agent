@@ -75,7 +75,9 @@ uv run fund-research search-run data/search-draft.json
 
 已保存编号页面时，可用同模块的 `extract_web_excerpt(capture, source_index=0, start_line=10, end_line=17, outcome="completed")` 提取第一来源的L10至L16。部分失败调用仍需显式传入 `outcome="partial", error="实际原因"`。函数复用来源边界和序号映射，拒绝搜索摘要、错误来源、缺行、重复或倒序行号以及不明续行；同一URL的多个返回块仍分别处理。选定范围外的缺行不阻止局部摘录，但整个页面始终不认证为完整正文。
 
-返回保留URL、标题、获取时间、半开行区间和原返回／来源片段／摘录的三个哈希。`content` 只去掉L编号和其后的一个分隔空格，并统一行分隔为LF；空行和重复文字保留。网页工具文字不是原始HTML。作者、发布时间、引用关系、视频元数据还是评论正文仍需人工核对；输出不直接写账本或生成标签。
+返回保留URL、标题、获取时间、半开行区间和原返回／来源片段／摘录的三个哈希。`content` 去掉工具行号前缀和其后的一个分隔空格，并统一行分隔为LF；空行和重复文字保留。工具以HTML文本呈现内容时，标签继续保留；原页面版本、作者、发布时间、引用关系与材料类型由审阅记录说明。
+
+PDF的 `L10@P0:` 表示工具全局行号10及零基页号0。摘录保持全局行号严格递增、所选行连续，同来源格式一致且页号非递减；疑似编号格式异常产生错误。PDF输出附 `pdf_page_numbering="zero_based"` 和 `pdf_page_spans`，每项包含 `page_index` 及半开 `line_interval`。这些字段反映工具行序；多栏报纸的标题、作者和文章归属另通过截图核对，截图失败时保留未知。
 
 ### 检查网页工具返回的来源边界
 
@@ -113,6 +115,10 @@ uv run fund-research inspect-web-response data/search-draft.json > data/source-i
 字母开头、字母数字组成并用短横线分段的完整行内编号（例如 `TR2025SH1000042-2`），会单列为可选的 `inline_identifier_citations`。该格式可出现在来源引用行附带的搜索片段，也可出现在后续正文；`placement` 分别为 `source_citation_line` 或 `body`。同时保存 `source_index`、原样 `identifier_text` 和字符区间，保留重复，不增加来源数，也不认证编号对应的文档身份。标题、嵌套、独立行（含缩进）及其他未支持格式仍拒绝。没有该类编号时不增加此字段，原数字诊断保持不变。
 
 已观察到的汉字行内引用标签（例如 `消息面`、含CPI及百分数的财经标题）以 `inline_text_citations` 单列，包含原样 `label_text`、所属来源、位置及原串字符区间。支持1—128字符、至少一个基本汉字，可混用ASCII字母、数字、空格、小数点和百分号；位置限制沿用上述行内编号。标签作为原正文保留，来源计数沿用独立来源头。标题、嵌套、行首、残缺及字符集以外的格式进入明确的格式错误路径。
+
+行首栏目引用与缺失格式的来源头可能歧义。审阅原串后，Codex可显式提供 `body_text_citation_offsets`，将指定位置解释为正文栏目；偏移单位为完整原串的Python Unicode字符，指向引用标记起点。该解释单独记录依据和时间，原封装及初次错误继续保留。三个CLI命令 `inspect-web-response`、`prepare-web-capture`、`read-web-source` 使用可重复的 `--body-text-offset`；Python检查、转换、分页和摘录函数接收同名列表参数。
+
+入口检查整数、唯一位置、完整已知标签、同行后续文字及来源边界，分隔符、带尾空格或空行的URL标题、来源元数据冲突仍产生错误。`source_interpretation` 保存偏移及 `caller_declared_body_text_citations` 身份，来源计数随此解释成立。此模式输出完整报告，`--request-only` 要求改为保留完整报告；后续分页使用相同偏移。原始调用参数和返回字符串保持原样。
 
 该命令不联网、不登记、不改写历史清单，也不自动生成调用时间、结果状态或证据。结构及清单匹配仍不证明全文可读、工具实际执行、全网召回或历史可用性。旧记录发现漏项时另存带原记录ID和原文区间的关联清单；不要重新登记成一次搜索或覆盖旧文件。实际工具结果转存失败时，按[转存恢复说明](../.agents/skills/fund-research/references/capture-transfer.md)恢复同一次返回或保留缺口，不重搜后冒充原调用。
 

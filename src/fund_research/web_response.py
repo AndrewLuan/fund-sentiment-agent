@@ -14,6 +14,9 @@ inline_identifier_citations 分别记录位置与原编号；仅支持字母开�
 已观察到的汉字行内引用标签由 inline_text_citations 单列；标签可包含ASCII字母、
 数字、空格、小数点与百分号，总长1—128字符且至少含一个汉字。沿用相同位置
 边界，保留原标签及字符区间；混合财经标题和短标签使用同一记录格式。
+_source_citations 仅在调用者显式声明body_text_citation_offsets时解释行首栏目：
+偏移对应完整原串的Unicode字符位置，标签后须有同一行文字。分隔符、URL标题
+结尾、wordlim来源元数据继续核验。报告保存调用者解释；缺省路径保留歧义错误。
 引用之间若有多个可能分隔符、缺失边界或未知格式则报错，不能认证无歧义的解析。
 没有独立80横线边界时，_JOINED_SEPARATOR 检查正文尾横线与分隔符相连的格式；
 仅接受后接合法来源头的唯一候选，将末80横线解释为工具分隔符，其余保留为正文。
@@ -70,16 +73,56 @@ _RESULTS = TypeAdapter(list[SearchResult])
 _EMPTY_SEARCH_RESPONSE = re.compile(
     r"Empty search results\r?\nNo results were found for the provided queries(?:\r?\n)?"
 )
+_URL_HEADER_END = re.compile(r" \((?:https?://[^\r\n]+|)\)[ \t]*(?:\r?\n[ \t]*)+\Z")
+_NUMBERED_BODY_LINE = re.compile(r"^L[0-9]+(?:@P[0-9]+)?:", re.MULTILINE)
 
 
-def inspect_web_response(raw_response: str, *, results: list[dict] | None = None) -> dict:
+def _source_citations(raw: str, offsets: list[int] | None):
+    """核对调用者声明的栏目位置；缺省保留所有行首引用为来源头候选。"""
+    if offsets is None:
+        offsets = []
+    if not isinstance(offsets, list) or any(type(x) is not int or x < 0 for x in offsets):
+        raise ValueError("body_text_citation_offsets 须为非负整数列表")
+    if len(set(offsets)) != len(offsets):
+        raise ValueError("正文栏目偏移不能重复")
+    requested = set(offsets)
+    sources, body_starts = [], set()
+    for candidate in _CITATION.finditer(raw):
+        label = _INLINE_TEXT_CITATION.match(raw, candidate.start(), candidate.end())
+        if candidate.start() in requested and sources and label is not None:
+            suffix = raw[label.end() : candidate.end()].strip()
+            start, end = sources[-1].end(), candidate.start()
+            if (
+                suffix
+                and not suffix.startswith("[wordlim:")
+                and not suffix.startswith(("\ue200cite\ue202", "【turn"))
+                and _SEPARATOR.search(raw, start, end) is None
+                and _JOINED_SEPARATOR.search(raw, start, end) is None
+                and _URL_HEADER_END.search(raw, start, end) is None
+            ):
+                body_starts.add(candidate.start())
+                continue
+        if candidate.start() in requested:
+            raise ValueError("声明的正文栏目位置与格式或来源边界冲突")
+        sources.append(candidate)
+    if requested != body_starts:
+        raise ValueError("声明的正文栏目偏移未对应完整行首标记")
+    return sources, body_starts
+
+
+def inspect_web_response(
+    raw_response: str,
+    *,
+    results: list[dict] | None = None,
+    body_text_citation_offsets: list[int] | None = None,
+) -> dict:
     """只读检查已知工具格式；有歧义时拒绝猜边界，results 是可选调用者清单。"""
     if not isinstance(raw_response, str):
         raise ValueError("raw_response 必须为实际工具返回的字符串")
     raw_bytes = raw_response.encode("utf-8", errors="strict")
     if len(raw_bytes) > MAX_RAW_RESPONSE_BYTES:
         raise ValueError("raw_response 超过 1 MiB，不能截断后检查")
-    citations = list(_CITATION.finditer(raw_response))
+    citations, body_text_starts = _source_citations(raw_response, body_text_citation_offsets)
     empty_search = _EMPTY_SEARCH_RESPONSE.fullmatch(raw_response) is not None
     if not citations and not empty_search:
         raise ValueError("未识别完整工具引用格式；保留原串并人工检查")
@@ -112,7 +155,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
                 raw_response, previous.end(), current.start()
             ):
                 header = raw_response[candidate.end() : current.start()]
-                if _HEADER.fullmatch(header) and not re.search(r"^L\d+:", header, re.MULTILINE):
+                if _HEADER.fullmatch(header) and not _NUMBERED_BODY_LINE.search(header):
                     joined.append(candidate)
             if len(joined) != 1:
                 raise ValueError("来源边界缺失或有多个候选；不能只按横线猜测")
@@ -141,7 +184,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
         end = boundaries[index][0] if index < len(boundaries) else len(raw_response)
         header = raw_response[start : citation.start()]
         match = _HEADER.fullmatch(header)
-        if not match or re.search(r"^L\d+:", header, re.MULTILINE):
+        if not match or _NUMBERED_BODY_LINE.search(header):
             raise ValueError("来源标题/URL边界不符合已知格式，不能静默丢弃片段")
         url = match["url"]
         if url:
@@ -165,9 +208,12 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
             elif (
                 marker.start() >= primary_token_end
                 and (identifier is not None or text_label is not None)
-                and raw_response[
-                    raw_response.rfind("\n", start, marker.start()) + 1 : marker.start()
-                ].strip()
+                and (
+                    raw_response[
+                        raw_response.rfind("\n", start, marker.start()) + 1 : marker.start()
+                    ].strip()
+                    or marker.start() in body_text_starts
+                )
             ):
                 inline = identifier if identifier is not None else text_label
                 collection = (
@@ -186,6 +232,7 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
                             "source_citation_line" if marker.start() < citation.end() else "body"
                         ),
                         "raw_character_span": [inline.start(), inline.end()],
+                        **({"line_start": True} if marker.start() in body_text_starts else {}),
                     }
                 )
             else:
@@ -245,4 +292,10 @@ def inspect_web_response(raw_response: str, *, results: list[dict] | None = None
         report["inline_text_citations"] = inline_text_citations
     if empty_search:
         report["empty_search_result"] = True
+    if body_text_starts:
+        report["source_interpretation"] = {
+            "status": "caller_declared_body_text_citations",
+            "body_text_citation_offsets": sorted(body_text_starts),
+            "offset_unit": "unicode_characters_in_complete_raw_response",
+        }
     return report

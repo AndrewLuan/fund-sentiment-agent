@@ -9,6 +9,7 @@
 完整空搜索提示可按显式状态整理并交给原账本；页面参数不能消费该提示。
 来源分页测试验证Unicode/CRLF逐字符拼回、错误块与重复来源、边界及CLI只读行为；
 分页不会将未读内容、空搜索或边界歧义认证为已读网页全文。
+显式栏目偏移在转换与分页中传递并留存，CLI完整报告保存该解释，原四字段保持。
 """
 
 import json
@@ -38,6 +39,49 @@ def capture(raw=None, parameters=None):
         "parameters": parameters or {"search_query": [{"q": "基金"}], "response_length": "long"},
         "result": block() if raw is None else raw,
     }
+
+
+def test_declared_sections_flow_through_capture_reader_and_cli(tmp_path):
+    marker = "\ue200cite\ue202食品饮料\ue201"
+    raw = block(body=f"摘要😀\n{marker} 栏目正文")
+    offsets = [raw.index(marker)]
+    payload = capture(raw)
+    original = deepcopy(payload)
+    report = prepare_web_capture(payload, outcome="completed", body_text_citation_offsets=offsets)
+    assert report["search_run"]["raw_response"] == raw
+    interpretation = report["inspection"]["source_interpretation"]
+    parts, start = [], 0
+    while start is not None:
+        page = read_web_source(
+            payload,
+            source_index=0,
+            start_character=start,
+            max_characters=17,
+            body_text_citation_offsets=offsets,
+        )
+        assert page["source_interpretation"] == interpretation
+        parts.append(page["content"])
+        start = page["next_start_character"]
+    assert "".join(parts) == raw and payload == original
+    path = tmp_path / "capture.json"
+    path.write_text(json.dumps(payload))
+    args = [
+        "--config",
+        str(CONFIG),
+        "--data-dir",
+        str(tmp_path / "ledger"),
+        "prepare-web-capture",
+        str(path),
+        "--outcome",
+        "completed",
+        "--body-text-offset",
+        str(offsets[0]),
+    ]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["inspection"]["source_interpretation"] == interpretation
+    assert CliRunner().invoke(app, args + ["--request-only"]).exit_code != 0
+    assert not (tmp_path / "ledger").exists()
 
 
 def test_source_reader_pages_preserve_exact_unicode_errors_and_duplicates():

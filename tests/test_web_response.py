@@ -4,6 +4,7 @@
 验证正文数字引用及行内字母数字编号保持原串且不增加来源数；编号区分引用行与正文。
 汉字及已观察字符集内的混合财经标签独立记录，残缺标签、标题和行首位置继续拒绝。
 混合标签覆盖空标题HTML、重复来源、长度上限及原字符区间；ASCII独立标签保持原规则。
+行首栏目标签由调用者显式声明偏移；缺省保留歧义错误，分隔符与URL标题仍校验。
 未知、残缺、嵌套及标题标记仍拒绝；数字引用仍只允许在引用行之后。
 模糊分隔符及未知格式应失败；结果比较只核对标题/URL，不冒充正文与全网完整性。
 CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错误的非零退出。
@@ -539,3 +540,95 @@ def test_mixed_chinese_financial_labels_keep_empty_title_html_and_source_boundar
 def test_mixed_label_unknown_or_misplaced_markers_still_fail(body):
     with pytest.raises(ValueError):
         inspect_web_response(block(body=body))
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_line_start_section_labels_preserve_source_count_and_text(newline):
+    first = "\ue200cite\ue202食品饮料\ue201"
+    second = "\ue200cite\ue202银行CPI2.3%\ue201"
+    piece = block(body=f"摘要😀\n\n{first} 栏目原话\n\n{second} 另一栏目")
+    raw = SEP.join([piece, block(ref="next"), piece]).replace("\n", newline)
+    with pytest.raises(ValueError):
+        inspect_web_response(raw)
+    offsets = sorted(
+        position for token in (first, second) for position in (raw.index(token), raw.rindex(token))
+    )
+    report = inspect_web_response(raw, body_text_citation_offsets=offsets)
+    assert report["source_interpretation"]["body_text_citation_offsets"] == offsets
+    assert report["source_count"] == 3
+    entries = report["inline_text_citations"]
+    assert [entry["source_index"] for entry in entries] == [0, 0, 2, 2]
+    assert [entry["line_start"] for entry in entries] == [True] * 4
+    assert [entry["placement"] for entry in entries] == ["body"] * 4
+    for entry, token in zip(entries, [first, second] * 2, strict=True):
+        assert raw[slice(*entry["raw_character_span"])] == token
+    for source, text in zip(report["sources"], [piece, block(ref="next"), piece], strict=True):
+        assert raw[slice(*source["raw_character_span"])] == text.replace("\n", newline)
+        assert (
+            source["raw_block_sha256"] == sha256(text.replace("\n", newline).encode()).hexdigest()
+        )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "摘要\n" + SEP + "\ue200cite\ue202食品饮料\ue201 正文",
+        "摘要\n尾行" + "-" * 81 + "\n\ue200cite\ue202食品饮料\ue201 正文",
+        "摘要\n另一来源 (https://example.org/new)\n\ue200cite\ue202食品饮料\ue201 正文",
+        "摘要\n\ue200cite\ue202食品饮料\ue201 [wordlim: 200] 正文",
+        "摘要\n\ue200cite\ue202未知-label\ue201 正文",
+        "摘要\n\ue200cite\ue202食品饮料\ue201 \ue200cite\ue202未知\ue201",
+    ],
+)
+def test_section_label_does_not_hide_ambiguous_or_unknown_sources(body):
+    with pytest.raises(ValueError):
+        inspect_web_response(block(body=body))
+    raw = block(body=body)
+    offset = raw.index("\ue200cite\ue202", raw.index("摘要"))
+    with pytest.raises(ValueError):
+        inspect_web_response(raw, body_text_citation_offsets=[offset])
+
+
+@pytest.mark.parametrize("suffix", ["\n", " \n", "\n\n", " \n \n"])
+def test_declared_label_still_rejects_loose_url_header(suffix):
+    raw = (
+        block(body="正文")
+        + "\nSecond (https://example.org/second)"
+        + suffix
+        + "\ue200cite\ue202中文来源\ue201 extra"
+    )
+    with pytest.raises(ValueError):
+        inspect_web_response(raw)
+    with pytest.raises(ValueError):
+        inspect_web_response(
+            raw, body_text_citation_offsets=[raw.index("\ue200cite\ue202中文来源")]
+        )
+
+
+def test_unknown_source_shape_needs_explicit_recorded_interpretation():
+    raw = block(body="正文\nSecond missing URL\n\ue200cite\ue202中文来源\ue201 extra")
+    with pytest.raises(ValueError):
+        inspect_web_response(raw)
+    report = inspect_web_response(
+        raw, body_text_citation_offsets=[raw.index("\ue200cite\ue202中文来源")]
+    )
+    assert report["source_interpretation"]["status"] == "caller_declared_body_text_citations"
+
+
+@pytest.mark.parametrize("offsets", [[True], [-1], [0, 0], [10**10], ["1"], "0", [0]])
+def test_invalid_declared_offsets_fail(offsets):
+    with pytest.raises(ValueError):
+        inspect_web_response(block(), body_text_citation_offsets=offsets)
+
+
+def test_chinese_source_identifier_with_real_header_retains_source_identity():
+    raw = SEP.join([block(), block(title="第二来源", ref="食品饮料")])
+    report = inspect_web_response(raw)
+    assert report["source_count"] == 2
+    assert "inline_text_citations" not in report
+
+
+def test_pdf_numbered_body_cannot_become_source_title():
+    raw = block() + SEP + block(title="L0@P0: 伪装标题", ref="next")
+    with pytest.raises(ValueError, match="标题/URL"):
+        inspect_web_response(raw)

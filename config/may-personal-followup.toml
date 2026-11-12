@@ -1,0 +1,45 @@
+# 在同一日历周补充个人表达，依据上轮访问结果调整发现入口。
+[scope]
+question = "Which personal fund/index holding experiences and investment motives are readable through broad search after the initial platform batch?"
+source_window = ["2025-05-12", "2025-05-16"]
+fund_codes = ["000001", "000051", "110022", "161725"]
+status = "adaptive_archival_development"
+output = "data/research/may-personal-followup/"
+selection_history = "The previous May batch produced two in-window institutional articles and one earlier live-stream summary. Its two Zhihu opens and one Bilibili video open failed. This followup changes search wording and page-type eligibility before new network activity; original results remain preserved."
+
+[budget]
+search_calls = 2
+initial_opens = 4
+head_supplements = 2
+allocation = "Two workers, one single-query search and up to two selected opens each; one optional head supplement per worker."
+
+[[workers]]
+name = "index-diary"
+directory = "data/research/may-personal-followup/index-diary/"
+query = "2025年5月 沪深300 投资记录 心态"
+
+[[workers]]
+name = "fund-holder"
+directory = "data/research/may-personal-followup/fund-holder/"
+query = "2025年5月 基金 持有 感受"
+
+[selection]
+positions = "Read original search fragments in returned order until two eligible URL positions are found, or the return ends. Eligible fragments plausibly contain personal experiences, a first-person investment record, a personal authored outlook, or investor replies concerning China-equity funds or their securities. Preserve all directions and date clues. Record skipped reasons and exact reviewed indexes."
+page_types = "For this followup only, skip zhihu.com subdomains and bilibili.com/video URLs because all such opens failed in the immediately preceding batch. Other domains and Bilibili text pages remain eligible. Save skipped positions and the prior failure reference; the restriction is a batch selection decision."
+freeze = "Freeze positions, URLs and read ranges before opening. Obtain source counts with the existing inspector and retain full original returns, including duplicates and later pending fragments."
+messages = "Read the complete actually returned selected page with existing pagination, retain its first three native author/reply messages, then assess each message date against the fixed source window. An authored article counts as one message, with all attributed speakers preserved."
+supplement = "Use at most one head supplement for the first readable selected page whose missing beginning prevents first-message identification. Access failures stay recorded."
+
+[review]
+fields = "Author/actor type; own date string and role; discussed asset; outlook and horizon; actual versus planned/conditional action; motivations; date eligibility; historical fund relation and unresolved details."
+quotes = "Keep each verbatim segment separately with its original lines. Explanatory joins and paraphrases belong in rationale fields."
+relation = "Use existing original identity documents with their dates. Later identity context and historically supported relationships remain separately stated."
+interpretation = "Retain loss concerns, fear of missing gains, capital constraints, portfolio reallocation and strategy discipline as distinct stated motives. Unknown direction and timing remain explicit."
+
+[execution]
+runtime = "Codex native gpt-6.1-terra, medium; existing browsing and project helpers."
+capture = "Freeze protocol before network activity. Validate Unicode/newline transfer, save actual tool parameters/times/full returned text, then reuse prepare_web_capture/read_web_source/extract_web_excerpt."
+files = "Exclusive new files in assigned output directories. Preserve failures; amendments reference originals."
+financial_boundary = "Project instructions, source helpers, existing identity documents and webpage text may be read. Page price context and later-outcome exposure are recorded. NAV dataset reads, model fits and forecasts count zero."
+state = "Formal accounts, prior research outputs and paused schedules retain their state. Additional LLM APIs and nested Agent CLIs remain disabled."
+report = "Return actual counts, parameters/times, all source blocks and inspected ranges, selected positions, readable messages by date/type, quoted evidence, failures and artifact hashes."

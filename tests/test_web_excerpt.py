@@ -4,6 +4,7 @@
 行内编号保持原样，不被解析器删除或解释成新的来源。
 方括号页面引用复用同一草稿、分页与摘录链路，核对原串拼接和跨来源行号隔离。
 HTML中的混合财经引用标签沿用原正文摘录，URL、空标题与引用字符完整保存。
+PDF行号保存所选页区间，并检验全局行号、页号顺序、混合格式及缺行；原普通网页输出保持。
 缺失行、重复行号、倒序、不明续行与搜索摘要均不得静默形成证据。
 """
 
@@ -72,6 +73,52 @@ def test_html_financial_label_uses_existing_capture_and_excerpt():
     )
     assert result["content"] == f"<p>{marker}</p>\n<p>原观点</p>"
     assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+
+
+def test_pdf_excerpt_preserves_page_spans_and_original_text():
+    body = "L0@P0: 页首\nL1@P0: 原句😀\nL2@P0: \nL3@P1: 下一页\nL4@P1: 末行"
+    raw = block(body).replace("\n", "\r\n")
+    payload = capture(raw)
+    original = deepcopy(payload)
+    result = extract_web_excerpt(
+        payload, source_index=0, start_line=1, end_line=4, outcome="completed"
+    )
+    assert result["content"] == "原句😀\n\n下一页"
+    assert result["pdf_page_numbering"] == "zero_based"
+    assert result["pdf_page_spans"] == [
+        {"page_index": 0, "line_interval": [1, 3]},
+        {"page_index": 1, "line_interval": [3, 4]},
+    ]
+    assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+    assert payload == original
+
+
+def test_web_excerpt_retains_original_schema():
+    result = extract(block("L0: 普通网页"), start_line=0, end_line=1)
+    assert "pdf_page_spans" not in result and "pdf_page_numbering" not in result
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "L0@P0: 首行\nL2@P0: 缺行",
+        "L0@P0: 首行\nL0@P1: 重复全局行号",
+        "L0@P1: 首行\nL1@P0: 倒序页号",
+        "L0@P0: 首行\nL1: 混合格式",
+        "L0: 首行\nL1@P0: 混合格式",
+        "L0@P-1: 错误页号\nL1@P0: 尾行",
+        "L0@P0@P1: 错误页号\nL1@P0: 尾行",
+        "L0@p0: 错误页号\nL1@P0: 尾行",
+    ],
+)
+def test_pdf_malformed_or_incomplete_numbering_is_rejected(body):
+    with pytest.raises(ValueError):
+        extract(block(body), start_line=0, end_line=2)
+
+
+def test_malformed_pdf_first_line_is_not_skipped_before_requested_lines():
+    with pytest.raises(ValueError, match="格式"):
+        extract(block("L0 @P0: 未知格式\nL1@P0: 可见"), start_line=1, end_line=2)
 
 
 def test_source_mapping_preserves_duplicate_url_content_blanks_and_raw_hash():

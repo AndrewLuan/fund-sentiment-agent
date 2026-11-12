@@ -13,6 +13,11 @@ CLI prepare-web-capture 使用此函数；输出 search_run 可交给既有 sear
 extract_web_excerpt 复用同一检查器，从单个页面来源按显式半开行区间提取文字。
 拒绝缺行、重复或倒序行号与不明续行；保留重复内容和空行，仅去行号并统一为LF。
 摘录附原返回和来源片段哈希，不推断作者、日期、正文完整性或材料是否属于评论。
+编号摘录同时接收网页L数字和PDF的L数字@P页号，PDF在输出中保留零基页号及
+各页对应的所选行区间。全局行号严格递增，同来源编号格式一致、PDF页号递增或相同。
+这些区间表达工具返回顺序；报纸多栏和文章归属继续通过原版面核实。
+各入口可接收body_text_citation_offsets，向同一来源检查器传递调用者的栏目解释；
+原始四字段封装保持原样，解释随检查、分页与摘录输出保存。
 不认证调用真实性、历史可用性、方法存在性或未来时间，后两项继续由 Ledger 核验。
 检查器识别的完整空搜索提示仅能交给纯搜索参数；生成空 results/source_map，
 调用状态仍由调用者声明，不将提示改写为错误页、网页正文或全网无讨论的证明。
@@ -39,7 +44,12 @@ class _Capture(Record):
 
 
 def read_web_source(
-    capture: dict, *, source_index: int, start_character: int = 0, max_characters: int = 2000
+    capture: dict,
+    *,
+    source_index: int,
+    start_character: int = 0,
+    max_characters: int = 2000,
+    body_text_citation_offsets: list[int] | None = None,
 ) -> dict:
     """分段读取已保存来源；字符偏移为Python字符串索引，不是UTF-8字节或网页行号。"""
     if any(type(value) is not int for value in (source_index, start_character, max_characters)):
@@ -49,7 +59,9 @@ def read_web_source(
     saved = _Capture.model_validate(capture)
     if saved.completed_at < saved.started_at:
         raise ValueError("调用完成时间不能早于开始时间")
-    inspection = inspect_web_response(saved.result)
+    inspection = inspect_web_response(
+        saved.result, body_text_citation_offsets=body_text_citation_offsets
+    )
     if source_index >= inspection["source_count"]:
         raise ValueError("来源序号超出返回范围")
     source = inspection["sources"][source_index]
@@ -74,6 +86,11 @@ def read_web_source(
         "observed_at": saved.completed_at.isoformat(),
         "full_webpage_verified": False,
         "human_review_verified": False,
+        **(
+            {"source_interpretation": inspection["source_interpretation"]}
+            if "source_interpretation" in inspection
+            else {}
+        ),
     }
 
 
@@ -83,6 +100,7 @@ def prepare_web_capture(
     outcome: str,
     error: str | None = None,
     method_id: str | None = None,
+    body_text_citation_offsets: list[int] | None = None,
 ) -> dict:
     """输出经过既有契约校验的草稿、来源映射与检查报告；不登记或改写输入。"""
     capture = _Capture.model_validate(capture)
@@ -95,7 +113,7 @@ def prepare_web_capture(
         raise ValueError("只支持纯 search_query 或 open/click；混合或未知操作须另行整理")
 
     raw = capture.result
-    inspection = inspect_web_response(raw)
+    inspection = inspect_web_response(raw, body_text_citation_offsets=body_text_citation_offsets)
     if inspection.get("empty_search_result") and kind != "search":
         raise ValueError("空搜索提示只适用于 search_query，不能作为页面读取结果")
     if outcome == "completed" and inspection["tool_notices"]:
@@ -138,7 +156,9 @@ def prepare_web_capture(
         "search_run": payload,
         "source_map": source_map,
         "response_kind": kind,
-        "inspection": inspect_web_response(raw, results=payload["results"]),
+        "inspection": inspect_web_response(
+            raw, results=payload["results"], body_text_citation_offsets=body_text_citation_offsets
+        ),
     }
 
 
@@ -150,13 +170,16 @@ def extract_web_excerpt(
     end_line: int,
     outcome: str,
     error: str | None = None,
+    body_text_citation_offsets: list[int] | None = None,
 ) -> dict:
     """按来源及[start_line, end_line)摘录编号页面；无网络、账本或输入修改。"""
     if any(type(value) is not int for value in (source_index, start_line, end_line)):
         raise ValueError("来源序号和行区间必须是整数")
     if source_index < 0 or start_line < 0 or end_line <= start_line:
         raise ValueError("来源序号和半开行区间无效")
-    report = prepare_web_capture(capture, outcome=outcome, error=error)
+    report = prepare_web_capture(
+        capture, outcome=outcome, error=error, body_text_citation_offsets=body_text_citation_offsets
+    )
     if report["response_kind"] != "page":
         raise ValueError("搜索摘要不能作为编号页面摘录")
     sources = report["inspection"]["sources"]
@@ -170,23 +193,47 @@ def extract_web_excerpt(
     fragment = raw[slice(*source["raw_character_span"])]
     body = raw[source["header_character_span"][1] : source["raw_character_span"][1]]
     lines = {}
+    pages = {}
     previous = -1
+    previous_page = -1
+    pdf_numbering = None
     for line in body.splitlines():
-        match = re.fullmatch(r"L([0-9]+): ?(.*)", line)
+        match = re.fullmatch(r"L([0-9]+)(?:@P([0-9]+))?: ?(.*)", line)
         if not match:
+            if re.match(r"L[0-9]+[ \t]*[@:]", line):
+                raise ValueError("编号页面的行号或PDF页号格式无法识别")
             if previous >= 0 and line.strip():
                 raise ValueError("编号页面含不明续行，需核对原返回")
             continue
         number = int(match[1])
+        is_pdf = match[2] is not None
+        if pdf_numbering is None:
+            pdf_numbering = is_pdf
+        elif is_pdf != pdf_numbering:
+            raise ValueError("同一来源的网页和PDF编号格式须一致")
+        if is_pdf:
+            page = int(match[2])
+            if page < previous_page:
+                raise ValueError("PDF页号出现倒序")
+            previous_page = page
+            pages[number] = page
         if number <= previous:
             raise ValueError("编号页面含重复或倒序行号")
         previous = number
-        lines[number] = match[2]
+        lines[number] = match[3]
     # 先检查现有键，避免对调用者给出的巨大区间分配列表。
     selected = [number for number in lines if start_line <= number < end_line]
     if len(selected) != end_line - start_line:
         raise ValueError("请求摘录区间存在缺行或不可见行")
     content = "\n".join(lines[number] for number in selected)
+    page_spans = []
+    if pdf_numbering:
+        for number in selected:
+            page = pages[number]
+            if page_spans and page_spans[-1]["page_index"] == page:
+                page_spans[-1]["line_interval"][1] = number + 1
+            else:
+                page_spans.append({"page_index": page, "line_interval": [number, number + 1]})
     result = report["search_run"]["results"][result_index]
     return {
         "source_index": source_index,
@@ -202,4 +249,14 @@ def extract_web_excerpt(
         "raw_response_sha256": report["inspection"]["raw_response_sha256"],
         "source_fragment_sha256": sha256(fragment.encode()).hexdigest(),
         "content_sha256": sha256(content.encode()).hexdigest(),
+        **(
+            {"source_interpretation": report["inspection"]["source_interpretation"]}
+            if "source_interpretation" in report["inspection"]
+            else {}
+        ),
+        **(
+            {"pdf_page_spans": page_spans, "pdf_page_numbering": "zero_based"}
+            if pdf_numbering
+            else {}
+        ),
     }

@@ -28,6 +28,8 @@ frequency-predict 复用 frequency 的近期合并上涨频率，读取显式净
 输出窗口与概率，不创建模型、账本预测或日程，不从空配置选择基金。
 search-run 登记实际检索调用及可见结果，evidence 可引用具体结果序号；不另写搜索器。
 inspect-web-response 只读检查已保存工具字符串的来源边界和可选结果清单，不登记或改写账本。
+网页检查、转换及分页可通过--body-text-offset显式声明行首栏目解释；完整报告保留
+字符位置及调用者解释身份，原四字段调用与原字符串保持原样。
 prepare-web-capture 复用同一检查器，将四字段工具封装转为检索草稿和来源序号映射；
 --request-only 只输出可交给 search-run 的 JSON，转换过程不调用 Ledger 或写文件。
 read-web-source 按来源序号及字符偏移读取有界原串片段，显示下一偏移，避免整批显示截断；
@@ -324,14 +326,28 @@ def search_run(ctx: typer.Context, path: Path):
 
 @app.command("inspect-web-response")
 @friendly_errors
-def inspect_web_response_command(path: Path):
+def inspect_web_response_command(
+    path: Path,
+    body_text_offset: Annotated[
+        list[int] | None,
+        typer.Option(
+            "--body-text-offset", help="已审阅的行首栏目标记在完整原串中的Unicode偏移；可重复指定"
+        ),
+    ] = None,
+):
     """检查 JSON 中的 raw_response 和可选 results；输出边界，不执行搜索或写账本。"""
     from .web_response import inspect_web_response
 
     payload = read_json(path)
     if not isinstance(payload, dict) or "raw_response" not in payload:
         raise ValueError("输入 JSON 必须包含 raw_response")
-    output(inspect_web_response(payload["raw_response"], results=payload.get("results")))
+    output(
+        inspect_web_response(
+            payload["raw_response"],
+            results=payload.get("results"),
+            body_text_citation_offsets=body_text_offset,
+        )
+    )
 
 
 @app.command("prepare-web-capture")
@@ -342,11 +358,23 @@ def prepare_web_capture_command(
     error: Annotated[str | None, typer.Option(help="partial/failed 的实际错误或缺失说明")] = None,
     method_id: Annotated[str | None, typer.Option(help="调用前已登记的方法 ID；不在此认证")] = None,
     request_only: Annotated[bool, typer.Option(help="只输出可供 search-run 登记的草稿")] = False,
+    body_text_offset: Annotated[
+        list[int] | None,
+        typer.Option("--body-text-offset", help="已审阅栏目标记的完整原串Unicode偏移；可重复指定"),
+    ] = None,
 ):
     """整理实际保存的 started_at/completed_at/parameters/result；不搜索、不写账本。"""
     from .web_capture import prepare_web_capture
 
-    report = prepare_web_capture(read_json(path), outcome=outcome, error=error, method_id=method_id)
+    if request_only and body_text_offset:
+        raise ValueError("显式来源解释需保存完整报告，请省略 --request-only")
+    report = prepare_web_capture(
+        read_json(path),
+        outcome=outcome,
+        error=error,
+        method_id=method_id,
+        body_text_citation_offsets=body_text_offset,
+    )
     output(report["search_run"] if request_only else report)
 
 
@@ -357,6 +385,10 @@ def read_web_source_command(
     source_index: Annotated[int, typer.Option(help="inspect检查清单中的零起始来源序号")],
     start_character: Annotated[int, typer.Option(help="来源内Unicode字符偏移，非网页行号")] = 0,
     max_characters: Annotated[int, typer.Option(help="每页1至4000字符")] = 2000,
+    body_text_offset: Annotated[
+        list[int] | None,
+        typer.Option("--body-text-offset", help="与检查报告一致的完整原串Unicode偏移；可重复指定"),
+    ] = None,
 ):
     """分段读取真实保存的四字段网页返回；不搜索、不写文件或登记账本。"""
     from .web_capture import read_web_source
@@ -367,6 +399,7 @@ def read_web_source_command(
             source_index=source_index,
             start_character=start_character,
             max_characters=max_characters,
+            body_text_citation_offsets=body_text_offset,
         )
     )
 
