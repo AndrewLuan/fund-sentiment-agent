@@ -33,6 +33,9 @@ empty_search_result 和零来源；空白、残缺或新增文字仍不据此解
 来源头支持已观察到的【turn数字view/search/news数字】标记，直接识别原字符区间。
 两种引用格式共用标题、URL与分隔符检查，重复来源保持原顺序；方括号工具标记
 限定为来源引用行的开头，其他位置或未知编号格式继续进入明确的格式错误路径。
+_header_url 将已观察到的“URL ; rewritten summary of 原URL”拆成链接与表示元数据，
+source_representation 保留工具声明的原URL，原头部字符区间及哈希保持完整。
+URL中的原始空白或其他空白附注须人工核对；百分号编码和普通分号路径保持有效。
 """
 
 import re
@@ -77,6 +80,23 @@ _EMPTY_SEARCH_RESPONSE = re.compile(
 )
 _URL_HEADER_END = re.compile(r" \((?:https?://[^\r\n]+|)\)[ \t]*(?:\r?\n[ \t]*)+\Z")
 _NUMBERED_BODY_LINE = re.compile(r"^L[0-9]+(?:@P[0-9]+(?:-[0-9]+)?)?:", re.MULTILINE)
+
+
+def _header_url(value: str) -> tuple[str, dict | None]:
+    """分开来源头的明确重写标记与URL；原串仍由来源字符区间完整保存。"""
+    if not value:
+        return value, None
+    parts = value.split(" ; rewritten summary of ")
+    if len(parts) > 2:
+        raise ValueError("来源头包含多个重写说明，需核对原返回")
+    for part in parts:
+        if not part or any(character.isspace() for character in part):
+            raise ValueError("来源URL含原始空白或未知附注，需核对原返回")
+        _URL.validate_python(part)
+    representation = (
+        {"kind": "rewritten_summary", "original_url": parts[1]} if len(parts) == 2 else None
+    )
+    return parts[0], representation
 
 
 def _source_citations(raw: str, offsets: list[int] | None):
@@ -188,9 +208,7 @@ def inspect_web_response(
         match = _HEADER.fullmatch(header)
         if not match or _NUMBERED_BODY_LINE.search(header):
             raise ValueError("来源标题/URL边界不符合已知格式，不能静默丢弃片段")
-        url = match["url"]
-        if url:
-            _URL.validate_python(url)
+        url, representation = _header_url(match["url"])
         block = raw_response[start:end]
         primary_token_end = citation.end("token")
         for marker in _MARKER_START.finditer(raw_response, start, end):
@@ -253,6 +271,7 @@ def inspect_web_response(
                 "raw_character_span": [start, end],
                 "header_character_span": [start, citation.start()],
                 "raw_block_sha256": sha256(block.encode("utf-8")).hexdigest(),
+                **({"source_representation": representation} if representation else {}),
             }
         )
 

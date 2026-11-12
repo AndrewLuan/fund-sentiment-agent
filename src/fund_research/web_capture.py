@@ -9,6 +9,8 @@ provider由调用者按实际工具身份声明，默认沿用Codex web.run，�
 已识别的前置 robots 提示由 inspection.tool_notices 单独保留；有提示时不能声明
 completed，调用方须按实际内容声明 partial/failed 并附原因，不自动重试或改写状态。
 搜索 snippet 是标题头之后的原始工具片段（含工具引用和元数据），页面 snippet 留空，
+检查器的source_representation随分页与摘录传递，保留工具重写声明及原URL；
+URL取明确的来源链接，原始返回和摘要表示的真实性仍由调用者审阅。
 正文仍在原串。
 调用方必须声明 outcome/error，混合操作、未知格式及不一致状态拒绝，不猜测可读性。
 CLI prepare-web-capture 使用此函数；输出 search_run 可交给既有 search-run 登记。
@@ -89,6 +91,11 @@ def read_web_source(
         "observed_at": saved.completed_at.isoformat(),
         "full_webpage_verified": False,
         "human_review_verified": False,
+        **(
+            {"source_representation": source["source_representation"]}
+            if "source_representation" in source
+            else {}
+        ),
         **(
             {"source_interpretation": inspection["source_interpretation"]}
             if "source_interpretation" in inspection
@@ -275,6 +282,11 @@ def extract_web_excerpt(
         **(
             {"source_interpretation": report["inspection"]["source_interpretation"]}
             if "source_interpretation" in report["inspection"]
+            else {}
+        ),
+        **(
+            {"source_representation": source["source_representation"]}
+            if "source_representation" in source
             else {}
         ),
         **(

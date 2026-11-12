@@ -6,6 +6,7 @@
 HTML中的混合财经引用标签沿用原正文摘录，URL、空标题与引用字符完整保存。
 PDF行号保存所选页区间，并检验全局行号、页号顺序、混合格式及缺行；原普通网页输出保持。
 跨页行保存半开页范围，验证两端顺序、局部选择、原文哈希及旧单页结构。
+来源头的重写说明通过草稿、分页及局部摘录完整传递，原URL与表示身份分别保存。
 缺失行、重复行号、倒序、不明续行与搜索摘要均不得静默形成证据。
 """
 
@@ -36,6 +37,31 @@ def extract(raw, **kwargs):
     return extract_web_excerpt(
         capture(raw), **dict(source_index=0, start_line=0, end_line=1, outcome="completed") | kwargs
     )
+
+
+def test_summary_representation_flows_through_capture_pagination_and_excerpt():
+    primary = "https://example.org/post%2C123"
+    original = "https://example.org/post,123"
+    raw = block("L0: 首句😀\nL1: 后续观点", f"{primary} ; rewritten summary of {original}")
+    payload = capture(raw)
+    saved = deepcopy(payload)
+    report = prepare_web_capture(payload, outcome="completed")
+    representation = {"kind": "rewritten_summary", "original_url": original}
+    assert report["search_run"]["raw_response"] == raw
+    assert report["search_run"]["results"][0]["url"] == primary
+    assert report["search_run"]["results"][0]["snippet"] == ""
+    assert report["inspection"]["results_audit"]["matches"] is True
+    page = read_web_source(payload, source_index=0, start_character=40, max_characters=30)
+    assert page["source_representation"] == representation
+    assert page["content"] == raw[40:70]
+    result = extract_web_excerpt(
+        payload, source_index=0, start_line=1, end_line=2, outcome="completed"
+    )
+    assert result["source_representation"] == representation
+    assert result["url"] == primary and result["content"] == "后续观点"
+    assert result["full_text_verified"] is False
+    assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+    assert payload == saved
 
 
 def test_bracket_page_format_flows_through_capture_pagination_and_excerpt():

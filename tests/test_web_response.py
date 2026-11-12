@@ -17,6 +17,7 @@ CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错�
 空搜索只识别完整两行工具提示；原串、哈希与清单审计保持，残缺及正文同文不误判。
 方括号view/search/news引用测试覆盖新旧格式混合、重复、CRLF与Unicode偏移，保留正文普通链接。
 未知方括号编号、残缺、标题或正文位置以及多个分隔符均验证为格式错误。
+来源头重写声明与链接分开，覆盖重复、哈希、清单比对、未知附注及正常编码URL。
 """
 
 import json
@@ -37,6 +38,66 @@ EMPTY_SEARCH = "Empty search results\nNo results were found for the provided que
 
 def block(title="标题", url="https://example.org/a", body="L0: 正文", ref="sample0"):
     return f"{title} ({url})\n\ue200cite\ue202{ref}\ue201 [wordlim: 200]\n{body}"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_rewritten_summary_header_separates_urls_and_preserves_raw(newline):
+    primary = "https://example.org/post%2C123.html"
+    original = "https://example.org/post,123.html"
+    summary = block(title="观点😀", url=f"{primary} ; rewritten summary of {original}")
+    pieces = [summary, block(), summary]
+    raw = SEP.join(pieces).replace("\n", newline)
+    results = [
+        {"url": url, "title": title}
+        for url, title in [
+            (primary, "观点😀"),
+            ("https://example.org/a", "标题"),
+            (primary, "观点😀"),
+        ]
+    ]
+    report = inspect_web_response(raw, results=results)
+    assert report["source_count"] == 3 and report["results_audit"]["matches"] is True
+    for index, source in enumerate(report["sources"]):
+        assert raw[slice(*source["raw_character_span"])] == pieces[index].replace("\n", newline)
+        assert (
+            source["raw_block_sha256"]
+            == sha256(pieces[index].replace("\n", newline).encode()).hexdigest()
+        )
+        if index == 1:
+            assert "source_representation" not in source
+        else:
+            assert source["url"] == primary
+            assert source["source_representation"] == {
+                "kind": "rewritten_summary",
+                "original_url": original,
+            }
+    assert report["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+    old_results = [{"url": f"{primary} ; rewritten summary of {original}", "title": "观点😀"}]
+    assert inspect_web_response(summary, results=old_results)["results_audit"]["matches"] is False
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.org/a ; rewritten summary of ",
+        "https://example.org/a ; rewritten summary of file:///tmp/a",
+        "https://example.org/a ; rewritten summary of https://example.org/b ; rewritten summary of https://example.org/c",
+        "https://example.org/a ; unknown description",
+        "https://example.org/a ; rewritten summary of https://example.org/b extra",
+        "https://example.org/a b",
+        "https://example.org/a\tmore",
+        "https://example.org/a\u3000more",
+    ],
+)
+def test_header_urls_reject_ambiguous_whitespace_and_summary_metadata(url):
+    with pytest.raises(ValueError):
+        inspect_web_response(block(url=url))
+
+
+@pytest.mark.parametrize("url", ["https://example.org/a;b", "https://example.org/a%20b"])
+def test_encoded_space_and_semicolon_paths_remain_links(url):
+    source = inspect_web_response(block(url=url))["sources"][0]
+    assert source["url"] == url and "source_representation" not in source
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])

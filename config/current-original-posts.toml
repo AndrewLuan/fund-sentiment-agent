@@ -1,0 +1,48 @@
+# 从已见列表和文字专栏取得原帖，保留搜索表示与实际正文的差异。
+[scope]
+fund_codes = ["003096", "023520"]
+preferred_window = ["2026-11-09", "2026-11-13"]
+output = "data/research/current-original-posts/"
+purpose = "Follow stable post links and text columns after list pages yielded metadata or access failures. Review original author context and dates, retaining old sources as source-usability evidence."
+
+[budget]
+search_calls = 2
+open_positions = 6
+ordinary_http_requests = 5
+http_timeout_seconds = 15
+max_body_bytes = 1048576
+
+[[workers]]
+name = "medical-posts"
+fund_code = "003096"
+input = "data/research/current-action-voices/medical/"
+selection = "From the saved open return, locate the stable original post links for the first two authored titles previously selected at L62/L64. Preserve rewritten-summary provenance. If a link is absent or ambiguous, retain a gap; do not construct an ID. Freeze exact URLs before calls."
+search_calls = 0
+open_positions = 2
+ordinary_http_requests = 2
+
+[[workers]]
+name = "ai-posts"
+fund_code = "023520"
+query = "科创人工智能 持有 site:guba.eastmoney.com/news"
+selection = "Review source fragments in original order until two authored expression candidates with stable original post URLs are selected, or results end. Record read index ranges."
+search_calls = 1
+open_positions = 2
+ordinary_http_requests = 2
+
+[[workers]]
+name = "medical-columns"
+fund_code = "003096"
+query = "中欧医疗 持有 site:bilibili.com/read"
+selection = "Review fragments in original order until two authored text-column candidates are selected, or results end. Text posts outside the requested domain may be selected and actual domain recorded. Record read index ranges."
+search_calls = 1
+open_positions = 2
+ordinary_http_requests = 1
+
+[execution]
+runtime = "Codex native gpt-6.1-terra medium workers with exclusive directories"
+capture = "Freeze this protocol and helper hashes before calls. Save actual provider, parameters, start/end and full returns. Reuse existing prepare_web_capture/read_web_source/extract_web_excerpt/HTML adapters. Preserve failures and repetition."
+http = "At most one ordinary requests read per selected original URL in source order, within worker allowance, when useful for readable text. trust_env=False, stream=True, allow_redirects=False, caller retries zero. Login/CAPTCHA/WAF ends the path. Preserve raw bytes, status and decoding basis."
+reading = "Read the actual returned text scope fully and record omitted or unreturned sections. Save the main authored post and up to first two visible replies separately. Keep author, quote attribution, original product/index/sector, action, conditions, horizon and exact displayed time; unknown date/year remains unknown. Older sources remain useful for availability, separately from current-window eligibility."
+interpretation = "Tools' rewritten summaries remain summaries. Code or list association alone does not prove direct fund relation. Discovery yield does not estimate population sentiment. Explicit tomorrow predictions are optional."
+state = "Writes confined to worker directories. Financial APIs, fits, scoring, formal records, forecasts, orders, accounts, schedules, external LLM and nested CLI calls have allowance zero."
