@@ -1,5 +1,7 @@
 # 复用与适配决策
 
+完整旧预测的固定偏移诊断沿用已有研究运行器、`json_checked_evaluator`、`experiment._metrics` 与 `comparison.compare_result`。NumPy负责±0.1及边界截断，补充适配只交接固定来源、原列和实际概率变化的Brier恒等式。日期检查复用 `feedback._day`，解析后核对训练截止、基准日和目标日关系。原准备封装及日期反例另存，修订封装与冻结记录位于 `data/research/fixed-probability-shift/date-validated/`；范围见[固定偏移协议](../config/fixed-probability-shift.toml)。
+
 累计案例已有四条买卖自述和一条观点方向。原 `action-case-review` 接口限制为动作，本次沿用其哈希请求、原分数核验、日期等权和逐日移除逻辑，扩展观点上下文并复用 `sentiment.AnnotationInput`。新增 `by_signal_kind` 按各组实际日期重算评分，连续方向与中性沿用观点运行器的概率公式。原单例、动作汇总与方法标识继续保留，完整五案例选择固定在[协议](../config/mixed-signal-review.toml)中。
 
 个人经历检索遇到行首栏目引用和PDF带页号行。来源检查复用原标签与边界规则，新增调用者显式的 `body_text_citation_offsets` 及解释记录；缺省路径继续报歧义。自动判栏目方案在独立合成审阅中暴露误吞来源风险，最终入口要求保存人工解释。PDF摘录扩展原编号正则与行序校验，输出零基页号对应的行区间；原内容、哈希和页码直接交接，版面文章顺序另由视觉材料核实。原失败与初次执行记录各自留存，详见[来源解释](usage.md#检查网页工具返回的来源边界)。

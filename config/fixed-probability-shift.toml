@@ -1,0 +1,45 @@
+# 固定步长在完整旧预测范围上的诊断，复用原日期、概率和评分模块。
+[source]
+result = "data/research/daily-price/fit-result.json"
+sha256 = "6d05490fb700f56f531d2a14c6796bdccac210c17d620b170ac87ad204b4cf98"
+expected_cases = 6408
+expected_target_dates = 1602
+fund_codes = ["000001", "000051", "110022", "161725"]
+first_target_date = "2017-03-27"
+last_target_date = "2023-10-20"
+price_column = "daily_recent252_price"
+prior_column = "daily_recent252_prior"
+context = "Previously exposed sequential development predictions with declared strict historical label cutoffs. This period and rolling252 price pipeline differ from the five recent action/outlook cases; compare each shift against its own saved baseline."
+
+[candidate]
+step = 0.1
+names = ["fixed_shift_down", "fixed_shift_up"]
+transforms = ["numpy.clip(price - 0.1, 0, 1)", "numpy.clip(price + 0.1, 0, 1)"]
+parameter_search = false
+models_fit = 0
+
+[evaluation]
+mode = "development_only"
+status = "development_reuse"
+output = "data/research/fixed-probability-shift/"
+references = ["daily_recent252_price", "daily_recent252_prior", "constant_half"]
+weighting = "equal_target_dates"
+groupings = ["original_fold", "fund_code"]
+block_size = 20
+reps = 2000
+seed = 0
+confidence_level = 0.95
+max_seconds = 120
+reuse = "Reuse experiment._metrics, comparison.compare_result, numpy.clip and the existing run_attitude_research runner with json_checked_evaluator. For each shift compare paired cases against price and prior."
+arithmetic = "For d = clipped_probability - original_price_probability, verify weighted Brier change = mean(2*d*(p-y)) + mean(d*d), using equal-target-date weights. Report actual outcome frequency, mean original probability, clipped counts and changed directions."
+validation = "Before computation freeze protocol, source bytes, wrapper and dependency sources plus uv.lock; check all identities, source count, date range and 1602 declared training cutoffs. Independently recompute global/group metrics and shift identity with standard-library arithmetic; verify original columns and all input hashes remain unchanged."
+
+[boundaries]
+runtime = "Codex native gpt-6.1-terra, medium."
+reads = "The fixed saved prediction result, existing protocol/execution metadata and source modules."
+nav_dataset_reads = 0
+network_calls = 0
+model_exported = false
+auto_adoption = false
+state = "Exclusive new artifacts; preserve original research records, forecasts, accounts and paused schedules. Additional LLM APIs and nested Agent CLIs remain disabled."
+interpretation = "Descriptive development stress test of the same fixed shift in another saved price context. It measures within-context differences; source selection effects and calibration quality require further evidence."
