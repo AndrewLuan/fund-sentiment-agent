@@ -209,6 +209,33 @@ uv run fund-research compare-forecasts data/forecast-report.json \
 
 CLI用 `expected_panel_source_sha256`绑定清单原字节。`panel_provenance`明确这是一份调用者声明清单，其事前登记和日历仍待核验。现阶段方法采用规则仍为 `not_configured`；清单覆盖结果为后续前向评审提供分母，计划登记时点、方法来源和采用资格分别核验。
 
+### 事前登记方法评估计划
+
+`evaluation-plan`把未来评估范围和数值门槛追加到同一账本的 `evaluation_plans.jsonl`。先登记候选、参照及所需标注／特征方法，再按Schema准备计划：
+
+```bash
+uv run fund-research schema evaluation-plan
+uv run fund-research --data-dir data/forward/ledger evaluation-plan data/forward/review-plan.json
+uv run fund-research --data-dir data/forward/ledger evaluation-review PLAN_ID
+```
+
+请求包含名称、假设、`candidate_method_id`、`reference_method_id`、`starts_at`、`expected_panel`、`alignment`及正数 `minimum_brier_improvement`。`dependency_method_ids`列出预测将使用的标注和特征方法；纯行情方法可保留空列表。目标固定为官方单位净值涨跌，主指标为日期等权Brier。门槛由具体研究方案在评估开始前确定，取值范围为(0,1]；比较使用“改善值大于或等于门槛”。
+
+登记使用账本真实时钟，并在同一锁内完成最后时间检查和追加。开始时间须晚于登记，所有提交截止须晚于开始，目标须晚于上海登记日期。上海时间的截止日期须位于基准日至目标日前一日；具体开放日由运行配置另行核验。任一计划基金目标已有预测时，新登记会报错。相同请求重试返回第一次记录；开始和截止统一为UTC，基金日期及依赖方法排序后计算内容身份。计划修订产生新身份，并重新接受事前检查。
+
+`evaluation-review`持同一锁读取计划、方法、证据、预测及最新结算。它重算方法身份，核对实际依赖是否已列入计划、预测开始时间、证据截止、归档行情哈希及可用日期，并复用已有舆情快照检查，将生成／登记上限绑定到预测登记时刻。结算修订链、获取时间与登记时间同时核对。报告保存依赖账本字节哈希、逐例预测和结算身份、事件检查状态，以及所有重叠基金日期的计划。
+
+评审状态如下：
+
+| 状态 | 含义 |
+| --- | --- |
+| `not_started` | 当前时间早于计划开始 |
+| `incomplete` | 声明面板中仍有缺失、迟到、待结算或无法对齐的案例 |
+| `meets_declared_rule` | 完整准时面板的日期等权Brier改善达到预定门槛 |
+| `rule_not_met` | 完整准时面板的改善低于预定门槛 |
+
+来源一致性或时间校验失败时，命令报错。规则状态是当前最新结算的投影；更正可以改变新评审，旧报告由调用者另存。`audit_scope=local_ledger_consistency`说明核验范围，原站真实性、方法实际执行和稳定改善继续依赖独立证据。`automatic_adoption=false`，评审输出供Codex决定后续研究。当前账户、订单、日程和全局自动采用配置沿用各自入口。
+
 研究入口支持价格特征和额外数值舆情特征：
 
 ```bash

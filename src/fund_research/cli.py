@@ -21,6 +21,8 @@ sentiment-report 展开固定舆情快照的原标注理由与证据范围，复
 compare-forecasts 读取固定报告，在同组共同案例上比较两个方法，保留未配对原因及输入哈希。
 --alignment显式选择strict或same_deadline，后者要求准时前向及共同声明行情快照，保留双方时点。
 --expected-panel读取显式基金日期清单并保存其字节哈希，比较结果保留双侧缺失及完整日期评分。
+evaluation-plan按真实时钟登记事前计划；evaluation-review从同锁账本及归档评审预定规则，
+完整准时面板与来源一致性分别检查，输出保持只读，采用规则命中也不产生模拟订单。
 resolve_sentiment 合并同方法及同特征集的账本快照，避免不同列被 concat 静默补空。
 probability-report 复用同一开发案例校验，按固定概率箱检查置信程度及常数概率参照，
 只输出诊断和输入文件哈希，不改写实验排名、模型概率或历史成绩。
@@ -66,6 +68,7 @@ from typing import Annotated
 import pandas as pd
 import typer
 
+from .evaluation_plan import EvaluationPlanInput
 from .ledger import Ledger
 from .models import (
     EvidenceInput,
@@ -267,6 +270,7 @@ def schema(kind: str):
         "forecast": ForecastInput,
         "annotation": AnnotationInput,
         "sentiment": SnapshotInput,
+        "evaluation-plan": EvaluationPlanInput,
     }
     if kind not in models:
         raise ValueError(f"kind 必须是 {', '.join(models)}")
@@ -1093,6 +1097,21 @@ def compare_forecasts(
     if panel_bytes is not None:
         report["expected_panel_source_sha256"] = sha256(panel_bytes).hexdigest()
     output(report)
+
+
+@app.command("evaluation-plan")
+@friendly_errors
+def evaluation_plan(ctx: typer.Context, plan_file: Path):
+    """在评估开始前固定方法、基金日期面板和Brier改善门槛。"""
+    request = EvaluationPlanInput.model_validate(read_json(plan_file))
+    output(ledger(ctx).add_evaluation_plan(request).model_dump(mode="json"))
+
+
+@app.command("evaluation-review")
+@friendly_errors
+def evaluation_review(ctx: typer.Context, plan_id: str):
+    """核对已登记计划及本地来源，按当前最新结算评审声明条件。"""
+    output(ledger(ctx).evaluation_review(plan_id))
 
 
 @app.command("case-report")

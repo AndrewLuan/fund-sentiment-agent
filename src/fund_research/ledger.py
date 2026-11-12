@@ -29,6 +29,8 @@ CLI 调用本模块；models 定义领域约束，market 生成规范历史行�
 可存档研究结果。validate_history 复用 experiment._date_column 的日期契约，拒绝
 日内时间、时区与解析后的空日期，再转为 date；预测和结算不静默截断日期字段。
 本地文件锁要求使用同一数据根目录；它不提供远端多主写入支持。
+add_evaluation_plan/evaluation_review复用evaluation_plan完成事前登记和只读规则评审，
+计划沿用同一锁、jsonlines及flush/fsync追加；相同内容返回原登记，规则满足后仍保留方法。
 """
 
 import json
@@ -49,6 +51,7 @@ from filelock import FileLock
 from pydantic import AwareDatetime, TypeAdapter
 from sklearn.metrics import accuracy_score, brier_score_loss, mean_absolute_error
 
+from .evaluation_plan import EvaluationPlanInput
 from .experiment import _date_column
 from .models import (
     Evidence,
@@ -137,10 +140,23 @@ class Ledger:
             "experiments",
             "annotations",
             "sentiment_snapshots",
+            "evaluation_plans",
         }:
             raise ValueError("未知账本类型")
         with self.lock:
             return self._read(name)
+
+    def add_evaluation_plan(self, request: EvaluationPlanInput):
+        """登记事前方法评估计划，使用原账本锁和追加入口。"""
+        from .evaluation_plan import register_plan
+
+        return register_plan(self, request)
+
+    def evaluation_review(self, plan_id: str) -> dict:
+        """在同一读取边界核查计划并评审最新结算。"""
+        from .evaluation_plan import review_plan
+
+        return review_plan(self, plan_id)
 
     def add_search_run(self, request: SearchRunInput) -> SearchRun:
         """追加一次自报检索执行；相同输入也分配新 UUID，不自动查询或读取网页。"""

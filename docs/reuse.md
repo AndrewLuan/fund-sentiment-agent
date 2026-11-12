@@ -414,3 +414,7 @@ B站观点案例原先通过临时脚本接入较早的短窗口加载器。现�
 ## 按声明面板检查方法比较的覆盖
 
 原 `compare_forecast_cases` 遍历两方法已出现基金日期的并集，双方都缺失的位置缺少入口表达。新增可选 `expected_panel`，使用原Record／Pydantic约束基金日期与共同截止，既有逐例比较继续处理结算和对齐。全部配对与完整日期子集共用原sklearn日期等权评分；CLI沿用Typer和SHA256保存两个输入的字节指纹。新增逻辑承担明确面板的覆盖分母与范围记录，新增依赖数为0。
+
+## 事前计划登记与规则评审
+
+声明面板只给出比较范围，原入口缺少计划登记时刻和本地依赖一致性检查。新增 `evaluation_plan`复用Pydantic Record、已有面板契约、Ledger的FileLock与jsonlines追加、方法内容身份、净值与舆情快照校验，以及 `forecast_report`／`compare_forecast_cases`。新增逻辑固定未来范围、依赖版本和数值规则，并检查实际记录的时序与修订链。登记和评审使用同一账本锁，CLI沿用Typer，日期等权评分继续使用原sklearn入口，新增依赖数为0。
