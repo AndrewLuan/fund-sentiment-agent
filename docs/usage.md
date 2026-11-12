@@ -747,7 +747,7 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 
 `load_samples(DATA)` 要求新目录中的 `protocol.json`、`case.json` 和 `run-freeze.json`。清单使用仓库相对路径，绑定证据、NAV、入口、模型／证据契约及共享运行器源码。协议显式写 `selection_closed: true`、`signal_kind: self_reported_action`、`probability_step: 0.1`、`max_compute_seconds: 120`，以及 `nav_path/evidence_path/blindness/source_scope`。`evaluate` 直接调用原价格模型及评分器，保留开发状态并补充动作口径；没有自动晋升或模型导出。
 
-共享运行器同时要求冻结清单顶层的 `method_id`。采用本地研究指纹时，保存其规范化输入和计算规则，并将账本登记状态记为待登记。运行前同时检查协议、案例、文件哈希及该标识。准备阶段失败保留原日志；后续执行修订明确开始时间、原失败原因、沿用参数和新执行目录。
+共享运行器同时要求冻结清单顶层的 `method_id`。动作加载器首先校验该字段为非空字符串，再读取清单绑定的证据和行情字节。采用本地研究指纹时，保存其规范化输入和计算规则，并将账本登记状态记为待登记。运行前同时检查协议、案例、文件哈希及该标识。准备阶段失败保留原日志；后续执行修订明确开始时间、原失败原因、沿用参数和新执行目录。
 
 实际运行通过现有 `run_attitude_research.main` 注入该加载器和评价器，沿用独占记录、硬时限与失败留存。`data/research/consumer-action-case/run.py` 是已完成示例，不能再次拟合到同一目录。它只验证一个档案案例，不表示前向预测成绩；新增实验需封存新选择及输入，不能借改变动作口径重写旧情绪或历史结果。
 

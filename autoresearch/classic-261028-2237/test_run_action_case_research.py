@@ -4,9 +4,11 @@
 来源时间须明确为首发；晚修改、时间缺失及冲突不能绕过历史截止检查。
 显式显示时间档案假设只接受unspecified且不改变证据；行业代理保留对象和依据，
 默认旧案例及严格时间规则不变。报告交接测试用替身评价器，不实际拟合价格模型。
+冻结清单检查以数据读取探针验证方法标识的校验顺序，并覆盖旧格式合法标识。
 不访问金融接口，不读取真实研究净值，不训练模型或变更研究参数。
 """
 
+import json
 from copy import deepcopy
 from hashlib import sha256
 
@@ -16,6 +18,34 @@ import run_action_case_research as action
 
 from fund_research.ledger import Ledger
 from fund_research.models import EvidenceInput
+
+
+@pytest.mark.parametrize("value", [None, "", "  ", 1, True, [], {}])
+def test_invalid_method_identity_checked_before_data_reads(tmp_path, monkeypatch, value):
+    freeze = {"files": {"data/nav.csv": "0" * 64}}
+    if value is not None:
+        freeze["method_id"] = value
+    (tmp_path / "run-freeze.json").write_text(json.dumps(freeze))
+    monkeypatch.setattr(action.prior, "checked_bytes", lambda *args: pytest.fail("data read"))
+    with pytest.raises(ValueError, match="method_id"):
+        action.load_samples(tmp_path)
+    assert list(tmp_path.iterdir()) == [tmp_path / "run-freeze.json"]
+
+
+def test_valid_legacy_method_identity_reaches_bound_file_reader(tmp_path, monkeypatch):
+    (tmp_path / "run-freeze.json").write_text(
+        json.dumps({"method_id": "synthetic", "files": {"bound-source": "hash"}})
+    )
+    calls = []
+
+    def capture(path, digest):
+        calls.append((path, digest))
+        raise RuntimeError("reader reached")
+
+    monkeypatch.setattr(action.prior, "checked_bytes", capture)
+    with pytest.raises(RuntimeError, match="reader reached"):
+        action.load_samples(tmp_path)
+    assert calls == [(action.ROOT / "bound-source", "hash")]
 
 
 @pytest.fixture

@@ -10,6 +10,8 @@ _source_timestamp 复用标准库解析明确到分钟或秒的本地日期，�
 未知角色；协议与案例须同选该口径，结果披露假设，不将unknown或修改时间当首发。
 动作方向不是情绪或恐慌标签，字符串支持检查也不认证作者成交或历史可用性。
 load_samples 复用原哈希读取器；evaluate 复用原价格模型、固定概率修正及评分器。
+load_samples首先检查冻结清单的非空字符串method_id，再读取绑定的数据字节；
+标识用于共享运行器的开始及结果记录，账本登记状态由研究记录另行说明。
 既有独占运行器负责预算和失败留存；本入口不联网、不调用LLM、不导出模型。
 旧白酒窗口源码及其冻结不变。仅支持2026年前档案开发，截止固定为23:00的研究假设。
 """
@@ -151,6 +153,12 @@ def prepare_case(history: pd.DataFrame, evidence: dict, case: dict):
 def load_samples(data_dir):
     data = Path(data_dir).resolve()
     freeze = prior.strict_json((data / "run-freeze.json").read_bytes())
+    prior.require(
+        isinstance(freeze, dict)
+        and isinstance(freeze.get("method_id"), str)
+        and bool(freeze["method_id"].strip()),
+        "冻结清单须包含非空字符串method_id",
+    )
     files = {name: prior.checked_bytes(ROOT / name, h) for name, h in freeze["files"].items()}
     protocol_path = str((data / "protocol.json").relative_to(ROOT))
     case_path = str((data / "case.json").relative_to(ROOT))
