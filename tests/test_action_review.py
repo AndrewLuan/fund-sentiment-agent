@@ -6,6 +6,7 @@ request_file 生成临时带哈希清单，CLI 测试校验原字节、相对路
 模型和网络入口设为失败，确保回顾只消费保存的合成概率。
 outlook_item复用动作样例的原概率，改为连续、中性或极性观点，验证语义身份绑定；
 混合样例检查同日跨类的分组权重及整日移除，保留买卖和观点的不同含义。
+current_gold_item验证黄金资产代理和案例、协议、结果共享的开发日期上限。
 """
 
 import json
@@ -486,3 +487,36 @@ def test_request_rejects_invalid_scope(tmp_path, field, value):
     path.write_text(json.dumps(request))
     with pytest.raises(ValueError):
         review_action_files(path)
+
+
+def current_gold_item():
+    """显式开发上限随案例、协议和结果一同传递。"""
+    source = item(target="2026-07-28")
+    source["case"].update(
+        base_date="2026-07-27",
+        action_scope="gold_asset_proxy",
+        action_target="unnamed gold ETF",
+        relation_basis=["gold asset proxy"],
+    )
+    source["result"]["development_predictions"][0]["base_nav_date"] = "2026-07-27"
+    for key in ("case", "protocol", "result"):
+        source[key]["development_target_before"] = "2026-10-01"
+    return source
+
+
+def test_current_gold_proxy_roundtrip():
+    row = review([current_gold_item()])["rows"][0]
+    assert row["action_scope"] == "gold_asset_proxy"
+    assert row["development_target_before"] == "2026-10-01"
+
+
+@pytest.mark.parametrize("key", ["case", "protocol", "result"])
+@pytest.mark.parametrize("before", [None, "2026-09-01", "2026-10-02"])
+def test_review_rejects_mismatched_or_expanded_current_window(key, before):
+    source = current_gold_item()
+    if before is None:
+        source[key].pop("development_target_before")
+    else:
+        source[key]["development_target_before"] = before
+    with pytest.raises(ValueError, match="开发|目标日期范围"):
+        review([source])

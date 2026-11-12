@@ -25,7 +25,9 @@ load_samples首先检查冻结清单的非空字符串method_id，再读取绑�
 load_inputs集中读取冻结字节并校验证据；preflight输出身份、哈希和已检查范围，
 预检阶段止于字节及元数据检查。load_samples随后解析净值并检查相邻日期及训练标签。
 main用argparse提供preflight/run命令；run直接复用既有独占运行器的预算和失败留存。
-旧白酒窗口源码及其冻结不变。仅支持2026年前档案开发，截止固定为23:00的研究假设。
+ArchiveCaseWindow复用共享模型固定目标上限；默认2026年前，显式上限最多2026-10-01。
+gold_asset_proxy保存具体ETF未知的黄金资产关联，原对象与依据随结果保存。
+净值以字符串读取并在转数值前裁至目标日。截止固定为23:00的研究假设。
 """
 
 import argparse
@@ -43,16 +45,14 @@ import run_small_window_sentiment as probe
 from pydantic import Field, model_validator
 
 from fund_research import experiment
-from fund_research.models import Evidence, FundCode, Nonempty, Record
+from fund_research.models import ArchiveCaseWindow, Evidence, FundCode, Nonempty
 from fund_research.sentiment import AnnotationInput
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-class EvidenceCase(Record):
+class EvidenceCase(ArchiveCaseWindow):
     fund_code: FundCode
-    base_date: date
-    target_date: date
     evidence_id: UUID
     content_sha256: Nonempty
     source_time: Nonempty
@@ -65,9 +65,9 @@ class EvidenceCase(Record):
 
 class ActionCase(EvidenceCase):
     action: Literal["buy", "sell"]
-    action_scope: Literal["fund_product", "sector_stock_proxy", "tracked_index_proxy"] = (
-        "fund_product"
-    )
+    action_scope: Literal[
+        "fund_product", "sector_stock_proxy", "tracked_index_proxy", "gold_asset_proxy"
+    ] = "fund_product"
     action_target: Nonempty | None = None
     relation_basis: list[Nonempty] = Field(default_factory=list)
 
@@ -100,7 +100,9 @@ class ActionCase(EvidenceCase):
 
 class OutlookCase(EvidenceCase):
     annotation: AnnotationInput
-    outlook_scope: Literal["fund_product", "sector_stock_proxy", "tracked_index_proxy"]
+    outlook_scope: Literal[
+        "fund_product", "sector_stock_proxy", "tracked_index_proxy", "gold_asset_proxy"
+    ]
     relation_basis: list[Nonempty] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -158,10 +160,10 @@ def validate_case_evidence(
         case = model.model_validate(case)
     else:
         prior.require(isinstance(case, (ActionCase, OutlookCase)), "案例类型须为动作或观点")
+        case = type(case).model_validate(case.model_dump())
     evidence = Evidence.model_validate(evidence)
     if isinstance(case, OutlookCase):
         case.annotation.validate_contexts(evidence.content)
-    prior.require(case.base_date < case.target_date < date(2026, 1, 1), "目标日期范围非法")
     prior.require(
         str(case.evidence_id) == evidence.evidence_id
         and case.fund_code in evidence.related_funds
@@ -283,6 +285,11 @@ def load_inputs(data_dir):
         scope_key, context_key = "action_scope", "action_context"
     context = case.context()
     prior.require(
+        protocol.get("development_target_before", "2026-01-01")
+        == case.development_target_before.isoformat(),
+        "协议与案例开发日期上限不一致",
+    )
+    prior.require(
         protocol.get(scope_key, "fund_product" if isinstance(case, ActionCase) else None)
         == context[scope_key]
         and protocol.get("timestamp_policy", "publication_required") == context["timestamp_policy"]
@@ -298,7 +305,12 @@ def load_inputs(data_dir):
     prior.require({protocol["nav_path"], protocol["evidence_path"]} <= files.keys(), "缺少数据冻结")
     evidence = Evidence.model_validate_json(files[protocol["evidence_path"]])
     validate_case_evidence(evidence, case)
-    protocol = {**protocol, "fund_code": case.fund_code, context_key: context}
+    protocol = {
+        **protocol,
+        "fund_code": case.fund_code,
+        context_key: context,
+        "development_target_before": case.development_target_before.isoformat(),
+    }
     return files[protocol["nav_path"]], evidence, case, protocol, freeze
 
 
@@ -321,7 +333,7 @@ def preflight(data_dir):
 
 def load_samples(data_dir):
     nav, evidence, case, protocol, freeze = load_inputs(data_dir)
-    history = pd.read_csv(BytesIO(nav), dtype={"fund_code": str})
+    history = pd.read_csv(BytesIO(nav), dtype=str)
     train, test = prepare_case(history, evidence, case)
     return (train, test, protocol, protocol), freeze
 
@@ -341,6 +353,7 @@ def evaluate(inputs):
         "publication" if context["timestamp_policy"] == "publication_required" else "unspecified"
     )
     result["historical_availability_verified"] = False
+    result["development_target_before"] = inputs[2].get("development_target_before", "2026-01-01")
     result["decision"] = (
         "No promotion: one retrospectively selected self-reported action, not a sentiment or "
         "panic label; uncalibrated probability step and nonblind archive assumptions."

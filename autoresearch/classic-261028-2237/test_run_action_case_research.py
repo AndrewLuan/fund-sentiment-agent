@@ -10,6 +10,7 @@
 命令测试通过替身运行器核对加载器、评价器及120秒预算的交接。
 观点测试复用AnnotationInput，核对原句/基金/证据、连续方向、中性、未知及语境交接。
 中文日期测试保留原字符串，核对与ISO时间等值、截止和冲突检查。
+显式开发上限测试覆盖2026年案例、黄金资产代理、协议冲突及留出期数值裁剪。
 不访问金融接口，不读取真实研究净值，不训练模型或变更研究参数。
 """
 
@@ -625,3 +626,124 @@ def test_invalid_or_late_chinese_time_rejected(outlook_inputs, suffix):
     evidence["provenance"]["source_times"] = [{"role": "unspecified", "text": chinese}]
     with pytest.raises(ValueError):
         action.prepare_case(history, evidence, case)
+
+
+def current_case(inputs):
+    """把合成案例移到已声明的2026开发窗口。"""
+    history, evidence, case = deepcopy(inputs)
+    history.nav_date = pd.bdate_range("2026-06-22", periods=len(history))
+    case.update(
+        base_date="2026-07-27",
+        target_date="2026-07-28",
+        source_time="2026-07-27 17:30:00",
+        development_target_before="2026-10-01",
+        action_scope="gold_asset_proxy",
+        action_target="synthetic unnamed gold ETF",
+        relation_basis=["synthetic gold asset link, exact ETF unknown"],
+    )
+    evidence["provenance"]["source_times"][0]["text"] = case["source_time"]
+    return history, evidence, case
+
+
+def test_explicit_current_window_and_gold_proxy_preserve_training_isolation(inputs):
+    history, evidence, case = current_case(inputs)
+    train, test = action.prepare_case(history, evidence, case)
+    assert train.target_nav_date.max() < pd.Timestamp(case["base_date"])
+    assert test.target_nav_date.tolist() == [pd.Timestamp("2026-07-28")]
+    later = history.iloc[-1:].assign(
+        nav_date=pd.Timestamp("2026-10-01"), unit_nav="protected sentinel"
+    )
+    train2, test2 = action.prepare_case(pd.concat([history, later]), evidence, case)
+    pd.testing.assert_frame_equal(train, train2)
+    pd.testing.assert_frame_equal(test, test2)
+    assert action.ActionCase.model_validate(case).context()["action_scope"] == "gold_asset_proxy"
+    for field in ("action_target", "relation_basis"):
+        changed = {**case, field: None if field == "action_target" else []}
+        with pytest.raises(ValueError, match="动作代理"):
+            action.validate_case_evidence(evidence, changed)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"development_target_before": "2026-01-01"},
+        {"development_target_before": "2026-10-02"},
+        {"target_date": "2026-10-01"},
+        {"target_date": "2026-10-02"},
+        {"development_target_before": "2026-07-28"},
+    ],
+)
+def test_current_case_rejects_default_or_reserved_dates(inputs, change):
+    _, evidence, case = current_case(inputs)
+    with pytest.raises(ValueError, match="目标日期范围非法"):
+        action.validate_case_evidence(evidence, {**case, **change})
+
+
+@pytest.mark.parametrize("declared", [None, "2026-09-01", "2026-10-01"])
+def test_current_window_preflight_checks_protocol_before_nav_parse(
+    frozen_study, inputs, monkeypatch, declared
+):
+    data, _ = frozen_study
+    _, evidence, case = current_case(inputs)
+    protocol = json.loads((data / "protocol.json").read_text())
+    protocol["action_scope"] = case["action_scope"]
+    if declared is not None:
+        protocol["development_target_before"] = declared
+    for path, value in (
+        ("study/case.json", case),
+        ("evidence.json", evidence),
+        ("study/protocol.json", protocol),
+    ):
+        rewrite_bound(frozen_study, path, value)
+    monkeypatch.setattr(action.pd, "read_csv", lambda *a, **k: pytest.fail("preflight parsed NAV"))
+    if declared == "2026-10-01":
+        assert action.preflight(data)["case"]["development_target_before"] == declared
+    else:
+        with pytest.raises(ValueError, match="开发日期上限不一致"):
+            action.preflight(data)
+
+
+def test_loader_crops_reserved_values_before_numeric_conversion(frozen_study, inputs):
+    data, freeze = frozen_study
+    history, evidence, case = current_case(inputs)
+    protocol = json.loads((data / "protocol.json").read_text())
+    protocol.update(action_scope=case["action_scope"], development_target_before="2026-10-01")
+    for path, value in (
+        ("study/case.json", case),
+        ("evidence.json", evidence),
+        ("study/protocol.json", protocol),
+    ):
+        rewrite_bound(frozen_study, path, value)
+    history = pd.concat(
+        [
+            history,
+            history.iloc[-1:].assign(
+                nav_date=pd.Timestamp("2026-10-01"), unit_nav="protected sentinel"
+            ),
+        ]
+    )
+    nav = data.parent / "nav.csv"
+    history.to_csv(nav, index=False)
+    freeze["files"]["nav.csv"] = sha256(nav.read_bytes()).hexdigest()
+    (data / "run-freeze.json").write_text(json.dumps(freeze))
+    (train, test, loaded, _), _ = action.load_samples(data)
+    assert train.target_nav_date.max() < pd.Timestamp(case["base_date"])
+    assert test.target_nav_date.tolist() == [pd.Timestamp(case["target_date"])]
+    assert loaded["development_target_before"] == "2026-10-01"
+
+
+@pytest.mark.parametrize("constructor", ["model_copy", "model_construct"])
+def test_model_instances_revalidate_development_limit(inputs, constructor):
+    from datetime import date
+
+    _, evidence, case = current_case(inputs)
+    valid = action.ActionCase.model_validate(case)
+    assert action.validate_case_evidence(evidence, valid) == valid
+    change = {"target_date": date(2026, 10, 1)}
+    malformed = (
+        valid.model_copy(update=change)
+        if constructor == "model_copy"
+        else action.ActionCase.model_construct(**(valid.model_dump() | change))
+    )
+    with pytest.raises(ValueError, match="目标日期范围非法"):
+        action.validate_case_evidence(evidence, malformed)

@@ -13,6 +13,8 @@ _outlook_context 复用 AnnotationInput 核对观点身份、连续方向、语�
 旧观点协议的relation_basis文字按说明材料保留并标明身份；结构化列表继续与案例
 核对，结果中的观点上下文始终使用完整结构化列表。
 _cutoff 将缺省或null解释为基准日，显式日期继续采用原日期校验。
+ArchiveCaseWindow复核案例、协议及结果的开发目标上限，缺省沿用2026年前范围。
+gold_asset_proxy保留黄金资产代理身份，与其他代理使用相同的对象和依据校验。
 summarize_action_cases 保留逐例得失、逐目标日移除结果及恒定加减步长对照；概率列
 比较复用 probability_contrast。相同基金目标日重复时要求调用者先明确比较单位。
 CLI action-case-review 仅输出严格 JSON。输入文件与源码指纹只读，现有预测、模型、
@@ -32,7 +34,7 @@ from pydantic import Field, StringConstraints
 
 from .experiment import _metrics
 from .feedback import _day, _number
-from .models import Record
+from .models import ArchiveCaseWindow, Record
 from .probability_contrast import summarize_probability_contrasts
 from .sentiment import AnnotationInput
 
@@ -98,7 +100,12 @@ def _action_context(value, base):
     if action not in ("buy", "sell"):
         raise ValueError("动作须为 buy 或 sell")
     scope = value.get("action_scope", "fund_product")
-    if scope not in ("fund_product", "sector_stock_proxy", "tracked_index_proxy"):
+    if scope not in (
+        "fund_product",
+        "sector_stock_proxy",
+        "tracked_index_proxy",
+        "gold_asset_proxy",
+    ):
         raise ValueError("动作范围无效")
     target, basis = value.get("action_target"), value.get("relation_basis", [])
     if target is not None and (not isinstance(target, str) or not target.strip()):
@@ -141,7 +148,12 @@ def _outlook_context(value, base, fund, evidence_id):
     ):
         raise ValueError("观点须保留方法、理由及含明确对象的原句语境")
     scope, basis = value.get("outlook_scope"), value.get("relation_basis")
-    if scope not in ("fund_product", "sector_stock_proxy", "tracked_index_proxy"):
+    if scope not in (
+        "fund_product",
+        "sector_stock_proxy",
+        "tracked_index_proxy",
+        "gold_asset_proxy",
+    ):
         raise ValueError("观点范围无效")
     if (
         not isinstance(basis, list)
@@ -201,6 +213,16 @@ def _case(item: dict, step: float):
         raise ValueError("日期要求 base ≤ cutoff < target")
     if case.get("base_date") != str(base.date()) or case.get("target_date") != str(target.date()):
         raise ValueError("结果与案例日期不一致")
+    windows = [
+        ArchiveCaseWindow(
+            base_date=base.date(),
+            target_date=target.date(),
+            development_target_before=value.get("development_target_before", "2026-01-01"),
+        )
+        for value in (case, protocol, result)
+    ]
+    if any(window != windows[0] for window in windows[1:]):
+        raise ValueError("案例、协议与结果开发日期上限不一致")
     for key in ("fund_code", "base_date", "target_date"):
         if key in protocol and protocol[key] != case.get(key):
             raise ValueError(f"协议与案例 {key} 不一致")
@@ -279,6 +301,8 @@ def _case(item: dict, step: float):
         **signal_fields,
         **{name: _number(original.get(name), name, probability=True) for name in SAVED},
     }
+    if any("development_target_before" in value for value in (case, protocol, result)):
+        row["development_target_before"] = windows[0].development_target_before.isoformat()
     for name, direction in (("price_plus_directional", sign), ("price_plus_contrarian", -sign)):
         expected = float(np.clip(row["price_only"] + direction * step, 0, 1))
         if abs(row[name] - expected) > TOLERANCE:

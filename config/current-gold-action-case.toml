@@ -1,0 +1,42 @@
+# 将新发现的黄金ETF定投自述用于已声明开发期，复用既有单例研究入口。
+[selection]
+source = "data/research/current-community-context/gold/open-1-excerpt-140-150.json"
+preparation = "data/research/current-gold-action-case/preparation/preparation.json"
+context = "data/research/current-gold-action-case/preparation/"
+fund_code = "022653"
+base_date = "2026-07-27"
+cutoff_date = "2026-07-27"
+target_date = "2026-07-28"
+source_time = "2026-07-27 10:45"
+action = "buy"
+action_scope = "gold_asset_proxy"
+action_target = "黄金ETF，作者未指定品牌或代码"
+support = "8.905元买入黄金ETF300份。"
+timestamp_policy = "displayed_time_archive_assumption"
+relation_pdf = "data/forward/validations/distribution-rules-20261107/huaan-i-profile.pdf"
+relation = "The 2025-12-15 prepared 022653 product document names a gold ETF feeder and domestic gold spot exposure. The author names an unspecified gold ETF. Retain a gold asset class proxy; exact ETF, common index, holdings weights and execution are unknown."
+meaning = "A reported recurring purchase is a buy-action observation. The same author's ten-year plan depends on put-selling profits; the Shanghai gold options remarks retain a separate object. Action is not a numeric sentiment or panic annotation."
+selection_history = "The July 27 statement was found in the returned scope of the first gold discussion from the fixed community search. The search snippet had a different June date. NAV outcomes were not consulted in this case preparation; previous current-cohort development work includes these dates."
+
+[evaluation]
+output = "data/research/current-gold-action-case/evaluation/"
+nav_path = "data/forward/market/20261112T200515307542Z-8c4726fa5567.csv"
+nav_sha256 = "8c4726fa5567ccdd0d12b3b38c9b0da4bb4e0f7b2478554a110d6fcc877a68b4"
+entrypoint = "autoresearch/classic-261028-2237/run_action_case_research.py"
+signal_kind = "self_reported_action"
+development_target_before = "2026-10-01"
+max_compute_seconds = 120
+probability_step = 0.1
+candidates = ["price_only", "price_plus_directional", "price_plus_contrarian", "training_up_frequency", "constant_half"]
+training = "Original price pipeline, only 022653 targets strictly before 2026-07-27. Read NAV as strings and crop to 2026-07-28 before numeric feature construction. Require July 28 to be the next recorded NAV."
+cutoff = "Existing archive-case convention: 23:00 Asia/Shanghai on July 27. This includes the separately preserved 13:12 and 13:16 remarks and permits the July 27 NAV base under the historical archive assumption. The preparation's 14:00 suggestion is preserved as a prior suggestion."
+controls = "For this buy, directional equals clipped price+0.1; contrarian equals clipped price-0.1. Independently recompute all five scores and both constant shifts."
+execution = "Freeze Evidence, ActionCase, protocol, method content identity and code/input hashes before parsing NAV. Execute existing preflight then one existing run, with 120-second budget. Preserve failures and source timestamps."
+
+[interpretation]
+status = "development_reuse"
+blindness = "Adaptive retrospective source selection. Prior current-cohort development comparisons include this date. Source includes historical price context."
+source_scope = "One authored gold ETF recurring-purchase report, with distinct option-funding context and long horizon. The exact ETF and historical page version remain unverified."
+availability = "Actual evidence and NAV were obtained in November. Displayed July timestamps are used under explicit archive assumptions; contemporaneous publication and edit history remain unknown."
+decision = "Add one target date to the existing evidence; method adoption awaits broader comparison."
+protected_state = "All existing files, formal ledgers, forecasts, paper accounts and paused schedules retain their state. Network/financial API/extra LLM/nested CLI calls zero."

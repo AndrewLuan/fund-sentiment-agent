@@ -14,6 +14,8 @@ EvidenceProvenance通过可选字段保存SourceAuthor、SourceTime、源帖子I
 不转为published_at或observed_at；引用文字必须在content中出现，但不认证其作者或
 每次出现的位置。指纹由调用者提供，不表示账本自行下载或核验了原文件。
 method_content_id 统一计算方法内容身份，供登记、事前计划和前向来源校验复用。
+ArchiveCaseWindow 固定单例档案开发的基准日、目标日及显式目标上限；默认2026年前，
+扩展上限为2026-10-01，供案例运行与累计回顾共同保护已声明的留出范围。
 Settings/load_settings 读取项目 TOML，限制工具只在当前 Codex 内使用非 LLM 能力。
 Schedule 允许记录已授权的Codex日程状态；该字段本身不启动任何后台任务。
 所有时间必须有时区；净值日期与公布时间分开，日期相邻性由结算模块依据输入行情检查。
@@ -231,6 +233,21 @@ def method_content_id(
         name=name, hypothesis=hypothesis, files=files, parent_method_id=parent_method_id
     )
     return sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+class ArchiveCaseWindow(Record):
+    base_date: date
+    target_date: date
+    development_target_before: date = date(2026, 1, 1)
+
+    @model_validator(mode="after")
+    def bounded_development(self) -> Self:
+        if not (
+            self.base_date < self.target_date < self.development_target_before
+            and self.development_target_before <= date(2026, 10, 1)
+        ):
+            raise ValueError("目标日期范围非法：须在声明的开发上限之前，上限最多为2026-10-01")
+        return self
 
 
 class Method(Record):

@@ -821,7 +821,9 @@ V2EX 回复支持正文同级元数据和双层 `flex-one-row` 头部。作者�
 
 ## 研究单条买卖动作
 
-动作案例支持三种明确范围：默认 `action_scope="fund_product"`，行业股票代理采用 `sector_stock_proxy`，共同指数代理采用 `tracked_index_proxy`。两类代理均填写 `action_target` 和 `relation_basis`。报告的 `action_context` 保留实际动作对象、关联依据和时间口径；证券行业与基金的关系由审阅者核实。
+动作案例支持四种明确范围：默认 `action_scope="fund_product"`，行业股票代理采用 `sector_stock_proxy`，共同指数代理采用 `tracked_index_proxy`，黄金资产类别代理采用 `gold_asset_proxy`。三类代理均填写 `action_target` 和 `relation_basis`。报告的 `action_context` 保留实际动作对象、关联依据和时间口径；证券行业与基金的关系由审阅者核实。
+
+`development_target_before` 在案例与协议中固定目标日期的排他上限，缺省为 `2026-01-01`；显式扩展最多到 `2026-10-01`。预检核对两者一致，运行结果携带相同上限，累计回顾复核三方一致。2026年10月起为当前研究保留范围。输入净值先按字符串读取，再按基金和目标日裁剪，随后进入原数值特征与严格时间切分。黄金资产代理保留具体ETF未知等关联条件。
 
 `cutoff_date` 显式指定信息观察截止所属日，默认采用 `base_date`。周末或休市期间发帖可将截止日放在基准日（含）至目标日（前）的区间；源时间须属于该截止日且截至23:00，基准与目标须为相邻两条净值。协议与案例共同保存该日期。训练继续采用目标日期严格早于基准日的样本。
 
