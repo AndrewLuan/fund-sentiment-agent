@@ -1,0 +1,40 @@
+# 模拟持有期间的基金事件发现与管理人公告核验。
+[scope]
+start_date = "2026-11-03"
+end_date = "2026-11-12"
+fund_codes = ["003096", "022653", "023520"]
+output = "data/forward/validations/current-event-review-20261113/"
+purpose = "Identify dividends whose registration-to-payment lifecycle overlaps the simulated holding period, plus conversions dated in it, and inspect manager announcements for share-class identity and exact terms."
+
+[budget]
+event_page_requests = 3
+web_search_calls = 3
+open_positions = 6
+pdf_screenshots = 3
+allocation = "Each worker: one fetch-events request, one neutral manager-domain search, at most two chosen document opens, and one PDF screenshot if a relevant table needs visual verification. No caller retry, additional download or login."
+
+[[workers]]
+fund_code = "003096"
+query = "site:zofund.com 中欧医疗健康 2026 分红"
+manager_domain = "zofund.com"
+
+[[workers]]
+fund_code = "022653"
+query = "site:huaan.com.cn 黄金 联接 2026 分红"
+manager_domain = "huaan.com.cn"
+
+[[workers]]
+fund_code = "023520"
+query = "site:bosera.com 科创板 人工智能 联接 2026 分红"
+manager_domain = "bosera.com"
+
+[selection]
+event_page = "Reuse fetch-events and inspect-event-lifecycles. Preserve the full page, manifest, original dates, monetary units and explicit empty-table markers. HTTP success, parse success, no selected rows and verified absence are different findings."
+manager = "Read search fragments in source order. Select at most two plausible product/family dividend or share-conversion announcements with dates relevant to the 2026 window or records discovered by the event page. Freeze URLs and reasons before opening. Retain unknown dates and distinguish direct original notices from product lists and marketing pages. If no plausible original document is identified, preserve the coverage gap."
+terms = "Verify exact share class, amount basis and precision, registration/ex/payment/conversion dates, publication role and entitlement language. Linked funds and their target ETFs are distinct products. Read the actual returned document scope; preserve unreturned pages and visual-verification failures."
+
+[execution]
+runtime = "Codex native gpt-6.1-terra medium; one worker per fund with exclusive directories"
+freeze = "Freeze protocol and relevant source hashes before calls. Record actual commands/parameters/provider/times/return content and errors; use existing capture/read/excerpt helpers."
+state = "Only assigned validation directory; NAV requests, fitting, refresh/cycle/apply, forecasts, orders, dividend registration, account changes, settlement flags, schedules and dashboard operations zero. External LLM and nested CLI calls zero."
+interpretation = "Source discovery and document review; source coverage and event status remain explicit. No automated absence claim, event registration or account correction follows from empty search results."
