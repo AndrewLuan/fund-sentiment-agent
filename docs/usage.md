@@ -755,6 +755,8 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 
 时间检查更新后，旧动作实验冻结的源码哈希与当前入口不同是预期行为；保留旧冻结和结果，不重新绑定或覆盖。早期 `run_small_window_sentiment.py` 的专用加载器未增加此检查，仅保留为原实验实现，不能据此宣称新来源已通过时间核验；动作入口只复用其评价函数。
 
+已完成动作案例可按[累计回顾协议](../config/action-case-review.toml)整理原结果、案例、协议及冻结清单。先核验逐例五项原始分数，再用现有 `experiment._metrics` 按目标日期等权汇总，使用 `probability_contrast` 比较概率列。固定±0.1对照由原价格概率在本次回顾中派生，保留其生成身份。报告同时包含逐例差值、移除单例后的汇总、买卖方向及目标涨跌构成；数据目录为 `data/research/action-case-review/`。
+
 ## 检查已审阅的风险表达案例
 
 少量网页只有相对时间时，可用 `fund_research.market_risk_cases.evaluate_reviewed_cases(train_records, review_records)` 检查固定分类器。每条记录包含来源限定的字符串 `case_id`、可见 `text`、暂定 `label`（`absent/present/unresolved`）及可选 `source_date`（`YYYY-MM-DD` 或 `None`）。日期不是必填项，也不会被补造；结果明确标记 `temporal_validation=false`、`source_chronology=not_evaluated`。

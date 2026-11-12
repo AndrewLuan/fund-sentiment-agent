@@ -1,0 +1,41 @@
+# 汇总三个已完成动作案例，保留各自来源、模型和时间假设。
+[scope]
+question = "How do saved directional and contrarian action adjustments compare with price baselines and constant shifts across the completed cases?"
+status = "development_reuse"
+selection = "The three completed self-reported action evaluations: consumer-fund sale, liquor-stock sector-proxy sale, CSI300 ETF index-proxy purchase. Fixed before aggregate computation; retain every listed case and its execution history."
+output = "data/research/action-case-review/"
+
+[[inputs]]
+name = "consumer_sale"
+result = "data/research/consumer-action-case/fit-result.json"
+case = "data/research/consumer-action-case/case.json"
+protocol = "data/research/consumer-action-case/protocol.json"
+freeze = "data/research/consumer-action-case/run-freeze.json"
+
+[[inputs]]
+name = "sector_sale"
+result = "data/research/sector-action-archive/execution/fit-result.json"
+case = "data/research/sector-action-archive/case.json"
+protocol = "data/research/sector-action-archive/protocol.json"
+freeze = "data/research/sector-action-archive/run-freeze.json"
+
+[[inputs]]
+name = "index_purchase"
+result = "data/research/index-buy-case/evaluation/metadata-recovery/fit-result.json"
+case = "data/research/index-buy-case/evaluation/metadata-recovery/case.json"
+protocol = "data/research/index-buy-case/evaluation/metadata-recovery/protocol.json"
+freeze = "data/research/index-buy-case/evaluation/metadata-recovery/run-freeze.json"
+
+[comparison]
+saved_candidates = ["price_only", "price_plus_directional", "price_plus_contrarian", "training_up_frequency", "constant_half"]
+derived_controls = ["price_minus_0.1", "price_plus_0.1"]
+controls = "Derive the two constant controls from each saved price_only probability with numpy.clip to [0,1]. Label these as current arithmetic controls. Validate saved action corrections against case action signs using the original 0.1 step."
+checks = "Require completed development status, exactly one saved prediction per case, unique fund/base/target identity, y_up in {0,1}, explicit action and finite probabilities. Recompute the five original common_metrics and compare to saved values at 1e-8 tolerance for serialized probabilities. Preserve differences in model/source hashes and training ranges."
+scores = "Use experiment._metrics with equal target-date weighting, plus per-case Brier differences and leave-one-case-out aggregates. Reuse probability_contrast for output comparisons. Independently verify arithmetic means and identity."
+context = "Compare each adjustment with its own saved price baseline. Report aggregate and each input separately, action and mapping type, timestamp assumption, fund and training coverage."
+
+[boundaries]
+data_access = "Saved case/protocol/freeze/result and source implementation only. Existing NAV, evidence bodies, models and forward accounts retain their prior state."
+operations = "Local arithmetic review with exclusive new artifacts. Preserve original source files, forecasts, ledgers and schedules. Model fitting count zero."
+decision = "Development feedback only; fixed candidate set and probability step. Adoption remains pending broader source/date evidence. Report the effect of each case and any all-up/all-down outcome concentration."
+failure = "Preserve input or metric conflicts explicitly; aggregate only after the declared checks pass for all three inputs."
