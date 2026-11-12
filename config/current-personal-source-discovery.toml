@@ -1,0 +1,48 @@
+# 三个平台入口的小批个人表达发现；各组保留独立实际获取时间。
+[scope]
+status = "current_source_development"
+fund_codes = ["003096", "022653", "023520"]
+preferred_source_window = ["2026-11-09", "2026-11-12"]
+output = "data/research/current-personal-source-discovery/"
+dates = "Select on topic and authored personal expression first; then report each selected native message date against the preferred window. Retain other dates and unknown dates. Query dates and relative ages are discovery clues."
+
+[budget]
+web_search_calls = 2
+web_open_positions = 4
+head_supplements = 2
+client_logical_calls = 1
+client_http_ceiling = 8
+client_total_seconds = 90
+allocation = "Medical: one existing anonymous client query count3 page1. Gold and AI: one single-query web search and at most two opens each; one optional beginning supplement for first readable page. Preserve unused allowance."
+
+[[workers]]
+name = "medical"
+fund_code = "003096"
+query = "中欧医疗"
+entry = "Existing fixed xueqiu-reuse-audit probe.py through import and configuration, unchanged source; isolated verified package environment."
+directory = "data/research/current-personal-source-discovery/medical/"
+
+[[workers]]
+name = "gold"
+fund_code = "022653"
+query = "黄金 持有 我的 2026年11月 site:xueqiu.com"
+entry = "Codex search tool"
+directory = "data/research/current-personal-source-discovery/gold/"
+
+[[workers]]
+name = "star-ai"
+fund_code = "023520"
+query = "科创 人工智能 持仓 2026年11月 site:bilibili.com/opus"
+entry = "Codex search tool; text pages"
+directory = "data/research/current-personal-source-discovery/star-ai/"
+
+[selection]
+web = "Read saved source fragments in order until two plausible authored personal holding, action or investment outlook pages are selected or the return ends. Freeze URLs and read ranges before opens. Read actual returned page fragments completely; preserve first three native messages in page order, including nonpersonal messages, then describe dates, speakers, objects and horizons. Media/advertising identity remains explicit."
+client = "Preserve every returned row in original order; review first three, record any additional rows as pending. Reuse extract_post_evidence for raw text/description/title and retain complete original JSON; unknown author/date/body remain unknown. Verify returned chronological order rather than assuming sort=time."
+relationships = "Fund identity, family, index and sector relations retain distinct basis. Physical gold, USD quotations, gold equity ETFs and domestic linked-fund shares retain their own object and currency. Current holdings weights require dated evidence."
+
+[execution]
+runtime = "Codex native gpt-6.1-terra, medium"
+capture = "Freeze per-worker inputs before actual calls; preserve full tool returns, parameters and times using existing helpers. Exclusive new files, including failures and amendments. Actual provider declared from tool invocation."
+client = "Use original module verification, anonymous credential isolation, cache disabled, timeout, HTTPX hooks and request ceiling. No caller retry; record all upstream attempts and redirects. No login/browser or detail/comment calls."
+state = "Only assigned research directories. NAV reads, fitting, forecasts, orders, account and schedule actions zero. External LLM calls and nested Agent CLI zero."
