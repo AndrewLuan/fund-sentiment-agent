@@ -160,7 +160,17 @@ uv run fund-research frequency-predict data/nav.csv --lookback-dates 252
 
 未结算的 `feedback_status` 为 `pending`，实际标签和误差为 `null`；从未提交结算时 `latest_outcome=null`，已提交但净值缺失时保留 pending 结算记录。零收益计为不涨，概率0.5按上涨判断。净值更正后，新报告引用最新追加结果及其 `previous_outcome_id`；旧预测和旧结算不改写，需要保留某次复盘时将输出另存新文件。逐例误差没有日期权重，不能将全部案例简单平均替代 `score`。原始依据供 Codex 比较成功与失败时阅读，不是自动生成的因果解释；报告本身不拟合、调整方法或晋升模型。
 
-比较两个方法时，将 `forecast-report` 输出保存为新文件，再调用 `compare-forecasts`。默认仅选择 `forward_on_time`；可用 `--group forward_late` 或 `--group replay` 显式切换，不合并这些组。只配对相同基金和目标日、均已结算且基准日、信息截止、提交截止及两日净值完全一致的记录。`pairs` 保留双方预测／结算 ID，`excluded` 列出仅一方预测、未结算、日期／截止不一致及净值更正未同步等原因；不会悄悄缩小样本后声称全部预测有改善。
+比较两个方法时，将 `forecast-report` 输出保存为新文件，再调用 `compare-forecasts`。默认 `--alignment strict` 选择 `forward_on_time`；可用 `--group forward_late` 或 `--group replay` 显式选择其他分组。严格模式配对相同基金和目标日、均已结算且基准日、信息截止、提交截止及两日净值完全一致的记录。`pairs` 保留双方预测／结算 ID，`excluded` 列出仅一方预测、未结算、日期／截止不一致及净值更正未同步等原因；不会悄悄缩小样本后声称全部预测有改善。
+
+显式 `--alignment same_deadline` 用于复盘两种方法在共同提交截止下的实际运行效果，适用于 `forward_on_time`。它要求共同基金／目标日／基准日、提交截止、声明行情快照SHA256及结算净值；双方信息截止分别保留。原始报告中的时间、快照和净值字段参与核对，输入文件的真实性依据其原采集与登记记录。
+
+```bash
+uv run fund-research compare-forecasts data/forecast-report.json \
+  --candidate-method CANDIDATE_ID --reference-method REFERENCE_ID \
+  --alignment same_deadline
+```
+
+输出 `alignment` 和 `comparison_scope` 标明口径。每对案例同时保存 `candidate/reference_information_cutoff`、`candidate/reference_issued_at`、双方声明快照哈希，以及候选减参照的两项秒差。公共 `information_cutoff` 只在双方一致时填写，其余为 `null`。两种模式均校验信息截止早于或等于实际登记时间。运行模式的分数包含资料、信息时点与方法的共同影响，具体因果贡献需另行研究；原严格模式的比较结果继续单独保存。
 
 `point_estimates.direction_accuracy_gain` 为候选减参照的方向准确率，`brier_improvement` 为参照减候选的 Brier 分数，正数均表示候选较好。两项先在每个共同目标日期内平均，再对日期等权。少量案例也可输出描述性差值；没有可比案例时返回 `no_comparable_cases`、空列表和 `point_estimates=null`，不填零。选择数量只是此报告中对应组的记录数，不是计划预测覆盖率。入口复用原比较函数，不计算显著性或区间，不自动选择方法；共同样本上的改善也不能消除选择性出预测的偏差。输出 `source_sha256` 绑定本次读取的报告字节，原报告和账本不改写。
 

@@ -1,0 +1,22 @@
+# 同一提交截止的前向运行复盘；保持原严格比较结果。
+[input]
+report = "data/forward/validations/current-loop-audit-20261113/compare/forecast-report.json"
+sha256 = "6637ce5c738a4c64e41d095a378dcd6bba86ff01f95629909014d9a1681f1bee"
+original_strict_result = "data/forward/validations/current-loop-audit-20261113/compare/strict-comparison.json"
+candidate_method = "cf4fe6f790bae4f8848e264d39e8ba5a18642ea1af8b7a186a4a4e7b1f7e4a62"
+reference_method = "4221fc74af1a1ba58929417eefc2cbae7ed9c81be306d411d07fb56689dfe969"
+
+[comparison]
+group = "forward_on_time"
+alignments = ["strict", "same_deadline"]
+rationale = "Operational comparison of forecasts delivered by the same fixed deadline. The candidate may have later information within that deadline; retain both information and issuance times and signed differences."
+requirements = "Same fund, target and base dates, deadline, declared market snapshot hash, and settled NAV labels. Retain exclusions. The strict comparison keeps its equal information-cutoff requirement."
+weighting = "equal_target_dates"
+interpretation = "Previously observed development feedback. Compare descriptive scores for the complete operation, including different information timings and evidence; causal attribution and adoption need separate validation."
+
+[execution]
+runtime = "Codex native gpt-6.1-terra medium"
+output = "data/forward/validations/current-loop-audit-20261113/operational-comparison/"
+entry = "Existing compare-forecasts CLI; save both modes in exclusive new files and preserve every original file."
+audit = "Freeze protocol, source report, original strict result and current comparison/CLI source hashes before execution. Record command, times and head; check paired IDs, differences, excluded cases, and independent date-weighted arithmetic from original forecast/outcome fields."
+scope = "Only local saved report reads and new validation artifacts. Network, NAV dataset reads, fitting, refresh/cycle/apply, predictions, orders, account and schedule operations zero."
