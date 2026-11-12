@@ -735,9 +735,11 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 
 ## 研究单条买卖动作
 
-动作案例支持两种明确范围：默认 `action_scope="fund_product"`，行业股票代理采用 `sector_stock_proxy`，并填写 `action_target` 和 `relation_basis`。报告的 `action_context` 保留实际动作对象、关联依据和时间口径；证券行业与基金的关系由审阅者核实。
+动作案例支持三种明确范围：默认 `action_scope="fund_product"`，行业股票代理采用 `sector_stock_proxy`，共同指数代理采用 `tracked_index_proxy`。两类代理均填写 `action_target` 和 `relation_basis`。报告的 `action_context` 保留实际动作对象、关联依据和时间口径；证券行业与基金的关系由审阅者核实。
 
-时间口径默认 `timestamp_policy="publication_required"`。对于显示时间角色为 `unspecified` 的档案材料，可另立研究协议选择 `displayed_time_archive_assumption`。案例与协议须采用相同范围及时间口径；原证据的时间角色和 `published_at` 保留原值。该选项将明确到分钟或秒的显示时间视为档案可用时间，要求显示时间与基准日同日、截至23:00，全部已声明首发和选定角色时间一致，已声明修改位于源时刻至截止之间。报告显示所用假设及待核验的历史可用性；`unknown`、`modification` 和日期缺时分的输入继续触发校验错误。具体方案见[行业动作档案实验](../config/sector-action-archive.toml)。
+`cutoff_date` 显式指定信息观察截止所属日，默认采用 `base_date`。周末或休市期间发帖可将截止日放在基准日（含）至目标日（前）的区间；源时间须属于该截止日且截至23:00，基准与目标须为相邻两条净值。协议与案例共同保存该日期。训练继续采用目标日期严格早于基准日的样本。
+
+时间口径默认 `timestamp_policy="publication_required"`。对于显示时间角色为 `unspecified` 的档案材料，可另立研究协议选择 `displayed_time_archive_assumption`。案例与协议须采用相同范围及时间口径；原证据的时间角色和 `published_at` 保留原值。该选项将明确到分钟或秒的显示时间视为档案可用时间，要求显示时间与观察截止日同日、截至23:00，全部已声明首发和选定角色时间一致，已声明修改位于源时刻至截止之间。报告显示所用假设及待核验的历史可用性；`unknown`、`modification` 和日期缺时分的输入继续触发校验错误。具体方案见[行业动作档案实验](../config/sector-action-archive.toml)。
 
 当原帖明确自述买卖、但未给出可判断的后市情绪时，可用研究模块 `autoresearch/classic-261028-2237/run_action_case_research.py` 检查动作信号。`ActionCase` 保存基金、基准／目标日、证据ID、原文哈希、来源时间、支持片段和人工声明的 `buy/sell`。买入映射为+1，卖出为−1；这是动作方向，不是恐慌或情绪标注。文字包含支持片段与已有基金标签只证明输入绑定，不能认证语义、成交或基金归属。
 
@@ -747,7 +749,7 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 
 `load_samples(DATA)` 要求新目录中的 `protocol.json`、`case.json` 和 `run-freeze.json`。清单使用仓库相对路径，绑定证据、NAV、入口、模型／证据契约及共享运行器源码。协议显式写 `selection_closed: true`、`signal_kind: self_reported_action`、`probability_step: 0.1`、`max_compute_seconds: 120`，以及 `nav_path/evidence_path/blindness/source_scope`。`evaluate` 直接调用原价格模型及评分器，保留开发状态并补充动作口径；没有自动晋升或模型导出。
 
-共享运行器同时要求冻结清单顶层的 `method_id`。动作加载器首先校验该字段为非空字符串，再读取清单绑定的证据和行情字节。采用本地研究指纹时，保存其规范化输入和计算规则，并将账本登记状态记为待登记。运行前同时检查协议、案例、文件哈希及该标识。准备阶段失败保留原日志；后续执行修订明确开始时间、原失败原因、沿用参数和新执行目录。
+共享运行器同时要求冻结清单顶层的 `method_id`。动作加载器首先校验该字段为非空字符串，再读取清单绑定的证据和行情字节；解析行情前还校验 `blindness` 和 `source_scope` 为非空字符串，供原评价器保存结果说明。采用本地研究指纹时，保存其规范化输入和计算规则，并将账本登记状态记为待登记。运行前同时检查协议、案例、文件哈希及该标识。准备阶段失败保留原日志；后续执行修订明确开始时间、原失败原因、沿用参数和新执行目录。
 
 实际运行通过现有 `run_attitude_research.main` 注入该加载器和评价器，沿用独占记录、硬时限与失败留存。`data/research/consumer-action-case/run.py` 是已完成示例，不能再次拟合到同一目录。它只验证一个档案案例，不表示前向预测成绩；新增实验需封存新选择及输入，不能借改变动作口径重写旧情绪或历史结果。
 

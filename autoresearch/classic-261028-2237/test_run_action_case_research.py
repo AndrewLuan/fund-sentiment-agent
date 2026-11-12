@@ -5,6 +5,8 @@
 显式显示时间档案假设只接受unspecified且不改变证据；行业代理保留对象和依据，
 默认旧案例及严格时间规则不变。报告交接测试用替身评价器，不实际拟合价格模型。
 冻结清单检查以数据读取探针验证方法标识的校验顺序，并覆盖旧格式合法标识。
+周末观察测试核对相邻净值、显式截止日及严格训练边界，指数代理保留实际ETF对象。
+协议说明使用合成冻结文件核对CSV读取前的校验，完整说明则继续到读取入口。
 不访问金融接口，不读取真实研究净值，不训练模型或变更研究参数。
 """
 
@@ -46,6 +48,97 @@ def test_valid_legacy_method_identity_reaches_bound_file_reader(tmp_path, monkey
     with pytest.raises(RuntimeError, match="reader reached"):
         action.load_samples(tmp_path)
     assert calls == [(action.ROOT / "bound-source", "hash")]
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_result_context_is_required_before_nav_parse(inputs, tmp_path, monkeypatch, complete):
+    _, evidence, case = inputs
+    monkeypatch.setattr(action, "ROOT", tmp_path)
+    monkeypatch.setattr(action, "__file__", str(tmp_path / "action.py"))
+    protocol = {
+        "selection_closed": True,
+        "max_compute_seconds": 120,
+        "probability_step": 0.1,
+        "signal_kind": "self_reported_action",
+        "nav_path": "nav.csv",
+        "evidence_path": "evidence.json",
+    }
+    if complete:
+        protocol.update(blindness="synthetic test", source_scope="one synthetic action")
+    payloads = {
+        "study/protocol.json": json.dumps(protocol),
+        "study/case.json": json.dumps(case),
+        "nav.csv": "synthetic CSV read sentinel",
+        "evidence.json": json.dumps(evidence),
+    }
+    for name in [
+        "action.py",
+        "src/fund_research/experiment.py",
+        "src/fund_research/models.py",
+        "run_small_window_sentiment.py",
+        "run_attitude_research.py",
+        "run_recent_prior_research.py",
+        "run_text_baseline_research.py",
+        "zenodo-collection-plan/driver.py",
+    ]:
+        key = (
+            name
+            if name == "action.py" or name.startswith("src/")
+            else "autoresearch/classic-261028-2237/" + name
+        )
+        payloads[key] = "synthetic frozen source"
+    for name, content in payloads.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    freeze = {
+        "method_id": "synthetic",
+        "files": {name: sha256(content.encode()).hexdigest() for name, content in payloads.items()},
+    }
+    (tmp_path / "study/run-freeze.json").write_text(json.dumps(freeze))
+    calls = []
+
+    def read_csv(*args, **kwargs):
+        calls.append("nav")
+        raise RuntimeError("CSV read reached")
+
+    monkeypatch.setattr(action.pd, "read_csv", read_csv)
+    with pytest.raises(
+        RuntimeError if complete else ValueError, match="CSV read" if complete else "blindness"
+    ):
+        action.load_samples(tmp_path / "study")
+    assert calls == (["nav"] if complete else [])
+
+
+def test_weekend_observation_keeps_previous_nav_and_training_boundary(inputs):
+    history, evidence, case = inputs
+    history["nav_date"] = pd.bdate_range("2025-01-03", periods=len(history))
+    case = {
+        **case,
+        "base_date": "2025-02-07",
+        "target_date": "2025-02-10",
+        "cutoff_date": "2025-02-08",
+        "source_time": "2025-02-08 10:42",
+        "action_scope": "tracked_index_proxy",
+        "action_target": "synthetic index ETF",
+        "relation_basis": ["synthetic common index document"],
+    }
+    evidence["provenance"]["source_times"][0]["text"] = case["source_time"]
+    train, test = action.prepare_case(history, evidence, case)
+    assert test.base_nav_date.iloc[0] == pd.Timestamp("2025-02-07")
+    assert test.target_nav_date.iloc[0] == pd.Timestamp("2025-02-10")
+    assert train.target_nav_date.max() < pd.Timestamp("2025-02-07")
+    context = action.ActionCase.model_validate(case).context()
+    assert context["cutoff_date"] == "2025-02-08"
+    assert context["action_scope"] == "tracked_index_proxy"
+    for invalid in [None, "2025-02-06", "2025-02-10"]:
+        with pytest.raises(ValueError):
+            action.prepare_case(history, evidence, {**case, "cutoff_date": invalid})
+    intervening = history.loc[history.nav_date.eq("2025-02-07")].assign(
+        nav_date=pd.Timestamp("2025-02-08")
+    )
+    with pytest.raises(ValueError, match="下一条净值"):
+        action.prepare_case(pd.concat([history, intervening]), evidence, case)
 
 
 @pytest.fixture

@@ -3,6 +3,9 @@
 ActionCase 用 Pydantic 保存人工动作判断、原文哈希和日期；prepare_case 核对证据
 关联及来源时间，复用 experiment.build_features，仅用基准日前已完成标签训练。
 ActionCase.context 交接动作对象、基金关联依据和时间口径，行业代理必须显式填写；
+指数代理使用tracked_index_proxy，关联依据说明实际ETF与研究基金的共同指数。
+cutoff_date显式保存观察截止所属日，默认采用基准日；周末等间隔要求基准日≤
+截止日<目标日，历史净值仍须为相邻两条，训练目标严格早于基准日。
 它不认证证券当前持仓或成交。原基金案例仍默认fund_product及严格首发口径。
 _source_timestamp 复用标准库解析明确到分钟或秒的本地日期，不补缺失时刻。
 默认首发须同日且一致，所有明确修改须在源时刻至截止之间；未知角色不能作首发。
@@ -12,6 +15,7 @@ _source_timestamp 复用标准库解析明确到分钟或秒的本地日期，�
 load_samples 复用原哈希读取器；evaluate 复用原价格模型、固定概率修正及评分器。
 load_samples首先检查冻结清单的非空字符串method_id，再读取绑定的数据字节；
 标识用于共享运行器的开始及结果记录，账本登记状态由研究记录另行说明。
+协议的blindness及source_scope说明在解析行情前检查，供原评价器构建结果使用。
 既有独占运行器负责预算和失败留存；本入口不联网、不调用LLM、不导出模型。
 旧白酒窗口源码及其冻结不变。仅支持2026年前档案开发，截止固定为23:00的研究假设。
 """
@@ -44,7 +48,10 @@ class ActionCase(Record):
     source_time: Nonempty
     support: Nonempty
     action: Literal["buy", "sell"]
-    action_scope: Literal["fund_product", "sector_stock_proxy"] = "fund_product"
+    action_scope: Literal["fund_product", "sector_stock_proxy", "tracked_index_proxy"] = (
+        "fund_product"
+    )
+    cutoff_date: date | None = None
     action_target: Nonempty | None = None
     relation_basis: list[Nonempty] = Field(default_factory=list)
     timestamp_policy: Literal["publication_required", "displayed_time_archive_assumption"] = (
@@ -57,10 +64,10 @@ class ActionCase(Record):
             raise ValueError("动作对象不能仅为空白")
         if any(not item.strip() for item in self.relation_basis):
             raise ValueError("关联依据不能仅为空白")
-        if self.action_scope == "sector_stock_proxy" and (
+        if self.action_scope != "fund_product" and (
             self.action_target is None or not self.relation_basis
         ):
-            raise ValueError("行业股票代理须声明实际动作对象及基金关联依据")
+            raise ValueError("动作代理须声明实际动作对象及基金关联依据")
         return self
 
     def context(self) -> dict:
@@ -73,6 +80,7 @@ class ActionCase(Record):
                 "action_target",
                 "relation_basis",
                 "timestamp_policy",
+                "cutoff_date",
             },
         )
 
@@ -121,9 +129,14 @@ def prepare_case(history: pd.DataFrame, evidence: dict, case: dict):
         else "缺少显式档案假设所绑定的unspecified显示时间",
     )
     source_time = _source_timestamp(case.source_time)
-    cutoff = pd.Timestamp(str(case.base_date) + " 23:00:00")
+    cutoff_day = case.cutoff_date or case.base_date
     prior.require(
-        source_time.date() == case.base_date and source_time <= cutoff,
+        case.base_date <= cutoff_day < case.target_date,
+        "观察截止日须位于基准日（含）至目标日（前）",
+    )
+    cutoff = pd.Timestamp(str(cutoff_day) + " 23:00:00")
+    prior.require(
+        source_time.date() == cutoff_day and source_time <= cutoff,
         "来源日期不符或晚于截止",
     )
     for text in publication_times + selected_times:
@@ -176,10 +189,18 @@ def load_samples(data_dir):
     }
     prior.require(required <= files.keys(), "缺少来源或代码冻结")
     protocol, case = json.loads(files[protocol_path]), json.loads(files[case_path])
+    prior.require(
+        all(
+            isinstance(protocol.get(field), str) and bool(protocol[field].strip())
+            for field in ("blindness", "source_scope")
+        ),
+        "协议须填写非空字符串blindness及source_scope研究说明",
+    )
     context = ActionCase.model_validate(case).context()
     prior.require(
         protocol.get("action_scope", "fund_product") == context["action_scope"]
-        and protocol.get("timestamp_policy", "publication_required") == context["timestamp_policy"],
+        and protocol.get("timestamp_policy", "publication_required") == context["timestamp_policy"]
+        and protocol.get("cutoff_date") == context["cutoff_date"],
         "协议与案例的动作范围或时间口径不一致",
     )
     prior.require(

@@ -1,0 +1,34 @@
+# 根据已保存买入自述和同期产品资料，固定周末观察的指数代理案例。
+[selection]
+preparation = "data/research/index-buy-case/preparation/source-review.md"
+excerpt = "data/research/index-buy-case/preparation/excerpt.json"
+fund_code = "000051"
+base_date = "2025-04-03"
+cutoff_date = "2025-04-05"
+target_date = "2025-04-07"
+source_time = "2025-04-05 10:42"
+action = "buy"
+action_scope = "tracked_index_proxy"
+action_target = "510310沪深300ETF"
+timestamp_policy = "displayed_time_archive_assumption"
+source_meaning = "Author reports a purchase in a weekly transaction record. Individual execution date and time remain unknown; the signal is availability of the reported action."
+relation = "2024 product documents link 000051 and 510310 to the CSI300 index. Reference exact saved PDF versions and pages in the preparation review."
+
+[evaluation]
+output = "data/research/index-buy-case/evaluation/"
+nav_path = "data/research/initial-cohort/nav.csv"
+entrypoint = "autoresearch/classic-261028-2237/run_action_case_research.py"
+max_compute_seconds = 120
+probability_step = 0.1
+training = "Original price model; 000051 training target dates strictly earlier than 2025-04-03."
+target = "Adjacent unit NAV records 2025-04-03 and 2025-04-07; strict positive return is up. Source observed-day cutoff is 2025-04-05 23:00 Asia/Shanghai."
+candidates = ["price_only", "price_plus_directional", "price_plus_contrarian", "training_up_frequency", "constant_half"]
+controls = "For this single buy, directional equals fixed +0.1 and contrarian equals fixed -0.1, clipped to [0,1]. Retain both identities and all five scores."
+freeze = "Create exclusive evidence, case, protocol, runner and run-freeze with method_id before parsing NAV. Hash NAV bytes first. Reuse the shared 120-second runner for one fit. Preserve original source capture times and time-role uncertainty."
+
+[interpretation]
+status = "development_reuse"
+time = "Displayed time is treated as availability under an archival assumption; source role remains unspecified and historical page version remains unverified."
+selection = "Convenience case identified in previously saved replies; prior historical research may have exposed returns. Capture timing gaps and incidental financial context remain recorded in preparation."
+decision = "Store the single-case comparison for development. Adoption awaits broader evidence."
+effects = "New local case artifacts; existing forecasts, ledgers, accounts, schedules and 2026 NAV retain their prior state."
