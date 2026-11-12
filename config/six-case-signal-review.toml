@@ -1,0 +1,27 @@
+# 将已完成的五例回顾与黄金新例合并，复用保存概率检查恒定调整对照。
+[scope]
+status = "development_reuse"
+selection = "All five cases in the existing mixed-signal request plus the single completed current gold action case. Retain the complete six-case set and original execution/provenance history."
+prior_request = "data/research/mixed-signal-review/preparation/request-preparation/request.json"
+prior_result = "data/research/mixed-signal-review/compatibility-execution/stdout.json"
+new_request = "data/research/current-gold-action-case/validation/review-request.json"
+new_result = "data/research/current-gold-action-case/validation/review-result.json"
+output = "data/research/six-case-signal-review/"
+
+[comparison]
+entry = ".venv/bin/fund-research action-case-review REQUEST.json"
+probability_step = 0.1
+candidates = ["price_only", "price_plus_directional", "price_plus_contrarian", "training_up_frequency", "constant_half", "constant_shift_down", "constant_shift_up"]
+weighting = "Equal target dates, equal cases within a shared date. Keep each case, signal-kind groups and every leave-one-target-date-out result."
+checks = "Resolve references against each original request directory, verify supplied hashes, then create one new request with six entries. Preserve method IDs and local-freeze registration statuses. Freeze request, this protocol, current implementation and uv.lock before one CLI call."
+validation = "An independent native worker recomputes Brier/accuracy/date counts and constant-shift relations from saved probabilities with Python standard library at absolute tolerance 1e-8. The leave-gold-out report must reproduce the existing five-case aggregate; the outlook subgroup must reproduce the existing single outlook. Compare all per-date exclusions and record target composition."
+interpretation = "Evaluate contrarian-minus-constant-down Brier across the full set and all exclusions. All source selection is retrospective and all outcomes have already been exposed. A single asset category case contributes one date."
+
+[boundaries]
+runtime = "Codex native gpt-6.1-terra, medium workers for execution and independent validation."
+reads = "Saved results, cases, protocols, method/provenance and code. Results include historical outcome fields already used in development."
+network_calls = 0
+nav_dataset_reads = 0
+model_fits = 0
+state = "New exclusive artifacts within output only. Preserve source files, all formal ledgers, predictions, paper accounts and paused schedules. Extra LLM and nested Agent CLI calls zero."
+decision = "Use cumulative development evidence to direct further source and method research. Adoption remains pending broader evidence."
