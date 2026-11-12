@@ -1,0 +1,25 @@
+# 网页工具打开失败后的独立普通HTTP读取决定。
+[scope]
+parent = "config/current-native-voices.toml"
+selection = "data/research/current-native-voices/star-ai/selection.json"
+source_index = 0
+url = "https://finance.sina.com.cn/money/fund/aiassistant/etfwp/2026-11-12/doc-iniymwrc1229169.shtml"
+output = "data/research/current-native-voices/star-ai/http-followup/"
+reason = "The original readable-page condition stopped before ordinary HTTP. Preserve that completed result and inspect the first already selected URL with the existing requests capture protocol."
+
+[budget]
+article_http_requests = 1
+comment_http_requests = 1
+search_calls = 0
+web_opens = 0
+request_seconds = 15
+max_body_bytes = 1048576
+retries = 0
+redirects = 0
+
+[execution]
+runtime = "Codex native gpt-6.1-terra medium"
+article = "Freeze URL, prior selection and source hashes, then use requests with trust_env=False, stream=True, allow_redirects=False; preserve response bytes and safe receipt. Read actual article, source, time and comment meta."
+comments = "Only after successful article and actual channel/newsid binding, one comment5.news.sina.com.cn/page/info call page1/page_size5/format=json/group0; use existing extract_sina_comments. Preserve both lists and duplicate records, inspect first3 per list."
+meaning = "Separate media report, personal comment, timeframe and asset identity. Keep failures, unknowns, raw dates and market context exposure."
+state = "Only the new output directory. NAV API, fitting, ledger, forecasts, accounts, orders, events, schedule, external LLM and nested CLI calls zero."

@@ -1,0 +1,48 @@
+# 根据首轮零修正诊断，补充可读个人表达与消息时间。
+[scope]
+fund_codes = ["003096", "022653", "023520"]
+preferred_window = ["2026-11-09", "2026-11-13"]
+output = "data/research/current-native-voices/"
+purpose = "Inspect readable personal expressions and actual native dates after the first forward cycle relied on three search snippets. Select on topic before recording date eligibility; preserve all returned rows and repetition."
+
+[budget]
+client_logical_calls = 1
+client_http_ceiling = 8
+client_seconds = 90
+web_search_calls = 2
+web_open_positions = 4
+article_http_requests = 1
+comment_http_requests = 1
+allocation = "Medical: one existing symbol query, count3/page1; gold: one neutral search and two opens; AI: one neutral search and two opens, plus one ordinary article HTTP and one legacy comment request if binding is established. No caller retries."
+
+[[workers]]
+name = "medical"
+fund_code = "003096"
+entry = "Existing audited XueqiuClient.get and bounded probe hooks"
+endpoint = "/query/v1/symbol/search/status"
+symbol = "F003096"
+parameters = "count=3,page=1,source=user,sort=time,comment=0,hl=0; preserve actual serialized parameters"
+identity = "F003096 is a constructed discovery clue; verify returned product references. Bare 003096 is normalized as a stock by the upstream helper, so retain the explicit clue."
+
+[[workers]]
+name = "gold"
+fund_code = "022653"
+query = "黄金 基金 我的持仓 2026年11月 site:zhihu.com"
+entry = "Codex search and open"
+
+[[workers]]
+name = "star-ai"
+fund_code = "023520"
+query = "科创 人工智能 2026年11月12日 site:finance.sina.com.cn"
+entry = "Codex search/open, existing ordinary requests capture and extract_sina_comments"
+
+[selection]
+web = "Read source fragments in original order until two topic-related candidates are selected or return ends. Gold prioritizes authored holding/action/outlook; AI prioritizes original article pages that can expose comment binding. Freeze URLs and reasons before opening; inspect actual returned scope. Select first three native posts per page/response list before classifying viewpoint and date; preserve remaining original content."
+ai_comments = "First selected readable article only. Extract channel/newsid from its actual HTML using the existing audited approach, then make at most one legacy page/info call. Binding missing or failure preserves the gap. Reuse extract_sina_comments; ordinary and hot lists retain their own order and duplicates."
+client = "Preserve all raw response rows; inspect first three using extract_post_evidence. Keep original timestamps and authored object. Verify actual chronology. Anonymous isolated client, cache disabled, original HTTP hooks and timeout."
+
+[execution]
+runtime = "Codex native gpt-6.1-terra medium, one exclusive directory per worker"
+freeze = "Exclusive protocol/source fingerprints before calls; capture actual provider, parameters, full returns, times and errors. Use existing web capture and source pagination helpers."
+meaning = "Company, sector, physical gold, gold equity ETF and linked fund identities are separate; media writers and readers have separate roles. Search snippet, readable text, unknown dates and missing bodies retain distinct status."
+state = "Source research only. Account, ledger, prediction, order, event, schedule, NAV API and fitting operations zero. Full returned page market context is retained with exposure noted. Extra LLM calls and nested CLI zero."
