@@ -1,0 +1,41 @@
+# 以日常操作表达发现个人来源；原始结果与上一轮分别保存。
+[scope]
+fund_codes = ["003096", "022653", "023520"]
+preferred_window = ["2026-11-09", "2026-11-13"]
+output = "data/research/current-action-voices/"
+purpose = "Explore authored investment expressions after neutral month/holding queries returned mainly institutional documents. Acquisition yield is descriptive; action-word queries do not estimate population sentiment."
+
+[budget]
+search_calls = 6
+open_positions = 6
+ordinary_http_requests = 3
+per_worker = "Two separate fixed queries, one original-page candidate per query, one optional ordinary HTTP read for the first selected URL. Preserve every actual call and unused allowance."
+http_timeout_seconds = 15
+max_body_bytes = 1048576
+
+[[workers]]
+name = "medical"
+fund_code = "003096"
+queries = ["中欧医疗 今天 加仓", "中欧医疗 今天 赎回"]
+
+[[workers]]
+name = "gold"
+fund_code = "022653"
+queries = ["黄金基金 今天 还拿着", "黄金基金 今天 卖了"]
+
+[[workers]]
+name = "star-ai"
+fund_code = "023520"
+queries = ["科创人工智能 今天 加仓", "科创人工智能 今天 快跑"]
+
+[selection]
+search = "Use each query separately with unrestricted domains. Read saved fragments in original order until the first plausible authored personal expression is selected or the return ends. Preserve actual reviewed indices and freeze URL/reason before opening. Older expressions can establish source usability; classify their dates separately."
+page = "Prefer a stable authored post over a topic list. For a list candidate, open the stable original URL explicitly present in the returned fragment when available; record this choice. Read the full returned scope, retaining up to three authored units in source order. Advertisements and navigation remain in raw data; document their role before selecting authored units."
+semantics = "Preserve author, quoted speaker, exact object, action, conditions, stated horizon, native publication time and acquisition time. Separate direct share, family, index/sector proxy and unknown relation. Stated next-day outlook is optional. Preserve repeats and separate query selection effects from expressed sentiment."
+http = "One ordinary requests read of the first selected URL when useful, including after tool-open failure. trust_env=False, stream=True, allow_redirects=False; preserve bytes/status. CAPTCHA or login ends the path. Caller retries and additional discovery calls have allowance zero."
+
+[execution]
+runtime = "Three Codex native gpt-6.1-terra medium workers, exclusive per-worker directories"
+capture = "Freeze this protocol and existing helper hashes before calls. Save actual provider, parameters, started_at, completed_at and full return. Reuse prepare_web_capture, read_web_source, extract_web_excerpt and applicable existing HTML/post adapters."
+exposure = "Preserve returned price/NAV context and record exposure. Discovery words such as today and search dates require original-page date verification. Rewritten tool summaries remain summaries."
+state = "Writes confined to each worker output directory. NAV requests, model fits, scoring, ledger, forecasts, orders, account changes, schedules, external LLM and nested CLI calls have allowance zero."

@@ -1,0 +1,42 @@
+# 跨平台当前个人表达发现：每基金一条中性查询，按实际材料解释覆盖。
+[scope]
+fund_codes = ["003096", "022653", "023520"]
+preferred_window = ["2026-11-09", "2026-11-13"]
+output = "data/research/current-broad-voices/"
+purpose = "Discover readable authored holding, action and outlook statements across public platforms after prior domain-specific searches produced sparse personal text. Preserve distinct speakers, horizons, products and duplicates."
+
+[budget]
+search_calls = 3
+open_positions = 6
+ordinary_http_requests = 3
+per_worker = "One neutral query, up to two selected page opens, one optional ordinary HTTP read of the first selected original URL. No caller retry, login, browser challenge or additional search. Preserve unused allowance."
+http_timeout_seconds = 15
+max_body_bytes = 1048576
+
+[[workers]]
+name = "medical"
+fund_code = "003096"
+query = "中欧医疗健康 2026年11月 持有"
+
+[[workers]]
+name = "gold"
+fund_code = "022653"
+query = "黄金基金 2026年11月 投资记录"
+
+[[workers]]
+name = "star-ai"
+fund_code = "023520"
+query = "科创人工智能 基金 2026年11月 持仓"
+
+[selection]
+web = "Inspect saved source inventory and read fragments in original order until two plausible authored personal holding/action/outlook candidates are selected or the return ends. Prefer original authored pages over search aggregators. Freeze URLs and reasons before opens. Keep actual reviewed index ranges."
+body = "Read actual returned scope completely. Per page, retain the first three native messages in page order before classifying sentiment/date. Separate main author, quoted speaker and reply. When only one article exists, retain it as one authored unit. Unknown authors/times and missing bodies remain explicit."
+http = "One ordinary requests capture of the first selected original URL is permitted if needed for readable body, including after tool-open failure. Use existing bounded capture protocol, trust_env=False, stream=True, no redirect or caller retry. Preserve original failure and raw bytes. A CAPTCHA/login challenge ends that path."
+relation = "Judge direct fund share, fund family, index/sector proxy and unknown linkage separately. 003096 differs from the China-Europe cross-border healthcare mother fund; 022653 differs from other gold ETF brands, gold equities and physical gold; 023520 linked A differs from target ETFs and other managers. Quote the object actually named."
+horizon = "Record stated horizon, conditions and uncertainty. Explicit next-day predictions are not a selection prerequisite; potential relevance to next-day returns is a later testable hypothesis."
+
+[execution]
+runtime = "Three Codex native gpt-6.1-terra medium workers with exclusive directories"
+freeze = "Before calls save protocol and source hashes exclusively. Record actual provider/parameters/start/end/full return; reuse prepare_web_capture/read_web_source/extract_web_excerpt and existing HTML/post adapters."
+exposure = "Preserve whole returned market context and record exposure. Query dates are discovery clues; actual native dates and current version uncertainty control interpretation."
+state = "Only worker directories. NAV APIs, fitting, scoring, formal ledger, forecasts, orders, accounts, event registration, schedules, external LLM and nested CLI calls zero."

@@ -1,6 +1,7 @@
 """离线验证工具封装到检索草稿的交接，不调用搜索、模型或真实研究账本。
 
 合成返回覆盖错误块与重复来源交错、正文数字引用、行内编号、CRLF及搜索/页面差别；
+来源引用行摘要中的数字标记通过草稿、模型校验及分页原样传递，并保留位置诊断。
 纯汉字行内标签也保留在原摘要中，不拆成新来源或改写原返回。
 坏时间、错误状态和混合工具参数应拒绝。CLI 验证只读整理不创建账本，
 其 request-only 输出可由既有 search-run 在临时目录登记，并保持原始返回哈希。
@@ -267,6 +268,20 @@ def test_interleaved_errors_duplicates_and_unicode_preserve_result_mapping():
     assert report["inspection"]["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
     assert len(report["inspection"]["body_numeric_citations"]) == 2
     assert report["inspection"]["results_audit"]["matches"]
+
+
+def test_source_line_numeric_reference_survives_capture_and_pagination():
+    token = "\ue200cite\ue2022002\ue201"
+    raw = block().replace("[wordlim: 200]", f"[wordlim: 200] 文号{token}年")
+    original = capture(raw)
+    saved = deepcopy(original)
+    report = prepare_web_capture(original, outcome="completed")
+    request = SearchRunInput.model_validate(report["search_run"])
+    assert request.raw_response == raw and token in request.results[0].snippet
+    assert report["inspection"]["body_numeric_citations"][0]["placement"] == "source_citation_line"
+    assert report["inspection"]["results_audit"]["matches"] is True
+    page = read_web_source(original, source_index=0, max_characters=4000)
+    assert page["content"] == raw and original == saved
 
 
 @pytest.mark.parametrize("action", ["open", "click"])

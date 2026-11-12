@@ -7,7 +7,8 @@ inspect_web_response 复用标准正则、SHA256 和 Pydantic URL/结果契约�
 分隔符的原字符区间和提示哈希，不计作来源或混入首标题；未知提示边界报错。
 仅在返回开头识别此格式，正文中的同类文字保持原样，不据提示执行重试或访问。
 正文内已观察到的数字引用单列为 body_numeric_citations，保留字符区间及重复，
-不作为来源边界或解释为数值事实；只接受来源引用行之后的完整 ASCII 数字标记。
+保留完整 ASCII 数字标记；来源引用行摘要中的数字标记增加placement字段，
+其余正文维持原字段。标题、行首和嵌套位置继续校验，数字含义由调用者核对。
 字母数字分段的行内编号可出现在来源引用行附带的片段或后续正文，
 inline_identifier_citations 分别记录位置与原编号；仅支持字母开头、短横线分段的
 完整 ASCII 标记，不认证文档身份。标题、嵌套或行首标记不因此放宽。
@@ -198,12 +199,17 @@ def inspect_web_response(
             numeric = _BODY_NUMERIC_CITATION.match(raw_response, marker.start(), end)
             identifier = _INLINE_IDENTIFIER_CITATION.match(raw_response, marker.start(), end)
             text_label = _INLINE_TEXT_CITATION.match(raw_response, marker.start(), end)
-            if marker.start() >= citation.end() and numeric is not None:
+            if marker.start() >= primary_token_end and numeric is not None:
                 body_numeric_citations.append(
                     {
                         "source_index": index,
                         "numeric_text": numeric["number"],
                         "raw_character_span": [numeric.start(), numeric.end()],
+                        **(
+                            {"placement": "source_citation_line"}
+                            if marker.start() < citation.end()
+                            else {}
+                        ),
                     }
                 )
             elif (

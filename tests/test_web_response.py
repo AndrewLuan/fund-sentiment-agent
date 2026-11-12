@@ -6,7 +6,8 @@
 汉字及已观察字符集内的混合财经标签独立记录，残缺标签、标题和行首位置继续拒绝。
 混合标签覆盖空标题HTML、重复来源、长度上限及原字符区间；ASCII独立标签保持原规则。
 行首栏目标签由调用者显式声明偏移；缺省保留歧义错误，分隔符与URL标题仍校验。
-未知、残缺、嵌套及标题标记仍拒绝；数字引用仍只允许在引用行之后。
+数字引用覆盖来源引用行摘要与后续正文，前者记录placement，后者保持原字段。
+未知、残缺、嵌套及标题标记仍拒绝，行首数字标记保留来源边界检查。
 模糊分隔符及未知格式应失败；结果比较只核对标题/URL，不冒充正文与全网完整性。
 CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错误的非零退出。
 前置 robots 提示与首标题分开，CRLF/字符区间可还原原串；正文同文不移除，
@@ -329,7 +330,6 @@ def test_inline_numeric_citations_preserve_sources_and_original_offsets(newline)
     "raw",
     [
         block(title="标题\ue200cite\ue2025\ue201"),
-        block().replace("[wordlim: 200]", "[wordlim: 200] \ue200cite\ue2025\ue201"),
         block(body="数字引用\ue200cite\ue2025"),
         block(body="未知格式\ue200cite\ue2025x\ue201"),
         block(body="非ASCII数字\ue200cite\ue202５\ue201"),
@@ -338,6 +338,45 @@ def test_inline_numeric_citations_preserve_sources_and_original_offsets(newline)
     ],
 )
 def test_extra_citations_outside_known_body_format_still_rejected(raw):
+    with pytest.raises(ValueError):
+        inspect_web_response(raw)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("bracket", [False, True])
+def test_numeric_citations_on_source_line_preserve_location_and_body_contract(newline, bracket):
+    token = "\ue200cite\ue2022002\ue201"
+    first = block(title="来源😀", body=f"正文{token}号").replace(
+        "[wordlim: 200]", f"[wordlim: 200] Published: today; 文号{token}与{token}"
+    )
+    if bracket:
+        first = first.replace("\ue200cite\ue202sample0\ue201", "【turn123search0】")
+    raw = SEP.join([first, block(ref="sample1"), first]).replace("\n", newline)
+    result = inspect_web_response(raw)
+    assert result["source_count"] == 3
+    entries = result["body_numeric_citations"]
+    assert [row["source_index"] for row in entries] == [0, 0, 0, 2, 2, 2]
+    for index, row in enumerate(entries):
+        assert raw[slice(*row["raw_character_span"])] == token
+        assert row["numeric_text"] == "2002"
+        if index % 3 < 2:
+            assert row["placement"] == "source_citation_line"
+        else:
+            assert set(row) == {"source_index", "numeric_text", "raw_character_span"}
+    assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "\ue200cite\ue2022002",
+        "\ue200cite\ue2022002x\ue201",
+        "\ue200cite\ue202２００２\ue201",
+        "\ue200cite\ue202\ue200cite\ue2022002\ue201",
+    ],
+)
+def test_invalid_numeric_citations_on_source_line_still_fail(token):
+    raw = block().replace("[wordlim: 200]", f"[wordlim: 200] 文号{token}")
     with pytest.raises(ValueError):
         inspect_web_response(raw)
 
