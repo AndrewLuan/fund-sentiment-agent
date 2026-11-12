@@ -4,6 +4,8 @@ LiveSettings 固定本轮基金、资金与策略阈值；load_live 从显式JSO
 LiveSession 复用 market/forward/Ledger/PaperStore：refresh 取得真实净值并结算，
 cycle 登记频率基线及模拟指令，apply_sentiment 消费当前Codex已登记的预测。
 舆情申请必须引用该轮基线冻结的行情快照；不同输入在创建应用记录和订单前拒绝。
+显式绑定有界策略的新方法通过context_adjustment核验实际周期基线、调整和概率，
+校验完成后再创建应用记录；命名有界候选的新交接须绑定策略，其它方法保留通用入口。
 write_report 原子替换看板报告，错误和滞后数据保留；浏览器刷新不触发交易。
 报告中的 prediction_scores 直接使用 Ledger.score 的日期等权分组，保留准时、迟到、
 回放及待结算边界；方法名称另附映射，不在看板重算或混入模拟交易收益。
@@ -685,7 +687,8 @@ class LiveSession:
                 raise
 
     def _apply_sentiment(self, method_id):
-        from .models import Forecast
+        from .context_adjustment import validate_adjustment
+        from .models import Forecast, Method
 
         self.initialize()
         base, target = valuation_dates(self.settings, self.clock())
@@ -720,9 +723,15 @@ class LiveSession:
             raise ValueError("舆情预测须准时、基础日期匹配且引用实际证据")
         cycle_path, history = self._cycle_history(cycle)
         cycle_digest = sha256(cycle_path.read_bytes()).hexdigest()
-        self._baseline_predictions(cycle, cycle_digest)
+        baselines = self._baseline_predictions(cycle, cycle_digest)
         if any(p.data_snapshot_sha256 != cycle_digest for p in predictions):
             raise ValueError("舆情预测须使用本轮基线冻结的行情快照")
+        for prediction in predictions:
+            validate_adjustment(
+                prediction,
+                methods={key: Method.model_validate(value) for key, value in methods.items()},
+                baselines=baselines,
+            )
         application = self.root / "applications" / f"{target}.json"
         identity = {
             "method_id": method_id,

@@ -1,5 +1,7 @@
 # 复用与适配决策
 
+有界舆情候选原先只在自然语言方法中写明调整幅度，通用预测及账户入口仅校验其通用字段。本次增加可选 `ContextAdjustment` 与 `ContextPolicy`，复用Pydantic、现有方法内容哈希、基线预测、账本追加和订单入口；共享纯函数在登记前及应用前核验同一策略。命名候选的新交接须带机器策略，其他候选保留通用入口。新增逻辑只负责基线引用、声明步长与截断结果的一致性，具体语义继续由Codex判断。[使用说明](usage.md#前向预测与模拟账户)
+
 五篇近期正文的特征交接直接复用 `Ledger.add_search_run/add_evidence/add_method/add_annotation/build_sentiment/sentiment_report`、Pydantic、既有HTML及网页摘录入口。新增[研究协议](../config/current-evidence-snapshot.toml)固定来源、分值、实际登记时间与三基金快照；三路准备共用单个研究账本写入者。源码与依赖沿用现有实现，逐句语境保存在 `contexts`，未知态度通过原有部分标注规则保留。[实际结果](research.md#近期正文进入三基金研究快照)
 
 近期跨平台返回混合了 `reddit`、`youtube`、`academia` 方括号来源头，原检查器因无法识别这些边界而拒绝整串。此次只扩展 `web_response` 既有引用类型清单，草稿转换、分页、结果审计和原串哈希继续共用原入口。291项相关离线测试及独立复核通过；Terra对原医疗与黄金失败封装分别恢复21和34个来源，原失败及恢复记录分别保留。新增依赖数为0，实际来源类型与正文覆盖见[近期采集结果](research.md#近期参数采集与混合来源标记修复)。

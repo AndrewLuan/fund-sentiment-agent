@@ -19,6 +19,7 @@ add_evidence 在同一锁内核对检索 UUID、结果序号、URL、原查询�
 add_method 复用models.method_content_id固化方法文本身份；add_forecast 固化行情与显式舆情快照 ID，要求舆情所用证据
 已列入请求，_validate_forecast_sentiment 核对账本关联、CSV 与有效时间，不自动改写请求。
 add_forecast 可选 reject_late 在持锁追加前复核当前时钟，供有严格截止的批次使用。
+显式有界候选在追加前调用context_adjustment核验基线引用、步长与概率；通用旧方法沿用原输入。
 截止后完成确定性聚合可以使用，但前向预测的证据、标注和方法须在截止前可用。
 settle 只追加净值结算/更正，缺失数据保持 pending；旧预测缺少可选舆情引用时按空列表读取。
 score 按方法和目标日期加权，分别报告准时、迟到、回放及事件状态，未给计划数量时
@@ -535,6 +536,13 @@ class Ledger:
                 ):
                     raise ValueError("前向预测使用了截止时间之后登记或取得的证据")
             self._validate_forecast_sentiment(request, evidence=evidence, methods=methods, now=now)
+            from .context_adjustment import validate_adjustment
+
+            validate_adjustment(
+                request,
+                methods=methods,
+                baselines=[Forecast.model_validate(x) for x in self._read("predictions")],
+            )
             archive = self.root / "snapshots" / f"{request.data_snapshot_sha256}.csv"
             archive.parent.mkdir(parents=True, exist_ok=True)
             if archive.exists():

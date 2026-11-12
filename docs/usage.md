@@ -952,6 +952,20 @@ result = runner.main(
 
 开发主对话将实际运行委派给 `gpt-6.1-terra`、推理强度 `medium` 的 Codex 原生子会话；主对话只做开发、审查和离线测试。`forward-apply` 除检查基金、日期、截止与证据外，还要求舆情预测的行情 SHA256 等于该轮基线快照，防止不同输入混入同一轮账户对照。拒绝时不创建应用记录或模拟订单。
 
+命名候选 `codex_context_bounded_adjustment` 的新预测及应用须绑定机器策略。使用已有方法登记入口同时保存以下三个文件：
+
+```bash
+.venv/bin/fund-research --data-dir data/forward/ledger method codex_context_bounded_adjustment \
+  --file config/forward-sentiment-method.md \
+  --file config/context-adjustment-policy.json \
+  --file src/fund_research/context_adjustment.py \
+  --hypothesis '以固定幅度检验Codex语境判断对同轮频率基线的增量'
+```
+
+新预测的 `context_adjustment` 例如 `{"baseline_prediction_id":"同轮同基金预测ID","delta":0,"support":"insufficient"}`。`support` 保存当前Codex的判断；程序核对基线记录、方法身份、信息时间、基金、日期、期限、快照、允许步长及最终概率。方向支持不足时步长为0，最终值仍执行 `[0.01,0.99]` 截断。可复用 `context_adjustment.read_policy/adjusted_probability` 计算结果，理由保留原文依据。其他候选方法可通过绑定同名策略文件采用这套契约，也可继续使用通用预测结构。
+
+原自然语言方法版本和历史预测继续保留；相同请求返回已登记预测。新预测使用新增策略后产生的新方法ID，原无策略记录的契约状态仍由原方法文本解释。程序校验覆盖数值与记录关系，方向支持的语义判断及其预测效果继续由来源审阅和后续评估验证。
+
 分红与拆分的实现边界见[事件处理设计](paper-events.md)。`PaperStore.confirmed_units_at` 可只读重建历史收盘确认份额及订单依据；未决订单导致无法确定时拒绝计算。它尚不产生分红现金或再投资份额，不解除收益暂定状态。
 
 `PaperStore.register_cash_dividend` 可为显式配置现金分红的研究账户登记核验后的公告与份额，再由 `advance` 推进应收和模拟到账。`register_cash_dividend_batch` 将多个账户的登记放入同一事务，任一失败全部回滚。接口字段、截止时间和旧净值保护见上述设计。

@@ -1,0 +1,8 @@
+{
+  "kind": "bounded_context_adjustment",
+  "version": 1,
+  "baseline_method_name": "pooled_recent_up_frequency",
+  "allowed_deltas": [-0.1, -0.05, 0, 0.05, 0.1],
+  "probability_floor": 0.01,
+  "probability_ceiling": 0.99
+}

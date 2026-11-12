@@ -8,6 +8,8 @@ MAX_RAW_RESPONSE_BYTES 固定该上限；SearchRun 复核文本、SHA256 和字�
 EvidenceInput 保存来源与显式提供的原文，可选检索 UUID/结果序号必须成对填写；关联本身不证明
 正文已阅读，摘要证据须由调用者明确标明。ForecastInput 固定目标、截止时间、方法和可选舆情快照引用；
 sentiment_snapshot_ids 默认空列表兼容旧预测，指定后由 Ledger 校验来源，不能重复。
+ContextAdjustment 显式保存有界候选的基线预测、概率调整和方向支持声明；ForecastInput
+可选 context_adjustment 由 context_adjustment 模块按登记的方法策略核验，旧记录沿用空值。
 Evidence、Forecast、Method、Outcome 增加由账本生成的时间和身份，调用者不能回写历史。
 EvidenceProvenance通过可选字段保存SourceAuthor、SourceTime、源帖子ID、正文范围、
 引用文字和来源指纹，旧证据缺字段时为None。SourceTime仅保留源端日期文字及角色，
@@ -259,6 +261,12 @@ class Method(Record):
     recorded_at: AwareDatetime
 
 
+class ContextAdjustment(Record):
+    baseline_prediction_id: Nonempty
+    delta: Annotated[float, Field(ge=-1, le=1, allow_inf_nan=False, strict=True)]
+    support: Literal["directional", "insufficient"]
+
+
 class ForecastInput(Record):
     fund_code: FundCode
     base_nav_date: date
@@ -270,6 +278,7 @@ class ForecastInput(Record):
     method_id: Nonempty
     evidence_ids: list[str] = Field(default_factory=list)
     sentiment_snapshot_ids: list[Nonempty] = Field(default_factory=list)
+    context_adjustment: ContextAdjustment | None = None
     data_snapshot_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
     rationale: Nonempty
     mode: Literal["forward", "replay"] = "forward"

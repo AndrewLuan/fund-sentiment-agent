@@ -2,6 +2,8 @@
 
 覆盖预测、订单与错误恢复，核对报告保留账本评分及共同日期、待结算边界；
 周期测试检查冻结快照、基线准备与舆情应用状态、失败恢复及固定截止。
+有界候选核验真实周期基线引用、固定步长和支持声明；损坏预测在应用记录及订单前拒绝，
+合法候选经过两次应用保持相同订单，另一个已登记基线不能替代本周期基线。
 所有调用写入临时目录，不运行真实行情、账户或日程。
 """
 
@@ -176,6 +178,101 @@ def test_stale_and_windows(rig):
     clock[0] += timedelta(days=1)
     with pytest.raises(ValueError, match="超过"):
         live.cycle(bootstrap=True)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [None, "probability", "step", "support", "missing", "other_fund", "other_cycle_baseline"],
+)
+def test_explicit_context_policy_checked_before_application(rig, fault):
+    from pathlib import Path
+
+    from fund_research.context_adjustment import adjusted_probability, read_policy
+    from fund_research.models import Forecast
+
+    live, clock, _ = rig
+    live.cycle()
+    path, _ = live._history()
+    baselines = [Forecast.model_validate(row) for row in live.ledger.records("predictions")]
+    evidence = live.ledger.add_evidence(
+        EvidenceInput(
+            url="https://example.org/context-policy",
+            content="合成条件观点",
+            observed_at=clock[0],
+            query="synthetic",
+            related_funds=list(live.funds),
+        )
+    )
+    method = live.ledger.add_method(
+        name="explicit bounded candidate",
+        hypothesis="synthetic",
+        files={
+            "config/context-adjustment-policy.json": Path(
+                "config/context-adjustment-policy.json"
+            ).read_text()
+        },
+    )
+    policy = read_policy(method)
+    references = baselines.copy()
+    if fault == "other_cycle_baseline":
+        other = live.ledger.add_method(
+            name="pooled_recent_up_frequency",
+            hypothesis="another registered baseline",
+            files={"baseline.txt": "synthetic alternative"},
+        )
+        base_request = baselines[0].model_dump(include=set(ForecastInput.model_fields))
+        base_request["method_id"] = other.method_id
+        references[0] = live.ledger.add_forecast(
+            ForecastInput.model_validate(base_request), snapshot=path
+        )
+    for baseline, reference in zip(baselines, references, strict=True):
+        request = baseline.model_dump(include=set(ForecastInput.model_fields))
+        request.update(
+            method_id=method.method_id,
+            evidence_ids=[evidence.evidence_id],
+            p_up=adjusted_probability(baseline.p_up, -0.1, policy),
+            information_cutoff=clock[0],
+            rationale="合成方向支持；按固定策略调整",
+            context_adjustment={
+                "baseline_prediction_id": reference.prediction_id,
+                "delta": -0.1,
+                "support": "directional",
+            },
+        )
+        live.ledger.add_forecast(ForecastInput.model_validate(request), snapshot=path)
+
+    records = live.ledger.records("predictions")
+    if fault in {"probability", "step", "support", "missing", "other_fund"}:
+        row = next(item for item in records if item["method_id"] == method.method_id)
+        if fault == "probability":
+            row["p_up"] = 0.8
+        elif fault == "step":
+            row["context_adjustment"]["delta"] = -0.2
+        elif fault == "support":
+            row["context_adjustment"]["support"] = "insufficient"
+        elif fault == "missing":
+            row.pop("context_adjustment")
+        elif fault == "other_fund":
+            row["context_adjustment"]["baseline_prediction_id"] = baselines[1].prediction_id
+        (live.ledger.root / "predictions.jsonl").write_text(
+            "".join(json.dumps(item) + "\n" for item in records)
+        )
+    if fault is not None:
+        before = (live.ledger.root / "predictions.jsonl").read_bytes()
+        with pytest.raises(ValueError):
+            live.apply_sentiment(method.method_id)
+        assert not (live.root / "applications" / "2025-03-04.json").exists()
+        assert not live.paper.report("sentiment", [])["orders"]
+        assert (live.ledger.root / "predictions.jsonl").read_bytes() == before
+    else:
+        report = live.apply_sentiment(method.method_id)
+        orders = next(a for a in report["accounts"] if a["account_id"] == "sentiment")["orders"]
+        assert len(orders) == 2
+        assert report["cycle_status"]["sentiment_status"] == "applied"
+        again = live.apply_sentiment(method.method_id)
+        assert (
+            next(a for a in again["accounts"] if a["account_id"] == "sentiment")["orders"] == orders
+        )
 
 
 def test_sentiment_application_identity(rig, monkeypatch):
