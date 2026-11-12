@@ -20,6 +20,7 @@ sentiment-report 展开固定舆情快照的原标注理由与证据范围，复
 不选择最新修订、不重算历史特征或自动分类材料。
 compare-forecasts 读取固定报告，在同组共同案例上比较两个方法，保留未配对原因及输入哈希。
 --alignment显式选择strict或same_deadline，后者要求准时前向及共同声明行情快照，保留双方时点。
+--expected-panel读取显式基金日期清单并保存其字节哈希，比较结果保留双侧缺失及完整日期评分。
 resolve_sentiment 合并同方法及同特征集的账本快照，避免不同列被 concat 静默补空。
 probability-report 复用同一开发案例校验，按固定概率箱检查置信程度及常数概率参照，
 只输出诊断和输入文件哈希，不改写实验排名、模型概率或历史成绩。
@@ -1068,19 +1069,29 @@ def compare_forecasts(
         str, typer.Option(help="forward_on_time、forward_late 或 replay")
     ] = "forward_on_time",
     alignment: Annotated[str, typer.Option(help="strict 或 same_deadline")] = "strict",
+    expected_panel: Annotated[
+        Path | None, typer.Option(help="声明基金、基准日、目标日及截止时间的JSON案例列表")
+    ] = None,
 ):
     """在已保存 forecast-report 的共同可比案例上比较方法，不训练或晋升。"""
     from .forecast_comparison import compare_forecast_cases
 
     payload = report_file.read_bytes()
+    panel_bytes = expected_panel.read_bytes() if expected_panel is not None else None
+    panel = json.loads(panel_bytes) if panel_bytes is not None else None
+    if panel_bytes is not None and panel is None:
+        raise ValueError("面板文件须为非空案例列表，不能为null")
     report = compare_forecast_cases(
         json.loads(payload),
         candidate_method_id=candidate_method,
         reference_method_id=reference_method,
         group=group,
         alignment=alignment,
+        expected_panel=panel,
     )
     report["source_sha256"] = sha256(payload).hexdigest()
+    if panel_bytes is not None:
+        report["expected_panel_source_sha256"] = sha256(panel_bytes).hexdigest()
     output(report)
 
 

@@ -10,16 +10,53 @@ alignment默认strict；same_deadline显式比较准时前向记录的共同提�
 不强求长样本、不计算区间或自动晋升。输入为 forecast-report 的 cases；忽略已派生
 的分数与对错字段，从不可变预测和最新结算重新计算。CLI 另存输入字节哈希。
 只返回新字典，不改输入、不读净值文件、不联网或调用模型；报告本身不认证来源真实性。
+可选expected_panel用_ExpectedCase核对调用者声明的基金、基准日、目标日和共同截止；
+双方都缺失的案例保留，面板之外的预测另列，原缺省比较行为保持。
+_summarize_pairs复用原日期等权评分，同时用于全部配对和完整面板日期的子集。
+覆盖率按显式面板计算，声明清单的登记时点及来源真实性由后续计划审计核验。
 """
 
+from collections import Counter
 from collections.abc import Mapping
-from typing import Any
+from datetime import date
+from typing import Any, Self
+
+from pydantic import AwareDatetime, TypeAdapter, model_validator
 
 from .comparison import _daily_differences, _mean_differences, _paired_frame
-from .models import Forecast, Outcome
+from .models import Forecast, FundCode, Outcome, Record
 
 GROUPS = ("forward_on_time", "forward_late", "replay")
 ALIGNMENTS = ("strict", "same_deadline")
+
+
+class _ExpectedCase(Record):
+    """调用者声明的比较位置；冻结状态及日历正确性另行认证。"""
+
+    fund_code: FundCode
+    base_nav_date: date
+    target_nav_date: date
+    deadline: AwareDatetime
+
+    @model_validator(mode="after")
+    def dates(self) -> Self:
+        if self.target_nav_date <= self.base_nav_date:
+            raise ValueError("面板目标日期必须晚于基准日期")
+        return self
+
+
+def _summarize_pairs(pairs: list[dict]) -> dict:
+    """复用同一评分函数描述显式案例集合，空集合保持未知分数。"""
+    estimates, n_dates = None, 0
+    if pairs:
+        frame, _ = _paired_frame({"status": "completed", "test_predictions": pairs})
+        values = _mean_differences(_daily_differences(frame))
+        estimates = {
+            "direction_accuracy_gain": float(values[0]),
+            "brier_improvement": float(values[1]),
+        }
+        n_dates = int(frame.target_nav_date.nunique())
+    return {"n_cases": len(pairs), "n_dates": n_dates, "point_estimates": estimates}
 
 
 def _records(report: Mapping[str, Any]) -> list[tuple[Forecast, Outcome | None]]:
@@ -60,6 +97,7 @@ def compare_forecast_cases(
     reference_method_id: str,
     group: str = "forward_on_time",
     alignment: str = "strict",
+    expected_panel: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """返回共同案例分数差及全部未配对原因；正值表示候选优于参照。"""
     if (
@@ -76,6 +114,14 @@ def compare_forecast_cases(
         raise ValueError(f"alignment 必须是 {ALIGNMENTS} 之一")
     if alignment == "same_deadline" and group != "forward_on_time":
         raise ValueError("same_deadline 适用于 forward_on_time 分组")
+    expected = None
+    if expected_panel is not None:
+        if not isinstance(expected_panel, list) or not expected_panel:
+            raise ValueError("expected_panel 必须是非空案例列表")
+        panel = TypeAdapter(list[_ExpectedCase]).validate_python(expected_panel)
+        expected = {(row.fund_code, row.target_nav_date): row for row in panel}
+        if len(expected) != len(panel):
+            raise ValueError("面板含重复基金目标日")
     selected = {candidate_method_id: {}, reference_method_id: {}}
     for forecast, outcome in _records(report):
         actual_group = (
@@ -93,11 +139,32 @@ def compare_forecast_cases(
             raise ValueError("同一方法和分组存在重复基金目标日")
         bucket[key] = (forecast, outcome)
     candidate, reference = selected[candidate_method_id], selected[reference_method_id]
+    observed_keys = candidate.keys() | reference.keys()
+    keys = expected.keys() if expected is not None else observed_keys
+    outside = []
+    if expected is not None:
+        for key in sorted(observed_keys - expected.keys(), key=lambda k: (k[1], k[0])):
+            outside.append(
+                {
+                    "fund_code": key[0],
+                    "target_nav_date": key[1].isoformat(),
+                    "candidate_prediction_id": candidate[key][0].prediction_id
+                    if key in candidate
+                    else None,
+                    "reference_prediction_id": reference[key][0].prediction_id
+                    if key in reference
+                    else None,
+                }
+            )
+        candidate = {key: value for key, value in candidate.items() if key in expected}
+        reference = {key: value for key, value in reference.items() if key in expected}
     pairs, excluded = [], []
-    for key in sorted(candidate.keys() | reference.keys(), key=lambda k: (k[1], k[0])):
+    for key in sorted(keys, key=lambda k: (k[1], k[0])):
         left, right = candidate.get(key), reference.get(key)
         reason = None
-        if left is None or right is None:
+        if left is None and right is None:
+            reason = "both_missing"
+        elif left is None or right is None:
             reason = "candidate_missing" if left is None else "reference_missing"
         else:
             lp, lo = left
@@ -106,6 +173,12 @@ def compare_forecast_cases(
                 reason = "unsettled"
             elif lp.base_nav_date != rp.base_nav_date:
                 reason = "base_date_mismatch"
+            elif expected is not None and lp.base_nav_date != expected[key].base_nav_date:
+                reason = "expected_base_date_mismatch"
+            elif expected is not None and (
+                lp.deadline != expected[key].deadline or rp.deadline != expected[key].deadline
+            ):
+                reason = "expected_deadline_mismatch"
             elif lp.deadline != rp.deadline or (
                 alignment == "strict" and lp.information_cutoff != rp.information_cutoff
             ):
@@ -158,17 +231,7 @@ def compare_forecast_cases(
                 "baseline_p_up": rp.p_up,
             }
         )
-    estimates, n_dates = None, 0
-    if pairs:
-        # 这里只适配既有数值函数的输入字段，不赋予登记预测独立实验测试集身份。
-        frame, _ = _paired_frame({"status": "completed", "test_predictions": pairs})
-        values = _mean_differences(_daily_differences(frame))
-        estimates = {
-            "direction_accuracy_gain": float(values[0]),
-            "brier_improvement": float(values[1]),
-        }
-        n_dates = int(frame.target_nav_date.nunique())
-    return {
+    result = {
         "purpose": "descriptive_recorded_forecast_comparison_no_model_selection",
         "group": group,
         "alignment": alignment,
@@ -183,9 +246,7 @@ def compare_forecast_cases(
         "status": "paired" if pairs else "no_comparable_cases",
         "selected_candidate_count": len(candidate),
         "selected_reference_count": len(reference),
-        "n_cases": len(pairs),
-        "n_dates": n_dates,
-        "point_estimates": estimates,
+        **_summarize_pairs(pairs),
         "pairs": pairs,
         "excluded": excluded,
         "note": (
@@ -199,3 +260,36 @@ def compare_forecast_cases(
             "覆盖范围以配对和排除清单为准，因果归因、稳定性及方法采用需另行验证。"
         ),
     }
+    if expected is not None:
+        expected_dates = Counter(row.target_nav_date.isoformat() for row in expected.values())
+        paired_dates = Counter(row["target_nav_date"] for row in pairs)
+        complete = {day for day, count in expected_dates.items() if paired_dates[day] == count}
+        result.update(
+            {
+                "expected_panel": [
+                    expected[key].model_dump(mode="json")
+                    for key in sorted(expected, key=lambda k: (k[1], k[0]))
+                ],
+                "panel_provenance": "caller_declared_registration_and_calendar_unverified",
+                "outside_expected_panel": outside,
+                "panel_coverage": {
+                    "expected_cases": len(expected),
+                    "expected_target_dates": len(expected_dates),
+                    "paired_case_fraction": len(pairs) / len(expected),
+                    "complete_target_date_fraction": len(complete) / len(expected_dates),
+                    "dates": [
+                        {
+                            "target_nav_date": day,
+                            "expected_cases": count,
+                            "paired_cases": paired_dates[day],
+                            "complete": day in complete,
+                        }
+                        for day, count in sorted(expected_dates.items())
+                    ],
+                },
+                "complete_date_comparison": _summarize_pairs(
+                    [row for row in pairs if row["target_nav_date"] in complete]
+                ),
+            }
+        )
+    return result

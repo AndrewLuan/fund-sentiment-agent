@@ -4,6 +4,8 @@
 故障输入验证重复身份及结算绑定；CLI 测试核对报告哈希且禁止模型拟合或推理。
 同截止运行模式检查双方时点留存、声明行情快照绑定、准时分组与旧严格模式的差别；
 损坏的未来信息时刻在评分前拒绝，日期权重沿用已有比较函数。
+显式面板覆盖双侧缺失、部分日期、名单之外记录、共同错误截止和清单结构；
+完整日期评分与全部配对评分分别验证，CLI保存两个输入哈希并保持只读。
 只使用内存和 tmp_path，不访问真实净值、网络、实验账本或预测模型。
 """
 
@@ -70,6 +72,151 @@ def _compare(report, **kwargs):
     return compare_forecast_cases(
         report, candidate_method_id="candidate", reference_method_id="reference", **kwargs
     )
+
+
+def _expected(fund="000001", target="2020-01-07"):
+    return {
+        "fund_code": fund,
+        "base_nav_date": "2020-01-06",
+        "target_nav_date": target,
+        "deadline": (START + timedelta(minutes=1)).isoformat(),
+    }
+
+
+def test_expected_panel_counts_double_missing_dates_and_separates_complete_date_score():
+    cases = []
+    for target, up in [("2020-01-07", False), ("2020-01-08", True), ("2020-01-10", True)]:
+        cases.extend(
+            [
+                _case("candidate", target=target, p=0.2, up=up),
+                _case("reference", target=target, p=0.8, up=up),
+            ]
+        )
+    cases.append(_case("candidate", fund="000002", target="2020-01-08"))
+    panel = [
+        _expected(),
+        _expected(target="2020-01-08"),
+        _expected("000002", "2020-01-08"),
+        _expected(target="2020-01-09"),
+    ]
+    source = {"cases": cases}
+    before = copy.deepcopy((source, panel))
+    result = _compare(source, expected_panel=panel)
+    assert (source, panel) == before
+    assert result["n_cases"] == result["n_dates"] == 2
+    assert result["point_estimates"]["brier_improvement"] == pytest.approx(0)
+    assert result["complete_date_comparison"] == {
+        "n_cases": 1,
+        "n_dates": 1,
+        "point_estimates": pytest.approx({"direction_accuracy_gain": 1, "brier_improvement": 0.6}),
+    }
+    assert result["selected_candidate_count"] == 3
+    assert result["selected_reference_count"] == 2
+    assert [row["reason"] for row in result["excluded"]] == ["reference_missing", "both_missing"]
+    assert result["excluded"][1]["candidate_prediction_id"] is None
+    assert result["excluded"][1]["reference_prediction_id"] is None
+    coverage = result["panel_coverage"]
+    assert coverage["expected_cases"] == 4 and coverage["expected_target_dates"] == 3
+    assert coverage["paired_case_fraction"] == 0.5
+    assert coverage["complete_target_date_fraction"] == pytest.approx(1 / 3)
+    assert [row["complete"] for row in coverage["dates"]] == [True, False, False]
+    assert result["outside_expected_panel"][0]["target_nav_date"] == "2020-01-10"
+    assert result["outside_expected_panel"][0]["candidate_prediction_id"]
+    assert result == _compare({"cases": cases[::-1]}, expected_panel=panel[::-1])
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("mode,late", [("forward", False), ("forward", True), ("replay", False)])
+def test_empty_or_other_group_keeps_every_expected_case(mode, late):
+    cases = (
+        []
+        if (mode, late) == ("forward", False)
+        else [_case(method, mode=mode, late=late) for method in ("candidate", "reference")]
+    )
+    result = _compare({"cases": cases}, expected_panel=[_expected(), _expected("000002")])
+    assert result["status"] == "no_comparable_cases"
+    assert [row["reason"] for row in result["excluded"]] == ["both_missing", "both_missing"]
+    assert result["panel_coverage"]["expected_target_dates"] == 1
+    assert result["panel_coverage"]["paired_case_fraction"] == 0
+    assert result["complete_date_comparison"] == {
+        "n_cases": 0,
+        "n_dates": 0,
+        "point_estimates": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "field,value,reason",
+    [
+        ("base_nav_date", "2020-01-05", "expected_base_date_mismatch"),
+        ("deadline", (START + timedelta(minutes=5)).isoformat(), "expected_deadline_mismatch"),
+    ],
+)
+def test_agreed_but_unexpected_base_or_deadline_does_not_pair(field, value, reason):
+    source = _report()
+    for case in source["cases"]:
+        case["forecast"][field] = value
+    assert _compare(source)["n_cases"] == 1
+    result = _compare(source, expected_panel=[_expected()])
+    assert result["n_cases"] == 0 and result["excluded"][0]["reason"] == reason
+
+
+def test_panel_requires_complete_fund_set_and_equivalent_timezone_deadline():
+    source = _report()
+    source["cases"].extend([_case("candidate", fund="000002"), _case("reference", fund="000002")])
+    source["cases"][-1]["latest_outcome"] = None
+    first = _expected()
+    first["deadline"] = "2020-01-06T20:01:00+08:00"
+    result = _compare(source, expected_panel=[first, _expected("000002")])
+    assert result["n_cases"] == 1 and result["excluded"][0]["reason"] == "unsettled"
+    assert result["complete_date_comparison"]["point_estimates"] is None
+    assert result["panel_coverage"]["complete_target_date_fraction"] == 0
+
+
+@pytest.mark.parametrize(
+    "panel",
+    [
+        [],
+        {},
+        [_expected(), _expected()],
+        [{**_expected(), "fund_code": "bad"}],
+        [{**_expected(), "target_nav_date": "2020-01-06"}],
+        [{**_expected(), "deadline": "2020-01-06T12:01:00"}],
+        [{**_expected(), "unknown": True}],
+    ],
+)
+def test_invalid_expected_panels_fail(panel):
+    with pytest.raises(ValueError):
+        _compare(_report(), expected_panel=panel)
+
+
+@pytest.mark.parametrize("content", ["null", "[]", "{}", "false"])
+def test_explicit_invalid_panel_file_fails_without_scoring(tmp_path, content):
+    source = tmp_path / "report.json"
+    source.write_text(json.dumps(_report()))
+    panel_file = tmp_path / "panel.json"
+    panel_file.write_text(content)
+    result = CliRunner().invoke(
+        app,
+        [
+            "--config",
+            str(CONFIG),
+            "--data-dir",
+            str(tmp_path / "unused"),
+            "compare-forecasts",
+            str(source),
+            "--candidate-method",
+            "candidate",
+            "--reference-method",
+            "reference",
+            "--expected-panel",
+            str(panel_file),
+        ],
+    )
+    assert result.exit_code != 0
+    assert '"point_estimates"' not in result.output
+    assert panel_file.read_text() == content
+    assert not (tmp_path / "unused").exists()
 
 
 def test_small_common_sample_preserves_unmatched_cases_and_ignores_derived_scores():
@@ -270,7 +417,8 @@ def test_invalid_selection_rejected():
 
 
 @pytest.mark.parametrize("alignment", ["strict", "same_deadline"])
-def test_cli_hash_and_no_training(tmp_path, monkeypatch, alignment):
+@pytest.mark.parametrize("with_panel", [False, True])
+def test_cli_hash_and_no_training(tmp_path, monkeypatch, alignment, with_panel):
     def forbidden(*args, **kwargs):
         raise AssertionError("must not fit or predict")
 
@@ -279,6 +427,9 @@ def test_cli_hash_and_no_training(tmp_path, monkeypatch, alignment):
     source = tmp_path / "report.json"
     payload = json.dumps(_report()).encode()
     source.write_bytes(payload)
+    panel_file = tmp_path / "panel.json"
+    panel_bytes = json.dumps([_expected()], ensure_ascii=False, indent=2).encode()
+    panel_file.write_bytes(panel_bytes)
     result = CliRunner().invoke(
         app,
         [
@@ -294,13 +445,18 @@ def test_cli_hash_and_no_training(tmp_path, monkeypatch, alignment):
             "reference",
             "--alignment",
             alignment,
-        ],
+        ]
+        + (["--expected-panel", str(panel_file)] if with_panel else []),
     )
     assert result.exit_code == 0, result.output
     report = json.loads(result.stdout)
     assert report == {
-        **_compare(_report(), alignment=alignment),
+        **_compare(
+            _report(), alignment=alignment, expected_panel=[_expected()] if with_panel else None
+        ),
         "source_sha256": sha256(payload).hexdigest(),
+        **({"expected_panel_source_sha256": sha256(panel_bytes).hexdigest()} if with_panel else {}),
     }
     assert source.read_bytes() == payload
+    assert panel_file.read_bytes() == panel_bytes
     assert not (tmp_path / "unused").exists()

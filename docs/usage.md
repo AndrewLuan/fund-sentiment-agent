@@ -194,6 +194,21 @@ uv run fund-research compare-forecasts data/forecast-report.json \
 
 `point_estimates.direction_accuracy_gain` 为候选减参照的方向准确率，`brier_improvement` 为参照减候选的 Brier 分数，正数均表示候选较好。两项先在每个共同目标日期内平均，再对日期等权。少量案例也可输出描述性差值；没有可比案例时返回 `no_comparable_cases`、空列表和 `point_estimates=null`，不填零。选择数量只是此报告中对应组的记录数，不是计划预测覆盖率。入口复用原比较函数，不计算显著性或区间，不自动选择方法；共同样本上的改善也不能消除选择性出预测的偏差。输出 `source_sha256` 绑定本次读取的报告字节，原报告和账本不改写。
 
+需要核对双方都缺失的位置时，加 `--expected-panel PANEL.json`。该文件为非空JSON列表，每行声明 `fund_code`、`base_nav_date`、`target_nav_date` 和带时区的 `deadline`，例如：
+
+```json
+[
+  {"fund_code":"003096","base_nav_date":"2025-01-06","target_nav_date":"2025-01-07","deadline":"2025-01-06T20:45:00+08:00"},
+  {"fund_code":"022653","base_nav_date":"2025-01-06","target_nav_date":"2025-01-07","deadline":"2025-01-06T20:45:00+08:00"}
+]
+```
+
+比较范围固定为声明面板；`outside_expected_panel`保存范围之外的原预测身份。所选分组中双方均缺失的案例记为 `both_missing`，单侧缺失和待结算继续分别报告。双方一致但偏离清单的基准日或截止时间也会排除。`selected_candidate/reference_count`在此模式下计所选分组与面板交集。
+
+`panel_coverage`给出声明案例数、目标日期数、可配对案例比例及完整日期比例，并列出每日期望与实际配对数量。该日所有声明基金均成功配对时才算完整日期；`complete_date_comparison`使用这些日期重算同一评分。顶层分数继续描述全部配对案例，两者各自保存案例数与日期数，空集合分数为 `null`。面板中未来日期及所选分组缺失仍体现在分母，实际应运行日期和逾期状态由计划另行审计。
+
+CLI用 `expected_panel_source_sha256`绑定清单原字节。`panel_provenance`明确这是一份调用者声明清单，其事前登记和日历仍待核验。现阶段方法采用规则仍为 `not_configured`；清单覆盖结果为后续前向评审提供分母，计划登记时点、方法来源和采用资格分别核验。
+
 研究入口支持价格特征和额外数值舆情特征：
 
 ```bash
