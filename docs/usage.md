@@ -54,7 +54,7 @@ Codex 负责广域搜索、理解材料、提出假设和修改方法。`fund-re
 
 ### 从实际工具返回准备检索草稿
 
-`prepare-web-capture` 接收保存实际调用时生成的四字段 JSON：`started_at`、`completed_at`、`parameters`、`result`。时间必须带时区，`result` 必须是完整工具返回字符串；不能将网页正文或重建的摘要替代原返回。当前支持纯 `search_query` 或 `open/click` 参数，以及可选 `response_length`，混合搜索与读取、其他操作或未知返回格式报错后继续保留原文件，另行整理。
+`prepare-web-capture` 接收保存实际调用时生成的四字段 JSON：`started_at`、`completed_at`、`parameters`、`result`。时间必须带时区，`result` 必须是完整工具返回字符串；不能将网页正文或重建的摘要替代原返回。当前支持单一 `search_query`、单一 `system2_search_query` 或 `open/click` 参数，以及可选 `response_length`，混合搜索与读取、其他操作或未知返回格式报错后继续保留原文件，另行整理。
 
 ```bash
 uv run fund-research prepare-web-capture data/capture.json \
@@ -66,6 +66,8 @@ uv run fund-research search-run data/search-draft.json
 ```
 
 前两个命令仅转换本地文件，不再次搜索或登记；最后一个才追加账本。使用新的输出文件名，避免 shell 重定向覆盖旧资料。可选 `--method-id ID` 引用调用前已登记的方法；真实方法与时间约束由最后的账本入口检查。成功调用用 `--outcome completed`，部分或全部失败必须附非空 `--error`，不自动推断正文是否可读。
+
+通过 `--provider` 填写实际工具名称，例如 `--provider 'Codex Apps search_service.web_run'`；Python 入口使用同名参数。默认值为 `Codex web.run`，原四字段封装和参数键保持原样。提供方属于调用者声明，应与实际工具调用记录核对。
 
 默认报告含可直接登记的 `search_run`、`source_map` 和既有检查器的 `inspection`。映射中的 `source_index` 是原返回块序号，`search_result_index` 是登记清单序号；无 URL 的错误块对应 `null`，仍完整留在 `raw_response` 中。搜索 `snippet` 保留标题头之后的原始工具片段，含引用与元数据；页面读取的 `snippet` 为空，正文仍在原串，后续按实际阅读范围准备证据。重复 URL 和标题保留，不把有 URL 或清单匹配当作已读正文、独立人群或历史可用性证明。
 
@@ -81,7 +83,7 @@ PDF的 `L10@P0:` 表示工具全局行号10及零基页号0。摘录保持全局
 
 ### 检查网页工具返回的来源边界
 
-页面来源头支持两种已观察到的引用标记：原有特殊字符引用，以及 `【turn数字view数字】`。两者共用标题、URL、分隔符和原字符区间检查，分页及摘录直接沿用该结果。方括号工具引用限定在来源引用行开头，普通的 `【0†链接文字†域名】` 继续作为正文保留。旧失败返回可交给当前入口重解析，另存检查结果并引用原记录。
+页面来源头支持两种已观察到的引用标记：原有特殊字符引用，以及 `【turn数字view数字】`、`【turn数字search数字】`、`【turn数字news数字】`。两类格式共用标题、URL、分隔符和原字符区间检查，分页及摘录直接沿用该结果。方括号工具引用限定在来源引用行开头，普通的 `【0†链接文字†域名】` 继续作为正文保留。旧失败返回可交给当前入口重解析，另存检查结果并引用原记录。
 
 完整四字段调用封装可直接用 `read-web-source` 分段阅读某个来源，避免整批显示截断：
 

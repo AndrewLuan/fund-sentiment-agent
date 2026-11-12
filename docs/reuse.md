@@ -377,3 +377,10 @@ B站观点案例原先通过临时脚本接入较早的短窗口加载器。现�
 原价格入口只接收四个数值特征，缺少类别日期特征的组合。[研究适配器](../autoresearch/classic-261028-2237/run_weekday_price_research.py)用已有 sklearn [ColumnTransformer](https://scikit-learn.org/stable/modules/generated/sklearn.compose.ColumnTransformer.html) 组合原数值预处理与 [OneHotEncoder](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.OneHotEncoder.html)，分类器仍取自原 `_pipeline`，不新增依赖或估计器。训练窗口、评分、日期块比较和独占运行也复用已有入口。
 
 只新增旧案例与当前特征的对齐检查，以及每日价格/频率参照的重算核验；不执行绑定旧源码的历史加载器。星期来自已知基准日，不根据未来目标日期生成；新代码与来源另行冻结。该候选未优于频率基线，未加入正式推理入口，见[结果](research.md#加入基准日星期未改善概率评分)。
+
+
+## 多会话搜索工具的同一交接入口
+
+当前人工智能主题子会话的工具使用 `system2_search_query` 参数，并返回 `【turn数字search数字】`、`【turn数字news数字】` 来源头。原入口支持另一种搜索参数和 `view` 来源头。本次扩展既有 `web_capture` 参数分派和 `web_response` 正则，继续共用标题、URL、来源区间及哈希检查。`prepare-web-capture --provider` 保存调用者填写的实际工具身份；四字段捕获格式和原参数保留。此次修改沿用现有解析器、Pydantic 和 Typer，新增依赖数为0。
+
+搜索、分页、摘录和CLI的230项离线测试通过，覆盖两种参数、三种来源头、重复内容、CRLF、错误格式及提供方校验。真实旧失败返回另存重解析与提供方修订记录。补充HTTP读取直接复用 requests 和 `extract_html_evidence`，各次调用单独保存响应状态与原字节，页面语义继续由采集子会话审阅。

@@ -31,6 +31,7 @@ inspect-web-response 只读检查已保存工具字符串的来源边界和可�
 网页检查、转换及分页可通过--body-text-offset显式声明行首栏目解释；完整报告保留
 字符位置及调用者解释身份，原四字段调用与原字符串保持原样。
 prepare-web-capture 复用同一检查器，将四字段工具封装转为检索草稿和来源序号映射；
+--provider由调用者填写实际工具名称并保留于草稿，默认值沿用Codex web.run。
 --request-only 只输出可交给 search-run 的 JSON，转换过程不调用 Ledger 或写文件。
 read-web-source 按来源序号及字符偏移读取有界原串片段，显示下一偏移，避免整批显示截断；
 不下载或认证全文/审阅完成，来源边界继续由同一检查器核验。
@@ -357,6 +358,9 @@ def prepare_web_capture_command(
     outcome: Annotated[str, typer.Option(help="明确声明 completed、partial 或 failed")],
     error: Annotated[str | None, typer.Option(help="partial/failed 的实际错误或缺失说明")] = None,
     method_id: Annotated[str | None, typer.Option(help="调用前已登记的方法 ID；不在此认证")] = None,
+    provider: Annotated[
+        str, typer.Option(help="实际工具提供方名称；按原调用填写")
+    ] = "Codex web.run",
     request_only: Annotated[bool, typer.Option(help="只输出可供 search-run 登记的草稿")] = False,
     body_text_offset: Annotated[
         list[int] | None,
@@ -373,6 +377,7 @@ def prepare_web_capture_command(
         outcome=outcome,
         error=error,
         method_id=method_id,
+        provider=provider,
         body_text_citation_offsets=body_text_offset,
     )
     output(report["search_run"] if request_only else report)

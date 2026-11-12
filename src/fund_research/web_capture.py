@@ -2,6 +2,8 @@
 
 _Capture 复用 Record、AwareDatetime 与 JsonValue 校验真实保存的四字段封装。
 prepare_web_capture 依据 parameters 区分纯搜索与打开/点击，调用现有来源检查器，
+搜索接受已观察到的search_query或system2_search_query单一入口，原参数键和值保留。
+provider由调用者按实际工具身份声明，默认沿用Codex web.run，进入检索草稿后原样保留。
 按原序生成 SearchRunInput，并返回原来源序号到 results 序号的显式映射。
 无 URL 的块保留在原文及报告中，不伪造 URL；重复来源不合并。
 已识别的前置 robots 提示由 inspection.tool_notices 单独保留；有提示时不能声明
@@ -101,21 +103,28 @@ def prepare_web_capture(
     error: str | None = None,
     method_id: str | None = None,
     body_text_citation_offsets: list[int] | None = None,
+    provider: str = "Codex web.run",
 ) -> dict:
     """输出经过既有契约校验的草稿、来源映射与检查报告；不登记或改写输入。"""
     capture = _Capture.model_validate(capture)
+    if not isinstance(provider, str) or not provider.strip():
+        raise ValueError("provider 须填写实际工具提供方名称")
     actions = set(capture.parameters) - {"response_length"}
-    if actions == {"search_query"}:
+    if actions in ({"search_query"}, {"system2_search_query"}):
         kind = "search"
     elif actions and actions <= {"open", "click"}:
         kind = "page"
     else:
-        raise ValueError("只支持纯 search_query 或 open/click；混合或未知操作须另行整理")
+        raise ValueError(
+            "只支持单一 search_query/system2_search_query 或 open/click；混合或未知操作须另行整理"
+        )
 
     raw = capture.result
     inspection = inspect_web_response(raw, body_text_citation_offsets=body_text_citation_offsets)
     if inspection.get("empty_search_result") and kind != "search":
-        raise ValueError("空搜索提示只适用于 search_query，不能作为页面读取结果")
+        raise ValueError(
+            "空搜索提示只适用于 search_query/system2_search_query，不能作为页面读取结果"
+        )
     if outcome == "completed" and inspection["tool_notices"]:
         raise ValueError("返回含 robots 访问受限提示，不能声明 completed；请保留提示并说明失败范围")
     results, source_map = [], []
@@ -140,7 +149,7 @@ def prepare_web_capture(
     if outcome == "completed" and any(x["search_result_index"] is None for x in source_map):
         raise ValueError("存在无 URL 来源块，不能声明 completed；保留原文并说明部分或全部失败")
     request = SearchRunInput(
-        provider="Codex web.run",
+        provider=provider,
         query=json.dumps(capture.parameters, ensure_ascii=False, sort_keys=True, allow_nan=False),
         started_at=capture.started_at,
         completed_at=capture.completed_at,

@@ -1,0 +1,22 @@
+# 当前检索的相对时间仅作为打开原文的线索，原绝对日期筛选记录继续保留。
+[parent]
+protocol = "config/current-fund-source-discovery.toml"
+worker = "medical"
+capture = "data/research/current-fund-source-discovery/medical/search-envelope.json"
+capture_sha256 = "0b242ca38d435d5b5da96e2b962c9cfa3b9d3041cec85433a2bc9a08b754863c"
+original_selection = "data/research/current-fund-source-discovery/medical/selection.json"
+reason = "The complete six-source search return has current publication-age clues but no eligible absolute date. Source positions 0 and 1 have Published: yesterday/today metadata. Their actual page publication times remain to be read."
+
+[selection]
+search_calls = 0
+open_positions = 2
+head_supplements = 1
+budget = "Use the medical worker's two unused opening positions and optional head allowance; total parent allocations remain three searches, six initial positions and three optional heads."
+rule = "In original source order, select at most two relevant positions whose tool metadata explicitly says Published: today or Published: yesterday, and whose visible absolute publication date does not establish an out-of-window date. Freeze each selected position and its exact relative clue before opening."
+date_semantics = "The relative clue suggests recency for discovery only. Preserve the actual tool capture time and unknown reference timezone. Keep source publication time unknown until the page provides it; never convert the clue into an asserted publication timestamp. Report the page's own dates against the original Nov 9-12 window."
+messages = "Use the parent's complete-return pagination, first-three-native-messages rule, speaker attribution and exact excerpt intervals. Preserve original zero-selection outcome and all failed or other-date pages."
+
+[execution]
+output = "data/research/current-fund-source-discovery/medical/relative-followup/"
+runtime = "Codex native gpt-6.1-terra, medium; existing source helpers and ordinary browsing."
+scope = "Collection and semantic review only. NAV dataset reads, fitting, forecasts, orders, account and schedule operations remain zero. Original records remain unchanged; use exclusive new files and preserve actual parameters/times/full returns."

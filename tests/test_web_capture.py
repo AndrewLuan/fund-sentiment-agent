@@ -10,6 +10,8 @@
 来源分页测试验证Unicode/CRLF逐字符拼回、错误块与重复来源、边界及CLI只读行为；
 分页不会将未读内容、空搜索或边界歧义认证为已读网页全文。
 显式栏目偏移在转换与分页中传递并留存，CLI完整报告保存该解释，原四字段保持。
+system2搜索参数原样进入草稿；新旧参数混合继续拒绝，方括号搜索和新闻引用共用分页。
+调用者显式provider通过Python及CLI进入草稿；空白/非字符串拒绝，默认名称保持兼容。
 """
 
 import json
@@ -39,6 +41,63 @@ def capture(raw=None, parameters=None):
         "parameters": parameters or {"search_query": [{"q": "基金"}], "response_length": "long"},
         "result": block() if raw is None else raw,
     }
+
+
+def test_system2_capture_preserves_parameters_and_bracket_sources(tmp_path):
+    pieces = [
+        block().replace("\ue200cite\ue202sample\ue201", f"【turn88{kind}7】")
+        for kind in ("search", "news", "search")
+    ]
+    payload = capture(
+        SEP.join(pieces),
+        {"system2_search_query": [{"q": "科创板😀"}], "response_length": "long"},
+    )
+    before = deepcopy(payload)
+    provider = "Codex Apps search_service.web_run"
+    report = prepare_web_capture(payload, outcome="completed", provider=provider)
+    assert report["response_kind"] == "search"
+    assert report["inspection"]["source_count"] == 3
+    assert report["search_run"]["parameters"] == payload["parameters"]
+    assert report["search_run"]["provider"] == provider
+    assert report["search_run"]["raw_response"] == payload["result"]
+    assert report["inspection"]["results_audit"]["matches"] is True
+    for index, expected in enumerate(pieces):
+        page = read_web_source(payload, source_index=index, max_characters=4000)
+        assert page["content"] == expected
+    assert payload == before
+    path = tmp_path / "capture.json"
+    path.write_text(json.dumps(payload))
+    response = CliRunner().invoke(
+        app,
+        [
+            "--config",
+            str(CONFIG),
+            "--data-dir",
+            str(tmp_path / "ledger"),
+            "prepare-web-capture",
+            str(path),
+            "--outcome",
+            "completed",
+            "--provider",
+            provider,
+        ],
+    )
+    assert response.exit_code == 0, response.output
+    assert json.loads(response.stdout) == report
+    assert not (tmp_path / "ledger").exists()
+
+
+@pytest.mark.parametrize("provider", [None, 5, True, "", "  "])
+def test_provider_requires_explicit_nonempty_tool_name(provider):
+    with pytest.raises(ValueError, match="provider"):
+        prepare_web_capture(capture(), outcome="completed", provider=provider)
+
+
+def test_default_provider_keeps_existing_identity():
+    assert (
+        prepare_web_capture(capture(), outcome="completed")["search_run"]["provider"]
+        == "Codex web.run"
+    )
 
 
 def test_declared_sections_flow_through_capture_reader_and_cli(tmp_path):
@@ -170,9 +229,10 @@ def test_source_reader_cli_is_read_only_and_continues_at_explicit_offset(tmp_pat
     assert path.read_text() == payload
 
 
-def test_completed_empty_search_has_no_sources_and_preserves_capture():
+@pytest.mark.parametrize("key", ["search_query", "system2_search_query"])
+def test_completed_empty_search_has_no_sources_and_preserves_capture(key):
     raw = "Empty search results\nNo results were found for the provided queries"
-    original = capture(raw)
+    original = capture(raw, {key: [{"q": "test"}]})
     report = prepare_web_capture(original, outcome="completed")
     assert report["source_map"] == []
     assert report["inspection"]["empty_search_result"] is True
@@ -296,6 +356,8 @@ def test_outcome_is_explicit_and_must_match_existing_execution_contract(options)
         {"result": "a" * (MAX_RAW_RESPONSE_BYTES + 1)},
         {"extra": "not silently dropped"},
         {"parameters": {"search_query": [], "open": []}},
+        {"parameters": {"system2_search_query": [], "open": []}},
+        {"parameters": {"search_query": [], "system2_search_query": []}},
         {"parameters": {"response_length": "long"}},
         {"parameters": {"finance": []}},
         {"parameters": {"search_query": [{"q": float("nan")}]}},

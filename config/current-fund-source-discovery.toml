@@ -1,0 +1,50 @@
+# 复用日期线索优先筛选，为用户三只基金准备近期广域材料。
+[scope]
+status = "current_source_development"
+source_window = ["2026-11-09", "2026-11-12"]
+fund_codes = ["003096", "022653", "023520"]
+identity_reference = "config/forward.json"
+output = "data/research/current-fund-source-discovery/"
+selection_history = "Historical topic-first batches frequently returned dynamic discussions from other dates. Reuse the explicit-date-clue screening approach from september-source-screen, now with three current fund themes. Current collection has its own actual observation time."
+
+[budget]
+search_calls = 3
+open_positions = 6
+head_supplements = 3
+allocation = "Three workers; each gets one single-query search, at most two selected opens and one optional head supplement for the first readable selected page with an incomplete beginning."
+
+[[workers]]
+name = "medical"
+fund_code = "003096"
+query = "2026年11月 医疗 医药 投资 观点"
+directory = "data/research/current-fund-source-discovery/medical/"
+
+[[workers]]
+name = "gold"
+fund_code = "022653"
+query = "2026年11月 黄金 投资 持有 观点"
+directory = "data/research/current-fund-source-discovery/gold/"
+
+[[workers]]
+name = "star-ai"
+fund_code = "023520"
+query = "2026年11月 科创板 人工智能 投资 观点"
+directory = "data/research/current-fund-source-discovery/star-ai/"
+
+[selection]
+positions = "Inspect complete saved source fragments in original order until two eligible URL positions are found or the return ends. A position needs both an explicit full-date clue within 2026-11-09..12 and plausible authored investment outlook, holding account, investor reply or attributed market opinion about the assigned asset theme. Preserve each inclusion/exclusion reason and exact read range."
+date_clue = "Literal full dates in returned title/fragment or date-shaped URL paths are discovery clues. Relative ages, bare month/day and search-query parameters retain uncertain years. Conflicting dates remain unresolved. After opening, verify each message's own time and role."
+page_types = "Use broad domains and preserve duplicates. Skip zhihu.com subdomains and bilibili.com/video in this batch based on recent recorded 403/412 failures; Bilibili text pages and other platforms remain eligible. Save each skipped position."
+freeze = "Freeze protocol before searching and positions/URLs/read ranges before opening. Retain all original results, errors, duplicates and remaining fragments. Selected failures retain their position."
+messages = "Read the complete actually returned selected page with existing pagination. Save the first three native messages in page order, then verify their dates. An authored article is one message; preserve its attributed speakers and quotes separately."
+scope = "Distinguish health-care business from listed-security outlook; physical/international gold from the domestic ETF-linked fund and currency effects; AI product news from STAR-market security outlook. Configured names identify the research funds, while contemporaneous holdings and weights require dated evidence."
+
+[execution]
+runtime = "Codex native gpt-6.1-terra, medium; standard browsing and existing project source helpers."
+capture = "Synthetic Unicode/newline transfer check first; preserve full actual tool returns, parameters and start/end times. Reuse prepare_web_capture/read_web_source/extract_web_excerpt. Exclusive new files; preserve originals and append amendments."
+report = "Actual search/open/head counts; source counts and read ranges; selected positions; original dates/roles, speakers, asset, horizon, exact quote intervals and fund relationship; inaccessible/unknown/out-of-window materials and artifact hashes."
+nav_dataset_reads = 0
+model_fits = 0
+forecasts = 0
+orders = 0
+state = "Current evidence development uses only assigned research directories. Formal ledgers, accounts, existing research outputs and paused schedules retain their state. Additional LLM APIs and nested Agent CLIs remain disabled."

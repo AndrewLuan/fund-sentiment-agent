@@ -28,7 +28,7 @@ cli 的 inspect-web-response 调用本模块；不联网、执行网页内容、
 结构匹配不证明调用真实性、网页可读性、结果完整召回或历史可用性。
 完整返回若仅为已观察到的两行 Empty search results 提示，保留原串指纹并报告
 empty_search_result 和零来源；空白、残缺或新增文字仍不据此解释为无结果。
-页面来源头同时支持已观察到的【turn数字view数字】标记，直接识别原字符区间。
+来源头支持已观察到的【turn数字view/search/news数字】标记，直接识别原字符区间。
 两种引用格式共用标题、URL与分隔符检查，重复来源保持原顺序；方括号工具标记
 限定为来源引用行的开头，其他位置或未知编号格式继续进入明确的格式错误路径。
 """
@@ -41,7 +41,7 @@ from pydantic import HttpUrl, TypeAdapter
 from .models import MAX_RAW_RESPONSE_BYTES, SearchResult
 
 _CITATION = re.compile(
-    r"^(?P<token>\ue200cite\ue202[^\r\n\ue201]+\ue201|【turn[0-9]+view[0-9]+】)[^\r\n]*",
+    r"^(?P<token>\ue200cite\ue202[^\r\n\ue201]+\ue201|【turn[0-9]+(?:view|search|news)[0-9]+】)[^\r\n]*",
     re.MULTILINE,
 )
 _MARKER_START = re.compile(r"\ue200cite\ue202|【turn")
