@@ -1,9 +1,11 @@
-"""合成动作案例验证累计回顾的比较单位、日期权重、算术核验和文件交接。
+"""合成动作及观点案例验证累计回顾的比较单位、日期权重、算术核验和文件交接。
 
 item 构造手算单例分数；同日多基金、逐日移除、边界截断与单日期空余集覆盖
 summarize_action_cases。参数化错误验证范围、身份、标签、步长与旧评分冲突。
 request_file 生成临时带哈希清单，CLI 测试校验原字节、相对路径、上下文及只读性；
 模型和网络入口设为失败，确保回顾只消费保存的合成概率。
+outlook_item复用动作样例的原概率，改为连续、中性或极性观点，验证语义身份绑定；
+混合样例检查同日跨类的分组权重及整日移除，保留买卖和观点的不同含义。
 """
 
 import json
@@ -22,8 +24,8 @@ from fund_research.action_review import SAVED, review_action_files, summarize_ac
 from fund_research.cli import app
 
 
-def item(name="a", fund="000001", target="2025-01-03", price=0.2, y=1, action="buy"):
-    sign = 1 if action == "buy" else -1
+def item(name="a", fund="000001", target="2025-01-03", price=0.2, y=1, action="buy", sign=None):
+    sign = (1 if action == "buy" else -1) if sign is None else sign
     probs = dict(
         zip(
             SAVED,
@@ -88,6 +90,153 @@ def item(name="a", fund="000001", target="2025-01-03", price=0.2, y=1, action="b
 
 def review(items):
     return summarize_action_cases(items, probability_step=0.1)
+
+
+def outlook_item(polarity=-1, **kwargs):
+    source = item(sign=polarity, **kwargs)
+    source["case"].pop("action")
+    source["case"].update(
+        evidence_id="outlook-evidence",
+        outlook_scope="sector_stock_proxy",
+        relation_basis=["synthetic sector relation"],
+        annotation={
+            "evidence_id": "outlook-evidence",
+            "fund_code": source["case"]["fund_code"],
+            "method_id": "annotation-method",
+            "polarity": polarity,
+            "panic_level": None,
+            "relevance": 1,
+            "rationale": "synthetic explanation",
+            "contexts": [{"quote": "synthetic quote", "target": "synthetic sector"}],
+        },
+    )
+    source["protocol"]["signal_kind"] = "annotated_outlook"
+    source["result"].update(
+        signal_kind="annotated_outlook",
+        annotation_field_used="polarity",
+        annotation_method_status="caller_supplied_reference",
+        outlook_context={
+            key: deepcopy(source["case"][key])
+            for key in ("annotation", "outlook_scope", "relation_basis")
+        },
+    )
+    return source
+
+
+@pytest.mark.parametrize("polarity", [-1, -0.25, 0, 0.5, 1])
+def test_outlook_continuous_and_neutral(polarity):
+    source = outlook_item(polarity, price=0.95)
+    before = deepcopy(source)
+    result = review([source])
+    row = result["rows"][0]
+    assert row["signal_kind"] == "annotated_outlook"
+    assert row["signal_value"] == polarity
+    assert "action" not in row
+    assert row["price_plus_directional"] == pytest.approx(min(1, max(0, 0.95 + 0.1 * polarity)))
+    assert result["changed_from_price"]["price_plus_directional"]["rows"] == int(polarity != 0)
+    assert source == before
+
+
+def test_mixed_kinds_share_dates_and_group_weighting():
+    result = review(
+        [
+            item(price=0.2, y=1),
+            outlook_item(name="b", fund="000002", price=0.4, y=1),
+            outlook_item(name="c", target="2025-01-06", price=0.8, y=0),
+        ]
+    )
+    assert result["aggregate"]["price_only"]["brier_score"] == pytest.approx(0.57)
+    groups = result["by_signal_kind"]
+    assert groups["self_reported_action"]["aggregate"]["price_only"][
+        "brier_score"
+    ] == pytest.approx(0.64)
+    assert groups["annotated_outlook"]["aggregate"]["price_only"]["brier_score"] == pytest.approx(
+        0.5
+    )
+    assert groups["annotated_outlook"]["outcome_counts"] == {"up": 1, "not_up": 1}
+    assert result["leave_one_target_date_out"]["2025-01-03"]["price_only"]["n"] == 1
+    with pytest.raises(ValueError, match="目标日重复"):
+        review([item(), outlook_item(name="b")])
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("polarity", None),
+        ("polarity", True),
+        ("polarity", "-1"),
+        ("polarity", float("nan")),
+        ("polarity", -2),
+        ("evidence_id", "other"),
+        ("fund_code", "000002"),
+        ("method_id", " "),
+        ("rationale", " "),
+        ("contexts", []),
+        ("contexts", [{"quote": "quote", "target": None}]),
+    ],
+)
+def test_outlook_annotation_conflicts(field, value):
+    source = outlook_item()
+    source["case"]["annotation"][field] = value
+    with pytest.raises(ValueError):
+        review([source])
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("outlook_scope", "unknown"),
+        ("relation_basis", []),
+        ("relation_basis", [" "]),
+        ("timestamp_policy", "unknown"),
+        ("cutoff_date", "2025-01-01"),
+        ("annotation", {"polarity": -1}),
+    ],
+)
+def test_outlook_saved_context_conflicts(field, value):
+    source = outlook_item()
+    source["result"]["outlook_context"][field] = value
+    with pytest.raises(ValueError):
+        review([source])
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("signal_kind", "self_reported_action"),
+        ("annotation_field_used", "panic_level"),
+        ("annotation_method_status", "registered"),
+        ("outlook_context", None),
+    ],
+)
+def test_outlook_result_binding_required(field, value):
+    source = outlook_item()
+    source["result"][field] = value
+    with pytest.raises(ValueError):
+        review([source])
+
+
+def test_protocol_annotation_defaults_and_substantive_difference():
+    source = outlook_item()
+    source["protocol"]["annotation"] = deepcopy(source["case"]["annotation"])
+    assert review([source])["status"] == "completed"
+    source["protocol"]["annotation"]["contexts"][0]["horizon"] = "next month"
+    with pytest.raises(ValueError, match="协议与案例 annotation"):
+        review([source])
+
+
+def test_outlook_protocol_relation_narrative_and_structured_checks():
+    source = outlook_item()
+    source["protocol"]["relation_basis"] = "Earlier protocol's description of source documents."
+    row = review([source])["rows"][0]
+    assert row["protocol_relation_basis_status"] == "narrative_provenance"
+    assert row["protocol_relation_basis_note"] == source["protocol"]["relation_basis"]
+    source["protocol"]["relation_basis"] = list(source["case"]["relation_basis"])
+    assert review([source])["status"] == "completed"
+    for conflict in (["different basis"], " ", [], None, 12):
+        source["protocol"]["relation_basis"] = conflict
+        with pytest.raises(ValueError):
+            review([source])
 
 
 def test_equal_dates_and_leave_whole_day_out():
@@ -253,8 +402,8 @@ def test_weekend_proxy_and_original_result_context():
         review([source])
 
 
-def request_file(tmp_path):
-    source = item()
+def request_file(tmp_path, source=None):
+    source = item() if source is None else source
 
     def save(name, value):
         raw = json.dumps(value).encode()
@@ -281,8 +430,9 @@ def request_file(tmp_path):
     return path
 
 
-def test_cli_readonly_and_context(tmp_path, monkeypatch):
-    path = request_file(tmp_path)
+@pytest.mark.parametrize("factory", [item, outlook_item])
+def test_cli_readonly_and_context(tmp_path, monkeypatch, factory):
+    path = request_file(tmp_path, factory())
     before = {p: p.read_bytes() for p in tmp_path.iterdir()}
     fail = Mock(side_effect=AssertionError("model or network called"))
     for name in ("fit", "predict", "predict_proba"):
@@ -305,7 +455,7 @@ def test_cli_readonly_and_context(tmp_path, monkeypatch):
     result = json.loads(response.stdout)
     assert result["contexts"][0]["input"]["execution_history"] == "synthetic example"
     assert result["source_sha256"] == sha256(path.read_bytes()).hexdigest()
-    assert len(result["diagnostic_method"]["code_sha256"]) == 5
+    assert len(result["diagnostic_method"]["code_sha256"]) == 6
     assert before == {p: p.read_bytes() for p in tmp_path.iterdir()}
     fail.assert_not_called()
 

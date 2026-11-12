@@ -1,4 +1,4 @@
-"""汇总已保存的单条动作案例，供 Codex 将多批小样本交给同一评分入口。
+"""汇总已保存的动作与观点案例，供 Codex 将多批小样本交给同一评分入口。
 
 HashedFile、ReviewInput、ReviewRequest 用 Pydantic 固定文件引用、执行说明和比较步长。
 review_action_files 从请求文件所在目录解析引用并核对原字节哈希，保存各例原协议、
@@ -7,6 +7,11 @@ _case 核对结果身份、训练日期声明、动作符号、五列概率与�
 旧执行指纹的认证由引用的审阅材料说明。_scores 复用 experiment._metrics，
 按目标日等权评分；同日多个基金共同分享当日权重。
 _action_context 核对动作对象、依据与时间口径；结果携带上下文时与案例逐字段比较。
+_outlook_context 复用 AnnotationInput 核对观点身份、连续方向、语境和范围；结果须
+保存完整上下文及实际使用的polarity字段。signal_kind在案例行及分组评分中保留，
+同类案例按目标日重新等权；同日跨类共享的日期在各组中分别出现。
+旧观点协议的relation_basis文字按说明材料保留并标明身份；结构化列表继续与案例
+核对，结果中的观点上下文始终使用完整结构化列表。
 _cutoff 将缺省或null解释为基准日，显式日期继续采用原日期校验。
 summarize_action_cases 保留逐例得失、逐目标日移除结果及恒定加减步长对照；概率列
 比较复用 probability_contrast。相同基金目标日重复时要求调用者先明确比较单位。
@@ -29,6 +34,7 @@ from .experiment import _metrics
 from .feedback import _day, _number
 from .models import Record
 from .probability_contrast import summarize_probability_contrasts
+from .sentiment import AnnotationInput
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -114,6 +120,47 @@ def _action_context(value, base):
     }
 
 
+def _outlook_context(value, base, fund, evidence_id):
+    """复用标注契约核对观点上下文，保留调用者的语义与时间解释。"""
+    _object(value, "outlook_context")
+    raw = _object(value.get("annotation"), "annotation")
+    _number(raw.get("polarity"), "polarity")
+    annotation = AnnotationInput.model_validate(raw)
+    if (
+        annotation.fund_code != fund
+        or not isinstance(evidence_id, str)
+        or not evidence_id.strip()
+        or annotation.evidence_id != evidence_id
+    ):
+        raise ValueError("观点标注的基金及证据须与案例一致")
+    if (
+        not annotation.method_id.strip()
+        or not annotation.rationale.strip()
+        or not annotation.contexts
+        or any(context.target is None for context in annotation.contexts)
+    ):
+        raise ValueError("观点须保留方法、理由及含明确对象的原句语境")
+    scope, basis = value.get("outlook_scope"), value.get("relation_basis")
+    if scope not in ("fund_product", "sector_stock_proxy", "tracked_index_proxy"):
+        raise ValueError("观点范围无效")
+    if (
+        not isinstance(basis, list)
+        or not basis
+        or any(not isinstance(x, str) or not x.strip() for x in basis)
+    ):
+        raise ValueError("观点关联依据须为非空有效文字列表")
+    policy = value.get("timestamp_policy", "publication_required")
+    if policy not in ("publication_required", "displayed_time_archive_assumption"):
+        raise ValueError("时间口径无效")
+    return {
+        "annotation": annotation.model_dump(mode="json"),
+        "outlook_scope": scope,
+        "relation_basis": basis,
+        "timestamp_policy": policy,
+        "cutoff_date": str(_cutoff(value.get("cutoff_date"), base).date()),
+    }
+
+
 def _case(item: dict, step: float):
     """核对单例结果及其显式元数据，返回用于算术比较的新行。"""
     result, case, protocol = (_object(item[key], key) for key in ("result", "case", "protocol"))
@@ -121,25 +168,26 @@ def _case(item: dict, step: float):
         result.get("status") != "completed"
         or result.get("evaluation_status") != "development_reuse"
     ):
-        raise ValueError("动作回顾需要 completed development_reuse 结果")
+        raise ValueError("案例回顾需要 completed development_reuse 结果")
     if (
         not isinstance(item.get("expected_method_id"), str)
         or not item["expected_method_id"].strip()
         or result.get("method_id") != item["expected_method_id"]
     ):
         raise ValueError("结果 method_id 与已审阅的标识不一致")
+    kind = protocol.get("signal_kind")
     if (
-        protocol.get("signal_kind") != "self_reported_action"
-        or result.get("signal_kind", "self_reported_action") != "self_reported_action"
+        kind not in ("self_reported_action", "annotated_outlook")
+        or result.get("signal_kind", "self_reported_action") != kind
     ):
-        raise ValueError("动作回顾要求 self_reported_action")
+        raise ValueError("协议与结果须声明一致的动作或观点信号")
     if protocol.get("selection_closed") is not True:
         raise ValueError("案例协议须声明 selection_closed")
     if _number(protocol.get("probability_step"), "probability_step") != step:
         raise ValueError("所有案例须使用请求指定的同一步长")
     predictions = result.get("development_predictions")
     if not isinstance(predictions, list) or len(predictions) != 1:
-        raise ValueError("每个动作结果须有一条 development_predictions")
+        raise ValueError("每个案例结果须有一条 development_predictions")
     original = _object(predictions[0], "prediction")
     fund = original.get("fund_code")
     if not isinstance(fund, str) or not fund.strip() or fund != case.get("fund_code"):
@@ -165,16 +213,57 @@ def _case(item: dict, step: float):
     count = result.get("training_rows")
     if isinstance(count, bool) or not isinstance(count, int) or count < 1:
         raise ValueError("training_rows 必须为正整数")
-    context = _action_context(case, base)
-    action, scope = context["action"], context["action_scope"]
-    if "action_context" in result and _action_context(result["action_context"], base) != context:
-        raise ValueError("结果与案例动作上下文不一致")
-    for key in ("action", "action_scope", "timestamp_policy", "action_target", "relation_basis"):
-        if key in protocol and protocol[key] != context[key]:
+    if kind == "self_reported_action":
+        context = _action_context(case, base)
+        if (
+            "action_context" in result
+            and _action_context(result["action_context"], base) != context
+        ):
+            raise ValueError("结果与案例动作上下文不一致")
+        sign = 1 if context["action"] == "buy" else -1
+        signal_fields = {key: context[key] for key in ("action", "action_scope")}
+        scope = context["action_scope"]
+        protocol_keys = (
+            "action",
+            "action_scope",
+            "action_target",
+            "relation_basis",
+            "timestamp_policy",
+        )
+    else:
+        context = _outlook_context(case, base, fund, case.get("evidence_id"))
+        if (
+            _outlook_context(result.get("outlook_context"), base, fund, case.get("evidence_id"))
+            != context
+        ):
+            raise ValueError("结果与案例观点上下文不一致")
+        if (
+            result.get("annotation_field_used") != "polarity"
+            or result.get("annotation_method_status") != "caller_supplied_reference"
+        ):
+            raise ValueError("观点结果须保留polarity消费字段及方法引用身份")
+        sign = context["annotation"]["polarity"]
+        scope = context["outlook_scope"]
+        signal_fields = {"outlook_scope": scope}
+        protocol_keys = ("outlook_scope", "relation_basis", "timestamp_policy", "annotation")
+    for key in protocol_keys:
+        if key not in protocol:
+            continue
+        declared = protocol[key]
+        if kind == "annotated_outlook" and key == "relation_basis" and isinstance(declared, str):
+            if not declared.strip():
+                raise ValueError("协议关联说明须含有效文字")
+            signal_fields["protocol_relation_basis_status"] = "narrative_provenance"
+            signal_fields["protocol_relation_basis_note"] = declared
+            continue
+        if key == "annotation":
+            declared = _outlook_context(
+                {**case, "annotation": declared}, base, fund, case.get("evidence_id")
+            )["annotation"]
+        if declared != context[key]:
             raise ValueError(f"协议与案例 {key} 不一致")
-    sign = 1 if action == "buy" else -1
     if _number(original.get("mean_label"), "mean_label") != sign:
-        raise ValueError("保存信号与动作符号不一致")
+        raise ValueError("保存信号与案例方向不一致")
     label = _number(original.get("y_up"), "y_up")
     if label not in (0, 1):
         raise ValueError("y_up 必须为0或1")
@@ -184,14 +273,16 @@ def _case(item: dict, step: float):
         "base_nav_date": str(base.date()),
         "target_nav_date": str(target.date()),
         "y_up": int(label),
-        "action": action,
-        "action_scope": scope,
+        "signal_kind": kind,
+        "signal_value": sign,
+        "signal_scope": scope,
+        **signal_fields,
         **{name: _number(original.get(name), name, probability=True) for name in SAVED},
     }
     for name, direction in (("price_plus_directional", sign), ("price_plus_contrarian", -sign)):
         expected = float(np.clip(row["price_only"] + direction * step, 0, 1))
         if abs(row[name] - expected) > TOLERANCE:
-            raise ValueError(f"{name} 与保存的动作修正规则不一致")
+            raise ValueError(f"{name} 与保存的信号修正规则不一致")
     if row["constant_half"] != 0.5:
         raise ValueError("constant_half 须为0.5")
     row.update(
@@ -248,6 +339,19 @@ def summarize_action_cases(items: list[dict], *, probability_step: float) -> dic
         "rows": rows,
         "candidate_names": [*SAVED, *CONTROLS],
         "aggregate": _scores(rows),
+        "by_signal_kind": {
+            kind: {
+                "case_names": [row["name"] for row in group],
+                "target_dates": sorted({row["target_nav_date"] for row in group}),
+                "aggregate": _scores(group),
+                "outcome_counts": {
+                    "up": sum(row["y_up"] for row in group),
+                    "not_up": sum(1 - row["y_up"] for row in group),
+                },
+            }
+            for kind in sorted({row["signal_kind"] for row in rows})
+            for group in [[row for row in rows if row["signal_kind"] == kind]]
+        },
         "per_case": per_case,
         "target_dates": dates,
         "changed_from_price": {
@@ -341,6 +445,7 @@ def review_action_files(request_file: Path) -> dict:
                     "feedback.py",
                     "probability_contrast.py",
                     "models.py",
+                    "sentiment.py",
                 )
             },
         },

@@ -1,0 +1,24 @@
+# 同时回顾已保存的动作与观点结果，保留信号类型及日期构成。
+[scope]
+status = "development_reuse"
+selection = "The four completed actions in action-review-entry-validation/execution/request.json and the completed annotated outlook in outlook-entry-validation. Retain all five cases, original failures and assumptions. The original Bilibili run and its shared-entry reproduction represent one case; use the shared-entry result."
+inventory = "data/research/mixed-signal-review/preparation/inventory.json"
+inventory_sha256 = "85824b66955e00f1fbfc9a93f18676b0fc233839a4446ee441a9de094fb782be"
+output = "data/research/mixed-signal-review/execution/"
+
+[comparison]
+entry = ".venv/bin/fund-research action-case-review REQUEST.json"
+probability_step = 0.1
+candidates = ["price_only", "price_plus_directional", "price_plus_contrarian", "training_up_frequency", "constant_half", "constant_shift_down", "constant_shift_up"]
+weighting = "Equal target dates with equal case weights within each date. Report the complete set, each signal-kind group and every leave-one-target-date-out result. Groups describe their own date sets."
+checks = "Reuse the existing CLI and saved probabilities. Verify original scores, signal kind/value/context, source hashes and method identities. Independently recompute Brier, accuracy, outcome counts, dates and constant controls with the standard library; compare the action subgroup with the saved four-case report and the outlook subgroup with its saved single-case report at tolerance 1e-8."
+execution = "Freeze the final request, this protocol, reviewed code and uv.lock before one CLI execution. Preserve actual command, timing, stdout, stderr and input hash checks. Amendments use exclusive new files."
+
+[boundaries]
+runtime = "Codex native gpt-6.1-terra, medium."
+reads = "Saved cases, protocols, results, execution/provenance records and source code. Saved result files already contain outcomes and incidental NAV fields; preparation exposure is recorded in the inventory."
+network_calls = 0
+nav_dataset_reads = 0
+model_fits = 0
+state = "Original records, forecasts, formal accounts and paused schedules retain their state. Outputs use exclusive new files in the assigned directory."
+decision = "Retrospective development feedback with a fixed candidate set and step. Use aggregate and group contrasts to choose further research; adoption awaits broader evidence."

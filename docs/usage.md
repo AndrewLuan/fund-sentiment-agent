@@ -806,6 +806,14 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 
 此次计算只消费保存概率及上下文，拟合数为0。五列原分数按 `1e-8` 容差核对，适应已有JSON概率的序列化精度；缺失或冲突产生错误。新报告保存完整案例、协议、执行说明及代码指纹，四例验证方案见[入口验证协议](../config/action-review-entry-validation.toml)。
 
+同一入口也接收 `annotated_outlook` 案例。协议与结果须声明相同 `signal_kind`；观点案例的 `annotation` 复用 `AnnotationInput`，绑定基金和证据，保存方法引用、理由、含明确对象的原句语境及关联依据。结果须含一致的完整 `outlook_context`、`annotation_field_used="polarity"` 和 `annotation_method_status="caller_supplied_reference"`。原句对应原文及历史时间可用性的核验由原执行资料交接。
+
+旧观点协议的 `relation_basis` 可能是一段来源说明，回顾将该文字原样保存到行内的 `protocol_relation_basis_note`，以 `protocol_relation_basis_status="narrative_provenance"` 标明其身份。协议使用结构化列表时，列表须与案例一致；案例与结果中的关联依据始终使用结构化列表并相互核对。协议中的标注也通过同一 `AnnotationInput` 规范化，合法的可选默认字段保持等价，原句、对象和期限的实质差异产生错误。
+
+观点方向支持−1至1的连续值，中性为0；同向和反向概率分别采用价格概率加减“步长×方向”，再截断至[0,1]。恒定对照始终采用完整步长。每行保留 `signal_kind`、`signal_value` 和 `signal_scope`，动作行继续携带买卖字段，观点行携带观点范围。
+
+`by_signal_kind` 保存各类的案例名称、目标日期、目标涨跌构成与评分。每组在自己的日期集合上重新等权；同一天出现两类信号时，该日期会分别出现在两组中。整体权重仍按所有目标日期计算，整日移除同时移除该日所有类型的案例。同基金同目标日的多种信号需要先明确比较单位。五案例协议见[混合信号回顾](../config/mixed-signal-review.toml)。
+
 ## 研究单条观点方向
 
 同一 `run_action_case_research.py` 入口现在也接收 `signal_kind="annotated_outlook"`。协议以该字段选择 `OutlookCase`，并显式填写 `outlook_scope`。取值为 `fund_product`、`sector_stock_proxy` 或 `tracked_index_proxy`。案例保存共同的基金、基准日、目标日、证据ID、原文哈希、来源时间、支持片段及时间假设，另附 `annotation` 和 `relation_basis`。
