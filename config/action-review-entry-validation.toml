@@ -1,0 +1,25 @@
+# 用四个已完成动作案例验证共享回顾入口及累计对照，固定完整案例集合。
+[scope]
+status = "development_reuse"
+selection = "All four completed self-reported action cases reviewed in the input inventory: consumer_sale, sector_sale, index_purchase, douban_index_purchase. Retain old execution failures, source assumptions and method identities."
+inventory = "data/research/action-review-entry-validation/preparation/input-inventory.json"
+inventory_sha256 = "def8b32e3c40facbdbdd9f0f641a447bbd30fd128b9d6d69302f08f61dc8f23f"
+output = "data/research/action-review-entry-validation/execution/"
+
+[comparison]
+entry = ".venv/bin/fund-research action-case-review REQUEST.json"
+probability_step = 0.1
+candidates = ["price_only", "price_plus_directional", "price_plus_contrarian", "training_up_frequency", "constant_half", "constant_shift_down", "constant_shift_up"]
+weighting = "Equal target dates, equal fund cases within each date. Retain each case and remove whole dates for sensitivity checks."
+validation = "Before execution, create the request with all result, case, protocol, provenance file hashes and independently reviewed method identities. Freeze request, this protocol, code and uv.lock. Execute the shared CLI once and retain stdout, stderr and timing. Independently recompute scores and identity using Python standard library, including original three-case aggregate from saved new per-case values."
+precision = "Compare saved serialized probabilities and original scores at absolute tolerance 1e-8. Report scope, dates with changed probabilities, outcome composition and each constant adjustment."
+
+[boundaries]
+runtime = "Codex native gpt-6.1-terra, medium."
+reads = "Saved result, case, protocol, source hashes, execution records and implementation files."
+network_calls = 0
+nav_reads = 0
+model_fits = 0
+state = "Exclusive new output artifacts; preserve all original records, formal accounts and paused schedules."
+decision = "Engineering reproduction and retrospective development review. Broader source/date evidence determines subsequent research; adoption remains pending."
+failure = "Keep failure records and report to development chat; any subsequent execution gets a separately documented amendment."

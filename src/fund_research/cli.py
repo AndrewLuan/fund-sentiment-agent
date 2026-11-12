@@ -11,6 +11,8 @@ fetch-nav 通过 AKShare 取数，evidence/method/forecast 接收 Codex 提供�
 settle/score 管理延迟结果，experiment 调用 sklearn 实验并保存成功或失败记录；
 compare 复用 arch 为已有测试预测计算日期块配对区间，不选择或训练模型。
 case-report 读取已保存的开发折预测并复盘成功与失败案例，不重新拟合或读取测试案例。
+action-case-review 读取带哈希的动作案例清单，复用原评分及概率对照，输出目标日等权、
+逐例和逐日移除结果；执行历史与恒定步长对照随报告保存。
 experiment-report 复用 Ledger 的只读研究索引，可按实验ID筛选，保留原范围、分数和
 已有决定；不展开逐例数据、不跨任务合分排名或自动采用方法。
 forecast-report 复用 Ledger 的评分和最新结算，列出登记预测的原始依据与逐例反馈，不写账本。
@@ -1062,6 +1064,15 @@ def case_report(
         for candidate in report["candidates"]:
             candidate.pop("cases", None)
     output(report)
+
+
+@app.command("action-case-review")
+@friendly_errors
+def action_case_review(request_file: Path):
+    """汇总已保存动作案例及恒定修正对照，输出只读开发回顾。"""
+    from .action_review import review_action_files
+
+    output(review_action_files(request_file))
 
 
 @app.command("probability-report")

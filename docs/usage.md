@@ -773,6 +773,33 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 
 已完成动作案例可按[累计回顾协议](../config/action-case-review.toml)整理原结果、案例、协议及冻结清单。先核验逐例五项原始分数，再用现有 `experiment._metrics` 按目标日期等权汇总，使用 `probability_contrast` 比较概率列。固定±0.1对照由原价格概率在本次回顾中派生，保留其生成身份。报告同时包含逐例差值、移除单例后的汇总、买卖方向及目标涨跌构成；数据目录为 `data/research/action-case-review/`。
 
+## 累计回顾动作案例
+
+后续小批次可以使用共享入口，将已保存动作概率接到同一评分及敏感性检查：
+
+```bash
+.venv/bin/fund-research action-case-review data/research/YOUR_REVIEW/request.json
+```
+
+请求的字段如下。文件路径相对请求文件所在目录解析，文件字节须与所填SHA256一致。
+
+| 字段 | 内容 |
+| --- | --- |
+| `evaluation_status` | 固定为 `development_reuse` |
+| `selection_basis` | 本次案例集合的选择依据 |
+| `probability_step` | 大于0且至多1的数值，与各例原协议一致 |
+| `inputs` | 至少一个案例，各项具有唯一 `name` |
+| 每项的 `result`、`case`、`protocol` | 三个对象，各有 `path` 与64位小写 `sha256` |
+| 每项的 `provenance` | 至少一个同格式文件引用，保存原冻结、执行修订与审阅记录 |
+| 每项的 `expected_method_id` | 审阅原执行绑定后取得的方法标识 |
+| 每项的 `execution_history` | 原失败、重跑、数据暴露及修订说明 |
+
+入口核对完成状态、动作与概率符号、基金日期、声明的训练界限，以及五列原始评分。原文件字节核验与调用者审阅的方法身份分别留存；历史页面版本、原执行绑定与基金关系的依据由 `provenance` 交接。旧案例的 `action_scope` 缺省值沿用 `fund_product`，两类代理保留实际对象及关联依据。结果带有 `action_context` 时，其动作、范围、对象、依据和时间口径须与案例一致。截止日期缺省或为 `null` 时采用基准日；显式日期按原日期格式和先后关系校验。
+
+报告包含五列保存概率与本次派生的 `constant_shift_down/up`，恒定对照使用请求中的同一步长及 `[0,1]` 截断。整体评分按目标日等权；同日各基金分享当日权重。`per_case` 保存逐例差值，`leave_one_target_date_out` 每次移除整个目标日，单日期集合的剩余评分为 `null`。`changed_from_price` 分别计数概率改变的行与目标日期，阈值为绝对差大于 `1e-12`。同基金目标日出现多条预测时，先明确比较单位，再形成请求；原始材料继续保存。
+
+此次计算只消费保存概率及上下文，拟合数为0。五列原分数按 `1e-8` 容差核对，适应已有JSON概率的序列化精度；缺失或冲突产生错误。新报告保存完整案例、协议、执行说明及代码指纹，四例验证方案见[入口验证协议](../config/action-review-entry-validation.toml)。
+
 ## 研究单条观点方向
 
 同一 `run_action_case_research.py` 入口现在也接收 `signal_kind="annotated_outlook"`。协议以该字段选择 `OutlookCase`，并显式填写 `outlook_scope`。取值为 `fund_product`、`sector_stock_proxy` 或 `tracked_index_proxy`。案例保存共同的基金、基准日、目标日、证据ID、原文哈希、来源时间、支持片段及时间假设，另附 `annotation` 和 `relation_basis`。
