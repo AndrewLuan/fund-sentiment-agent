@@ -2,6 +2,8 @@
 
 register_forward_method 固化计算源码；issue_frequency 使用显式基金、目标日、截止
 和快照登记预测，在独立批次锁内复用已有记录；settle_previous 使用新行情结算旧预测。
+追加预测前复用同一方法定义核对当前磁盘源码，部分批次同时核对快照、截止和期限。
+完整批次返回原记录；源码比较描述磁盘文件的一致性。
 可选 reject_late 在逐条追加时要求账本核对固定截止，供 live 周期防止跨截止登记。
 调用者提供独立的 Ledger 根目录及真实获取时间，负责选择目标日和取得净值。本模块
 不联网、不推断估值日历、不生成舆情判断；批次失败可能留下已成功登记的记录，重试复用。
@@ -20,7 +22,7 @@ from filelock import FileLock
 from . import experiment, frequency
 from . import ledger as ledger_module
 from .ledger import Ledger, validate_history
-from .models import Forecast, ForecastInput, Method, Outcome
+from .models import Forecast, ForecastInput, Method, Outcome, method_content_id
 
 
 def _protocol(fund_codes: list[str], lookback_dates: int) -> str:
@@ -37,10 +39,8 @@ def _protocol(fund_codes: list[str], lookback_dates: int) -> str:
     )
 
 
-def register_forward_method(
-    ledger: Ledger, *, fund_codes: list[str], lookback_dates: int = 252
-) -> Method:
-    """固化频率及其依赖源码，须在信息截止前调用。"""
+def _method_definition(fund_codes: list[str], lookback_dates: int) -> dict:
+    """读取当前磁盘源码和协议，供登记与追加预测共同核对。"""
     protocol = _protocol(fund_codes, lookback_dates)
     files = {
         Path(m.__file__).name: Path(m.__file__).read_text()
@@ -48,9 +48,19 @@ def register_forward_method(
     }
     files["forward.py"] = Path(__file__).read_text()
     files["protocol.json"] = protocol
-    return ledger.add_method(
-        name="pooled_recent_up_frequency", hypothesis="近期上涨频率作为非舆情基线", files=files
+    return dict(
+        name="pooled_recent_up_frequency",
+        hypothesis="近期上涨频率作为非舆情基线",
+        files=files,
+        parent_method_id=None,
     )
+
+
+def register_forward_method(
+    ledger: Ledger, *, fund_codes: list[str], lookback_dates: int = 252
+) -> Method:
+    """固化频率及其依赖源码，须在信息截止前调用。"""
+    return ledger.add_method(**_method_definition(fund_codes, lookback_dates))
 
 
 def issue_frequency(
@@ -95,7 +105,21 @@ def issue_frequency(
             raise ValueError("基础日期与已有预测不一致")
         if len(prior) == len(fund_codes):
             return [prior[f] for f in fund_codes]
+        method = methods[method_id]
+        definition = method.model_dump(include={"name", "hypothesis", "files", "parent_method_id"})
+        if method_content_id(**definition) != method_id:
+            raise ValueError("方法内容与身份哈希不一致")
+        if definition != _method_definition(fund_codes, lookback_dates):
+            raise ValueError("当前源码与登记方法不一致，须登记新方法后生成预测")
         payload = Path(snapshot).read_bytes()
+        digest = sha256(payload).hexdigest()
+        if any(
+            x.data_snapshot_sha256 != digest
+            or x.information_cutoff != information_cutoff
+            or x.deadline != deadline
+            for x in prior.values()
+        ):
+            raise ValueError("快照、信息截止或期限与已有预测不一致")
         history = validate_history(pd.read_csv(BytesIO(payload), dtype={"fund_code": str}), now)
         if set(history.fund_code) != set(fund_codes):
             raise ValueError("净值快照基金必须与指定列表一致")
@@ -108,7 +132,6 @@ def issue_frequency(
         result = frequency.predict_frequency(
             history, lookback_dates=lookback_dates, information_cutoff=information_cutoff
         )
-        digest = sha256(payload).hexdigest()
         requests = [
             ForecastInput(
                 fund_code=p["fund_code"],

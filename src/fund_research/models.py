@@ -13,6 +13,7 @@ EvidenceProvenance通过可选字段保存SourceAuthor、SourceTime、源帖子I
 引用文字和来源指纹，旧证据缺字段时为None。SourceTime仅保留源端日期文字及角色，
 不转为published_at或observed_at；引用文字必须在content中出现，但不认证其作者或
 每次出现的位置。指纹由调用者提供，不表示账本自行下载或核验了原文件。
+method_content_id 统一计算方法内容身份，供登记、事前计划和前向来源校验复用。
 Settings/load_settings 读取项目 TOML，限制工具只在当前 Codex 内使用非 LLM 能力。
 Schedule 允许记录已授权的Codex日程状态；该字段本身不启动任何后台任务。
 所有时间必须有时区；净值日期与公布时间分开，日期相邻性由结算模块依据输入行情检查。
@@ -22,6 +23,7 @@ TemporalIntegrity 记录显式的来源时间质疑；check_temporal_integrity �
 不是认可来源；Method 仍可登记问题，登记本身不能解除来源状态。
 """
 
+import json
 import tomllib
 from datetime import date
 from hashlib import sha256
@@ -219,6 +221,16 @@ class EvidenceInput(Record):
 class Evidence(EvidenceInput):
     evidence_id: str
     recorded_at: AwareDatetime
+
+
+def method_content_id(
+    *, name: str, hypothesis: str, files: dict[str, str], parent_method_id: str | None = None
+) -> str:
+    """保持既有 UTF-8 JSON 编码与内容哈希，兼容已登记方法。"""
+    identity = dict(
+        name=name, hypothesis=hypothesis, files=files, parent_method_id=parent_method_id
+    )
+    return sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 class Method(Record):

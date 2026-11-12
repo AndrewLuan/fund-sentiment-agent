@@ -16,7 +16,7 @@ add_search_run 追加每次调用者报告的检索，不去重或声称完整�
 复核，不接受调用者填入派生值，不把该字符串称为网页原始响应；旧缺字段记录不回填。
 add_evidence 在同一锁内核对检索 UUID、结果序号、URL、原查询和完成时间再追加，旧无引用
 证据保持兼容；内容仍由调用者显式提供，检索结果存在不能证明其正文已阅读。
-add_method 固化方法文本；add_forecast 固化行情与显式舆情快照 ID，要求舆情所用证据
+add_method 复用models.method_content_id固化方法文本身份；add_forecast 固化行情与显式舆情快照 ID，要求舆情所用证据
 已列入请求，_validate_forecast_sentiment 核对账本关联、CSV 与有效时间，不自动改写请求。
 add_forecast 可选 reject_late 在持锁追加前复核当前时钟，供有严格截止的批次使用。
 截止后完成确定性聚合可以使用，但前向预测的证据、标注和方法须在截止前可用。
@@ -33,7 +33,6 @@ add_evaluation_plan/evaluation_review复用evaluation_plan完成事前登记和�
 计划沿用同一锁、jsonlines及flush/fsync追加；相同内容返回原登记，规则满足后仍保留方法。
 """
 
-import json
 import os
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -62,6 +61,7 @@ from .models import (
     Outcome,
     SearchRun,
     SearchRunInput,
+    method_content_id,
 )
 from .sentiment import Annotation, AnnotationInput, SnapshotInput, _index, build_snapshot
 
@@ -227,9 +227,7 @@ class Ledger:
         identity = dict(
             name=name, hypothesis=hypothesis, files=files, parent_method_id=parent_method_id
         )
-        method_id = sha256(
-            json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()
-        ).hexdigest()
+        method_id = method_content_id(**identity)
         with self.lock:
             existing = {x["method_id"]: x for x in self._read("methods")}
             if method_id in existing:

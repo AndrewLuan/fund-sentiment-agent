@@ -26,7 +26,7 @@ import pandas as pd
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from .forecast_comparison import _ExpectedCase, compare_forecast_cases
-from .models import Evidence, Forecast, Method, Nonempty, Outcome, Record
+from .models import Evidence, Forecast, Method, Nonempty, Outcome, Record, method_content_id
 
 if TYPE_CHECKING:
     from .ledger import Ledger
@@ -120,9 +120,9 @@ def _index(rows, model, key):
 
 
 def _verify_method_identity(method: Method) -> None:
-    """沿用Ledger.add_method的内容身份算法核对实际依赖方法。"""
+    """复用models中的登记身份算法核对实际依赖方法。"""
     identity = method.model_dump(include={"name", "hypothesis", "files", "parent_method_id"})
-    actual = sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    actual = method_content_id(**identity)
     if actual != method.method_id or not method.files or not all(method.files.values()):
         raise ValueError("方法内容与身份哈希不一致")
 
