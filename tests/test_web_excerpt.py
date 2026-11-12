@@ -5,6 +5,7 @@
 方括号页面引用复用同一草稿、分页与摘录链路，核对原串拼接和跨来源行号隔离。
 HTML中的混合财经引用标签沿用原正文摘录，URL、空标题与引用字符完整保存。
 PDF行号保存所选页区间，并检验全局行号、页号顺序、混合格式及缺行；原普通网页输出保持。
+跨页行保存半开页范围，验证两端顺序、局部选择、原文哈希及旧单页结构。
 缺失行、重复行号、倒序、不明续行与搜索摘要均不得静默形成证据。
 """
 
@@ -96,6 +97,60 @@ def test_pdf_excerpt_preserves_page_spans_and_original_text():
 def test_web_excerpt_retains_original_schema():
     result = extract(block("L0: 普通网页"), start_line=0, end_line=1)
     assert "pdf_page_spans" not in result and "pdf_page_numbering" not in result
+
+
+def test_pdf_cross_page_lines_preserve_ranges_without_duplicating_text():
+    body = "L0@P0: 页首\nL1@P0-1: 跨页😀\nL2@P0-1: \nL3@P1: 第二页\nL4@P1-2: 跨页尾句\nL5@P2: 末页"
+    raw = block(body).replace("\n", "\r\n")
+    payload = capture(raw)
+    before = deepcopy(payload)
+    result = extract_web_excerpt(
+        payload, source_index=0, start_line=1, end_line=5, outcome="completed"
+    )
+    assert result["content"] == "跨页😀\n\n第二页\n跨页尾句"
+    assert result["pdf_page_spans"] == [
+        {"page_interval": [0, 2], "line_interval": [1, 3]},
+        {"page_index": 1, "line_interval": [3, 4]},
+        {"page_interval": [1, 3], "line_interval": [4, 5]},
+    ]
+    assert result["pdf_page_interval_convention"] == "zero_based_half_open"
+    assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+    assert result["content_sha256"] == sha256(result["content"].encode()).hexdigest()
+    assert payload == before
+    # 同一原串选取单页行时继续输出原单页结构。
+    selected = extract(raw, start_line=3, end_line=4)
+    assert selected["pdf_page_spans"] == [{"page_index": 1, "line_interval": [3, 4]}]
+    assert "pdf_page_interval_convention" not in selected
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "L0@P1-1: 空范围\nL1@P2: 正文",
+        "L0@P2-1: 倒序范围\nL1@P2: 正文",
+        "L0@P-1-2: 负页号\nL1@P2: 正文",
+        "L0@P0-: 残缺\nL1@P2: 正文",
+        "L0@P0-1-2: 多段\nL1@P2: 正文",
+        "L0@P1-2: 正文\nL1@P0-3: 起点倒序",
+        "L0@P0-2: 正文\nL1@P1: 终点倒序",
+        "L0@P0-1: 正文\nL2@P1: 缺行",
+        "L0@P0-1: 正文\nL0@P1: 重复行",
+        "L0@P0-1: 正文\nL1: 混合格式",
+    ],
+)
+def test_invalid_cross_page_numbering_rejected(body):
+    with pytest.raises(ValueError):
+        extract(block(body), start_line=0, end_line=2)
+
+
+def test_invalid_cross_page_line_outside_selection_is_rejected():
+    with pytest.raises(ValueError):
+        extract(block("L0@P2-1: 错误范围\nL1@P2: 已选"), start_line=1, end_line=2)
+
+
+def test_large_page_interval_keeps_compact_metadata():
+    result = extract(block(f"L0@P0-{10**15}: 跨页范围"))
+    assert result["pdf_page_spans"] == [{"page_interval": [0, 10**15 + 1], "line_interval": [0, 1]}]
 
 
 @pytest.mark.parametrize(

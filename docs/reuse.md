@@ -1,5 +1,7 @@
 # 复用与适配决策
 
+合同生效公告的网页工具返回使用 `L55@P0-1` 跨页标记，原摘录器仅支持单页。此次扩展既有 `web_capture.extract_web_excerpt` 的编号正则和页顺序检查，将跨页行的范围保存为半开 `page_interval`，单页继续使用原 `page_index`。来源检查器同步识别跨页正文，保护标题边界；草稿、原串哈希、分页和摘录继续共用原入口。新增依赖数为0，原PDF文本与视觉核验分别留证。[字段说明](usage.md)
+
 当前三基金的历史频率对照直接复用 `frequency.predict_frequency`：在每个基准日截取已有净值，分别调用合并队列与单基金入口，并核对四次计算的训练日期完全相同。原每日研究绑定四基金2017—2023年案例，新增[研究适配器](../autoresearch/classic-261028-2237/run_current_frequency_research.py)只补当前队列的协议、档案时间假设、共同评价案例及冻结交接。pandas、原 `experiment._metrics` 和 `comparison.compare_result` 承担计算与评分，既有 `run_attitude_research.main` 承担独占结果、锁和计算时限。正式频率推理代码保持原样，新增依赖数为0。
 
 完整旧预测的固定偏移诊断沿用已有研究运行器、`json_checked_evaluator`、`experiment._metrics` 与 `comparison.compare_result`。NumPy负责±0.1及边界截断，补充适配只交接固定来源、原列和实际概率变化的Brier恒等式。日期检查复用 `feedback._day`，解析后核对训练截止、基准日和目标日关系。原准备封装及日期反例另存，修订封装与冻结记录位于 `data/research/fixed-probability-shift/date-validated/`；范围见[固定偏移协议](../config/fixed-probability-shift.toml)。

@@ -1,6 +1,7 @@
 """离线验证网页工具字符串的来源检查，不访问网络或使用真实帖子。
 
 复现正文长横线和多行标题导致的漏项，检查重复、错误块、字符区间、CRLF与哈希。
+单页及跨页PDF行标记在首来源、普通分隔和相连分隔处均按正文语法检查。
 验证正文数字引用及行内字母数字编号保持原串且不增加来源数；编号区分引用行与正文。
 汉字及已观察字符集内的混合财经标签独立记录，残缺标签、标题和行首位置继续拒绝。
 混合标签覆盖空标题HTML、重复来源、长度上限及原字符区间；ASCII独立标签保持原规则。
@@ -634,7 +635,10 @@ def test_chinese_source_identifier_with_real_header_retains_source_identity():
     assert "inline_text_citations" not in report
 
 
-def test_pdf_numbered_body_cannot_become_source_title():
-    raw = block() + SEP + block(title="L0@P0: 伪装标题", ref="next")
-    with pytest.raises(ValueError, match="标题/URL"):
+@pytest.mark.parametrize("marker", ["L0@P0", "L0@P0-1", "L0@P2-1"])
+@pytest.mark.parametrize("prefix", ["", "regular", "joined"])
+def test_pdf_numbered_body_cannot_become_source_title(marker, prefix):
+    first = {"": "", "regular": block() + SEP, "joined": block().rstrip() + "-" * 81 + "\n"}[prefix]
+    raw = first + block(title=f"{marker}: 伪装标题", ref="next")
+    with pytest.raises(ValueError, match="来源边界" if prefix == "joined" else "标题/URL"):
         inspect_web_response(raw)

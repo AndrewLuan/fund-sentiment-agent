@@ -1,0 +1,27 @@
+# 核验023520合同生效日期的原始管理人公告。
+[scope]
+fund_code = "023520"
+name = "博时上证科创板人工智能ETF发起式联接A"
+question = "Saved manager product page states 2025-03-11; saved third-party search snippet states 2025-03-14. Locate the original manager fund-contract effective announcement and distinguish the effective, announcement and share-class dates."
+prior_review = "data/forward/validations/current-cohort-prior-20261113/inception-review/review.json"
+output = "data/forward/validations/current-cohort-prior-20261113/inception-announcement/"
+query = "site:bosera.com 023520 基金合同生效公告 2025"
+
+[budget]
+search_calls = 1
+open_positions = 2
+ordinary_http_requests = 1
+pdf_screenshots = 1
+http_timeout_seconds = 15
+max_response_bytes = 5242880
+caller_retries = 0
+
+[selection]
+rule = "Read search fragments in original order. Select up to two original manager notices or original PDF links explicitly about this product's contract effectiveness. Freeze URL and reason before opening. Preserve all fragments, duplicates and unknown dates."
+http = "One optional ordinary requests download of the first already selected original notice/PDF, including after web-open failure. Preserve both attempts. No redirects or caller retry. Use existing requests capture, BeautifulSoup or pdftotext."
+terms = "Verify full fund name, share code/class, contract effective date, announcement/publication date and registration scope. Generic contract definitions and revised document filenames have separate roles. Read actual returned document scope."
+
+[execution]
+runtime = "Codex native gpt-6.1-terra medium"
+freeze = "Exclusive source/protocol hashes before calls; actual tool/provider/parameters/start/end/full returns and failures preserved with existing helpers."
+state = "Only the new output directory. NAV APIs, model fitting, scoring, ledger, account, forecasts, orders, event registration and schedules zero. Extra LLM and nested CLI zero."

@@ -15,8 +15,9 @@ CLI prepare-web-capture 使用此函数；输出 search_run 可交给既有 sear
 extract_web_excerpt 复用同一检查器，从单个页面来源按显式半开行区间提取文字。
 拒绝缺行、重复或倒序行号与不明续行；保留重复内容和空行，仅去行号并统一为LF。
 摘录附原返回和来源片段哈希，不推断作者、日期、正文完整性或材料是否属于评论。
-编号摘录同时接收网页L数字和PDF的L数字@P页号，PDF在输出中保留零基页号及
-各页对应的所选行区间。全局行号严格递增，同来源编号格式一致、PDF页号递增或相同。
+编号摘录接收网页L数字、PDF的L数字@P页号及@P起页-末页。单页保留page_index，
+跨页行以半开page_interval保存完整范围；所选行区间沿用line_interval。
+全局行号严格递增，同来源编号格式一致，页范围起点和终点分别非递减。
 这些区间表达工具返回顺序；报纸多栏和文章归属继续通过原版面核实。
 各入口可接收body_text_citation_offsets，向同一来源检查器传递调用者的栏目解释；
 原始四字段封装保持原样，解释随检查、分页与摘录输出保存。
@@ -205,9 +206,10 @@ def extract_web_excerpt(
     pages = {}
     previous = -1
     previous_page = -1
+    previous_page_end = -1
     pdf_numbering = None
     for line in body.splitlines():
-        match = re.fullmatch(r"L([0-9]+)(?:@P([0-9]+))?: ?(.*)", line)
+        match = re.fullmatch(r"L([0-9]+)(?:@P([0-9]+)(?:-([0-9]+))?)?: ?(.*)", line)
         if not match:
             if re.match(r"L[0-9]+[ \t]*[@:]", line):
                 raise ValueError("编号页面的行号或PDF页号格式无法识别")
@@ -222,14 +224,22 @@ def extract_web_excerpt(
             raise ValueError("同一来源的网页和PDF编号格式须一致")
         if is_pdf:
             page = int(match[2])
-            if page < previous_page:
+            page_end = int(match[3]) if match[3] is not None else page
+            if match[3] is not None and page_end <= page:
+                raise ValueError("PDF跨页范围的末页必须大于起页")
+            if page < previous_page or page_end < previous_page_end:
                 raise ValueError("PDF页号出现倒序")
             previous_page = page
-            pages[number] = page
+            previous_page_end = page_end
+            pages[number] = (
+                {"page_interval": [page, page_end + 1]}
+                if match[3] is not None
+                else {"page_index": page}
+            )
         if number <= previous:
             raise ValueError("编号页面含重复或倒序行号")
         previous = number
-        lines[number] = match[3]
+        lines[number] = match[4]
     # 先检查现有键，避免对调用者给出的巨大区间分配列表。
     selected = [number for number in lines if start_line <= number < end_line]
     if len(selected) != end_line - start_line:
@@ -239,10 +249,14 @@ def extract_web_excerpt(
     if pdf_numbering:
         for number in selected:
             page = pages[number]
-            if page_spans and page_spans[-1]["page_index"] == page:
+            if (
+                page_spans
+                and {key: value for key, value in page_spans[-1].items() if key != "line_interval"}
+                == page
+            ):
                 page_spans[-1]["line_interval"][1] = number + 1
             else:
-                page_spans.append({"page_index": page, "line_interval": [number, number + 1]})
+                page_spans.append({**page, "line_interval": [number, number + 1]})
     result = report["search_run"]["results"][result_index]
     return {
         "source_index": source_index,
@@ -266,6 +280,11 @@ def extract_web_excerpt(
         **(
             {"pdf_page_spans": page_spans, "pdf_page_numbering": "zero_based"}
             if pdf_numbering
+            else {}
+        ),
+        **(
+            {"pdf_page_interval_convention": "zero_based_half_open"}
+            if any("page_interval" in span for span in page_spans)
             else {}
         ),
     }

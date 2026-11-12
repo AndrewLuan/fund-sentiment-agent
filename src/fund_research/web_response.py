@@ -23,6 +23,7 @@ _source_citations 仅在调用者显式声明body_text_citation_offsets时解释
 joined_separators 显式记录此解释及原字符区间；不把普通正文长横线普遍当作边界，
 多个候选仍拒绝，既有独立边界检查和前置 robots 提示的格式要求保持不变。
 返回来源字符区间和哈希，供调用者核对原串；可对比既有 results 的标题/URL顺序，
+来源标题检查同时识别单页和跨页PDF行标记，将这些编号正文留在正文结构中。
 只报告差异，不补写或修改搜索记录。工具样式可以变化，此入口不是通用网页解析器。
 cli 的 inspect-web-response 调用本模块；不联网、执行网页内容、解析时间或写账本。
 结构匹配不证明调用真实性、网页可读性、结果完整召回或历史可用性。
@@ -74,7 +75,7 @@ _EMPTY_SEARCH_RESPONSE = re.compile(
     r"Empty search results\r?\nNo results were found for the provided queries(?:\r?\n)?"
 )
 _URL_HEADER_END = re.compile(r" \((?:https?://[^\r\n]+|)\)[ \t]*(?:\r?\n[ \t]*)+\Z")
-_NUMBERED_BODY_LINE = re.compile(r"^L[0-9]+(?:@P[0-9]+)?:", re.MULTILINE)
+_NUMBERED_BODY_LINE = re.compile(r"^L[0-9]+(?:@P[0-9]+(?:-[0-9]+)?)?:", re.MULTILINE)
 
 
 def _source_citations(raw: str, offsets: list[int] | None):

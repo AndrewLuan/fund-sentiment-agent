@@ -1,0 +1,26 @@
+# 管理人域名搜索后的独立公开披露检索。
+[scope]
+fund_code = "023520"
+prior_protocol = "config/current-inception-verification.toml"
+query = '"023520" "基金合同生效公告"'
+output = "data/forward/validations/current-cohort-prior-20261113/inception-disclosure/"
+reason = "Manager-domain search found product metadata but no original effective notice. Inspect publicly indexed disclosure copies for an original announcement with exact fund identity and dates."
+
+[budget]
+search_calls = 1
+open_positions = 2
+ordinary_http_requests = 1
+pdf_screenshots = 1
+http_timeout_seconds = 15
+max_response_bytes = 5242880
+caller_retries = 0
+
+[selection]
+rule = "Review in returned order; select up to two plausible original notices or original PDF links for this fund, preserving publisher versus hosting domain. Prefer manager/regulator/exchange disclosure and readable original notices over summaries. Freeze selection before opens."
+http = "One ordinary requests download of the first selected original file is permitted, including after tool-open failure, with no redirect or caller retry. Preserve all original attempts."
+terms = "Fund name and A code, contract effective date, announcement date and share-class inclusion; original document versus third-party metadata; unknown provenance stays unknown."
+
+[execution]
+runtime = "Codex native gpt-6.1-terra medium"
+freeze = "Exclusive protocol/source hashes before requests, original responses/provider/parameters/times retained using existing capture/read helpers."
+state = "Only new output. NAV API, fitting, scoring, ledger, forecasts, accounts, orders, event registration, schedules, external LLM and nested CLI calls zero."
