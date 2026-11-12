@@ -1,0 +1,44 @@
+# 固定六月观察窗口，按平台并行收集观点、动作及其原文语境。
+[scope]
+question = "What investment views and self-reported actions are readable across platforms in a date window fixed before this collection?"
+source_window = ["2025-06-09", "2025-06-13"]
+fund_codes = ["000001", "000051", "110022", "161725"]
+status = "adaptive_archival_development"
+purpose = "Collect a complete small batch for later source/date eligibility review. Retain direction, action, unknowns, duplicates and access failures."
+output = "data/research/june-cross-platform-discovery/"
+
+[budget]
+search_calls = 4
+initial_opens = 8
+head_supplements = 2
+allocation = "Each worker has two single-query searches, four initial opens and one optional head supplement. Each query has two open positions. Remaining capacity stays recorded as unused."
+
+[[workers]]
+name = "media_web"
+directory = "data/research/june-cross-platform-discovery/media-web"
+queries = ["2025-06-10 沪深300 投资 看法", "site:finance.sina.com.cn 2025年6月10日 白酒 基金"]
+
+[[workers]]
+name = "community_video"
+directory = "data/research/june-cross-platform-discovery/community-video"
+queries = ["site:zhihu.com 2025年6月 沪深300 投资", "site:bilibili.com 2025年6月 白酒基金"]
+
+[selection]
+positions = "Inspect the entire saved search return in source order. Select the first two URL blocks plausibly containing an investment view, experience or action concerning China-equity funds, CSI300 or liquor securities. Select on topic before applying the source-date window. Preserve repeated URLs and repeated expressions as separate returned positions."
+freeze = "Before each open, save selected source indexes and reasons for every preceding skipped position using exclusive file creation. Save full source count and audited index range."
+messages = "Read the visible returned body through its end using existing source pagination. Extract the first three native author/reply messages in visible page order, then check their own dates against the fixed window. A media article is one authored message. Keep attributed quotations attached to their speaker and parent message."
+date = "Save visible date text and role exactly. Unknown dates stay unknown. Record eligible, other-date and unknown-date messages separately. Source date, retrieved time and actual investment execution time are separate fields."
+supplement = "Each worker may spend one head supplement on its first selected readable page whose missing beginning blocks first-message identification. Save it as a separate capture."
+
+[review]
+fields = "source URL and index; readable body status; actor and actor type; exact date text and role; discussed security or fund; stated action and exact support; outlook direction, horizon and exact support; reasons; quoted speaker; fund relation and basis; date eligibility; incidental future-outcome exposure."
+meaning = "Separate fund product, shared index, securities sector and general market. Explicit action and future outlook each retain their own labels. Unresolved meaning remains explicit. Preserve all selected messages for later review."
+time = "This is a current retrieval of historical text. Historical page version and availability remain assumptions awaiting separate validation."
+
+[execution]
+capture = "Use existing Codex browsing tools and project web_capture/web_response helpers. First validate Unicode/newline transfer with a synthetic sample. Save actual started_at, completed_at, parameters and full result before inspection. Record serialization and capture gaps explicitly."
+files = "Write exclusively within the assigned worker directory. Preserve each frozen file. Save corrections as separately named amendments that reference original artifacts."
+allowed_reads = "Project instructions, source helpers, fund identity documents, assigned protocol and public search/page returns. Source pages may contain historical price context; retain the text and record incidental outcome exposure."
+protected_state = "NAV datasets, model results, prediction ledgers, paper accounts and schedules retain their existing state. Financial label inspection, fitting and formal prediction counts are zero in this collection."
+runtime = "Codex native gpt-6.1-terra, medium. Search, page reading and deterministic local parsing use existing tools. Additional LLM APIs and nested Agent CLI calls remain disabled."
+report = "Return actual query/open/supplement counts, raw source blocks, selected messages by date status, bodies and actors obtained, failures, saved paths and file hashes. Distinguish requested platforms, returned domains and readable messages."
