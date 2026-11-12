@@ -15,7 +15,7 @@ CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错�
 正文尾横线与工具分隔符相连时，检查唯一来源头、原正文/区间/哈希与解释记录；
 多处长横线仍可能造成歧义，不能通过选择最后一处隐藏候选。
 空搜索只识别完整两行工具提示；原串、哈希与清单审计保持，残缺及正文同文不误判。
-方括号view/search/news引用测试覆盖新旧格式混合、重复、CRLF与Unicode偏移，保留正文普通链接。
+方括号view/search/news/reddit/youtube/academia引用覆盖新旧格式混合、重复、CRLF与Unicode偏移，保留正文普通链接。
 未知方括号编号、残缺、标题或正文位置以及多个分隔符均验证为格式错误。
 来源头重写声明与链接分开，覆盖重复、哈希、清单比对、未知附注及正常编码URL。
 """
@@ -101,7 +101,7 @@ def test_encoded_space_and_semicolon_paths_remain_links(url):
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
-@pytest.mark.parametrize("kind", ["view", "search", "news"])
+@pytest.mark.parametrize("kind", ["view", "search", "news", "reddit", "youtube", "academia"])
 def test_bracket_page_headers_preserve_mixed_sources_and_offsets(newline, kind):
     bracket = block(title="标题😀", body="L0: 正文【0†普通链接†example.org】").replace(
         "\ue200cite\ue202sample0\ue201", f"【turn123{kind}45】"
@@ -132,6 +132,13 @@ def test_bracket_page_headers_preserve_mixed_sources_and_offsets(newline, kind):
         "【turn123view】",
         "【turnabcview0】",
         "【turn123VIEW0】",
+        "【turn123reddit】",
+        "【turn123youtube-1】",
+        "【turn123reddit0",
+        "【turnabcyoutube0】",
+        "【turn123youtube0reddit1】",
+        "【turn123academia】",
+        "【turn123academia-1】",
     ],
 )
 def test_unknown_bracket_headers_fail_alone_and_after_valid_source(marker):
@@ -150,7 +157,7 @@ def test_unknown_bracket_headers_fail_alone_and_after_valid_source(marker):
         block() + SEP + SEP + block().replace("\ue200cite\ue202sample0\ue201", "【turn123view0】"),
     ],
 )
-@pytest.mark.parametrize("kind", ["view", "search", "news"])
+@pytest.mark.parametrize("kind", ["view", "search", "news", "reddit", "youtube", "academia"])
 def test_bracket_markers_require_unambiguous_source_position(raw, kind):
     raw = raw.replace("turn123view0", f"turn123{kind}0")
     with pytest.raises(ValueError):

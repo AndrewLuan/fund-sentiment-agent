@@ -1,6 +1,7 @@
 """离线验证工具封装到检索草稿的交接，不调用搜索、模型或真实研究账本。
 
 合成返回覆盖错误块与重复来源交错、正文数字引用、行内编号、CRLF及搜索/页面差别；
+跨平台来源标记及recency参数通过草稿、分页和CLI逐字保留。
 来源引用行摘要中的数字标记通过草稿、模型校验及分页原样传递，并保留位置诊断。
 纯汉字行内标签也保留在原摘要中，不拆成新来源或改写原返回。
 坏时间、错误状态和混合工具参数应拒绝。CLI 验证只读整理不创建账本，
@@ -44,20 +45,23 @@ def capture(raw=None, parameters=None):
     }
 
 
-def test_system2_capture_preserves_parameters_and_bracket_sources(tmp_path):
+@pytest.mark.parametrize(
+    "kinds",
+    [("search", "news", "search"), ("search", "reddit", "youtube", "reddit", "news", "academia")],
+)
+def test_system2_capture_preserves_parameters_and_bracket_sources(tmp_path, kinds):
     pieces = [
-        block().replace("\ue200cite\ue202sample\ue201", f"【turn88{kind}7】")
-        for kind in ("search", "news", "search")
+        block().replace("\ue200cite\ue202sample\ue201", f"【turn88{kind}7】") for kind in kinds
     ]
     payload = capture(
         SEP.join(pieces),
-        {"system2_search_query": [{"q": "科创板😀"}], "response_length": "long"},
+        {"system2_search_query": [{"q": "科创板😀", "recency": 7}], "response_length": "long"},
     )
     before = deepcopy(payload)
     provider = "Codex Apps search_service.web_run"
     report = prepare_web_capture(payload, outcome="completed", provider=provider)
     assert report["response_kind"] == "search"
-    assert report["inspection"]["source_count"] == 3
+    assert report["inspection"]["source_count"] == len(kinds)
     assert report["search_run"]["parameters"] == payload["parameters"]
     assert report["search_run"]["provider"] == provider
     assert report["search_run"]["raw_response"] == payload["result"]
