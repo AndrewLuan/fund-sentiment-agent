@@ -245,6 +245,8 @@ V2EX归档取得复用已有 `huggingface_hub 1.15.0` 的 `hf_hub_download` 和 
 
 消费基金动作案例需要解除旧加载器固定161725的限制，并把动作与情绪口径分开。新增 `run_action_case_research` 只组合已有Pydantic证据契约、哈希读取和 `experiment.build_features`，再调用原 `run_small_window_sentiment.evaluate`；没有新模型、评分器或运行循环。旧窗口源码保持不变。人工判断决定动作及基金关联，代码只检查已封存的引用、时间和下一条净值，不认证交易或理解文本。[动作入口说明](usage.md#研究单条买卖动作)。
 
+行业股票动作需要保留实际交易对象和基金代理依据，显示时间材料还需要独立的档案时间假设。`ActionCase` 用同一Pydantic契约补充这些字段，加载器核对协议选择，报告传递完整口径。价格特征、模型、评分和120秒运行器继续复用原入口。默认口径为基金产品及首发时间，新档案口径由案例与协议共同显式选择。
+
 ## 登记预测的逐例反馈
 
 现有 `case-report` 要求实验开发折元数据，不能接收日常预测和延迟结算；`score` 只有聚合指标。新增 `Ledger.forecast_report` 和 `forecast-report` CLI 只补两类记录的只读关联与逐例字段。沿用原 `Forecast/Outcome` 契约、FileLock、最新结算选择、`Ledger.score` 和 sklearn 指标，不把正式预测包装成实验折、不另建评分器或训练流程。汇总与案例在同一锁内读取，原始依据和引用完整保留。[用法](usage.md#结果与研究反馈)。

@@ -1,0 +1,34 @@
+# 时间角色核验完成后，为同一来源另立显示时间档案假设。
+[selection]
+parent = "config/sector-action-case.toml"
+time_check = "data/research/sector-action-case/time-check/review.json"
+evidence_path = "data/research/sector-action-case/evidence.json"
+fund_code = "161725"
+base_date = "2025-12-26"
+target_date = "2025-12-29"
+source_time = "2025-12-26 10:05"
+action = "sell"
+action_scope = "sector_stock_proxy"
+action_target = "古井B与茅台股票"
+relation_basis = ["config/research-fund-identities.json", "data/research/index-specific-small-batch/consolidated/review-provenance.json"]
+timestamp_policy = "displayed_time_archive_assumption"
+support = "白酒撤退了，卖掉一些古井b跟茅台。"
+
+[evaluation]
+output = "data/research/sector-action-archive/"
+entrypoint = "autoresearch/classic-261028-2237/run_action_case_research.py"
+nav_path = "data/research/initial-cohort/nav.csv"
+max_compute_seconds = 120
+probability_step = 0.1
+cutoff = "2025-12-26 23:00 Asia/Shanghai"
+training = "Original price pipeline; 161725 target dates strictly before 2025-12-26. Parameters fixed by the parent protocol."
+target = "161725 next recorded unit NAV return from 2025-12-26 to 2025-12-29; strictly positive is up. Require adjacent records."
+comparison = "Price-only, directional -0.1, contrarian +0.1, training up frequency, constant 0.5. Fixed shifts use clipping [0,1]. This single sell makes each action correction identical to its constant shift."
+freeze = "Create selection, evidence references and implementation hashes before parsing NAV. Hash NAV bytes first. Preserve actual observed_at. Use exclusive output creation and one 120-second shared runner invocation."
+
+[interpretation]
+time = "Assume the displayed reply time represents availability for this archival experiment. Evidence keeps source_times.role=unspecified and published_at=null. Source role and historical version remain unverified."
+scope = "Self-reported liquor-stock sale acts as an explicitly declared sector proxy for 161725. Holdings, share-class matching and executed transactions retain unknown status."
+evaluation_status = "development_reuse"
+decision = "Retain the case result for development review; adoption remains pending broader evidence. Original strict-time preparation and records remain preserved."
+allowed_effects = "New local experiment artifacts only. Existing ledgers, accounts, forecasts, schedules and 2026 NAV remain unchanged."

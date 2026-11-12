@@ -1,0 +1,14 @@
+# 在日期角色被标为未知后另行核验同一回复；不改变原证据或原选择。
+[scope]
+question = "Does the same public thread expose a machine-readable creation or modification timestamp for the already selected December 26 reply?"
+url = "https://www.jisilu.cn/question/504693"
+source = "config/sector-action-case.toml"
+output = "data/research/sector-action-case/time-check/"
+http_get_budget = 1
+search_calls = 0
+timeout_seconds = 30
+
+[rules]
+capture = "Use existing requests and project discussion/BeautifulSoup helpers. Save status, redirects, actual request arguments, response bytes, timestamps and SHA256 before parsing. One public GET only, no retries, login, circumvention or additional links."
+match = "Match the exact already selected author, reply body and displayed date. Inspect only its container and associated structured metadata; no other replies selected. If an explicit published/created field or source semantics is unavailable or conflicting, keep the role unspecified. Missing modification markers do not prove never edited."
+history = "This is a new current capture, not a restored historical version. Do not replace evidence.json or earlier manifests; any clarified evidence is a new revision with explicit original references. No NAV, financial scores, or forecasts."

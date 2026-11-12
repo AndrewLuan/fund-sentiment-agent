@@ -1,9 +1,13 @@
-"""将单条已封存的基金买卖自述接入现有价格对照，支持显式基金与目标日期。
+"""将单条已封存的买卖自述接入现有价格对照，区分基金交易与行业股票代理。
 
 ActionCase 用 Pydantic 保存人工动作判断、原文哈希和日期；prepare_case 核对证据
 关联及来源时间，复用 experiment.build_features，仅用基准日前已完成标签训练。
+ActionCase.context 交接动作对象、基金关联依据和时间口径，行业代理必须显式填写；
+它不认证证券当前持仓或成交。原基金案例仍默认fund_product及严格首发口径。
 _source_timestamp 复用标准库解析明确到分钟或秒的本地日期，不补缺失时刻。
-首发须同日且一致，所有明确修改须在首发至截止之间；未知角色不能作首发。
+默认首发须同日且一致，所有明确修改须在源时刻至截止之间；未知角色不能作首发。
+仅显式displayed_time_archive_assumption可采用unspecified的显示时间，仍保持其
+未知角色；协议与案例须同选该口径，结果披露假设，不将unknown或修改时间当首发。
 动作方向不是情绪或恐慌标签，字符串支持检查也不认证作者成交或历史可用性。
 load_samples 复用原哈希读取器；evaluate 复用原价格模型、固定概率修正及评分器。
 既有独占运行器负责预算和失败留存；本入口不联网、不调用LLM、不导出模型。
@@ -15,12 +19,13 @@ from datetime import date, datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 from uuid import UUID
 
 import pandas as pd
 import run_recent_prior_research as prior
 import run_small_window_sentiment as probe
+from pydantic import Field, model_validator
 
 from fund_research import experiment
 from fund_research.models import Evidence, FundCode, Nonempty, Record
@@ -37,6 +42,37 @@ class ActionCase(Record):
     source_time: Nonempty
     support: Nonempty
     action: Literal["buy", "sell"]
+    action_scope: Literal["fund_product", "sector_stock_proxy"] = "fund_product"
+    action_target: Nonempty | None = None
+    relation_basis: list[Nonempty] = Field(default_factory=list)
+    timestamp_policy: Literal["publication_required", "displayed_time_archive_assumption"] = (
+        "publication_required"
+    )
+
+    @model_validator(mode="after")
+    def declared_proxy(self) -> Self:
+        if self.action_target is not None and not self.action_target.strip():
+            raise ValueError("动作对象不能仅为空白")
+        if any(not item.strip() for item in self.relation_basis):
+            raise ValueError("关联依据不能仅为空白")
+        if self.action_scope == "sector_stock_proxy" and (
+            self.action_target is None or not self.relation_basis
+        ):
+            raise ValueError("行业股票代理须声明实际动作对象及基金关联依据")
+        return self
+
+    def context(self) -> dict:
+        """返回报告需要的范围及时间口径，不更改证据中的原始时间角色。"""
+        return self.model_dump(
+            mode="json",
+            include={
+                "action",
+                "action_scope",
+                "action_target",
+                "relation_basis",
+                "timestamp_policy",
+            },
+        )
 
 
 def _source_timestamp(text: str) -> pd.Timestamp:
@@ -71,15 +107,25 @@ def prepare_case(history: pd.DataFrame, evidence: dict, case: dict):
     publication_times = [
         x.text for x in evidence.provenance.source_times if x.role == "publication"
     ]
-    prior.require(case.source_time in publication_times, "缺少明确首发时间绑定")
+    selected_times = publication_times
+    if case.timestamp_policy == "displayed_time_archive_assumption":
+        selected_times = [
+            x.text for x in evidence.provenance.source_times if x.role == "unspecified"
+        ]
+    prior.require(
+        case.source_time in selected_times,
+        "缺少明确首发时间绑定"
+        if case.timestamp_policy == "publication_required"
+        else "缺少显式档案假设所绑定的unspecified显示时间",
+    )
     source_time = _source_timestamp(case.source_time)
     cutoff = pd.Timestamp(str(case.base_date) + " 23:00:00")
     prior.require(
         source_time.date() == case.base_date and source_time <= cutoff,
         "来源日期不符或晚于截止",
     )
-    for text in publication_times:
-        prior.require(_source_timestamp(text) == source_time, "首发时间存在冲突")
+    for text in publication_times + selected_times:
+        prior.require(_source_timestamp(text) == source_time, "来源或首发时间存在冲突")
     for item in evidence.provenance.source_times:
         if item.role == "modification":
             prior.require(
@@ -122,6 +168,12 @@ def load_samples(data_dir):
     }
     prior.require(required <= files.keys(), "缺少来源或代码冻结")
     protocol, case = json.loads(files[protocol_path]), json.loads(files[case_path])
+    context = ActionCase.model_validate(case).context()
+    prior.require(
+        protocol.get("action_scope", "fund_product") == context["action_scope"]
+        and protocol.get("timestamp_policy", "publication_required") == context["timestamp_policy"],
+        "协议与案例的动作范围或时间口径不一致",
+    )
     prior.require(
         protocol["selection_closed"] is True
         and protocol["max_compute_seconds"] == 120
@@ -133,13 +185,23 @@ def load_samples(data_dir):
     evidence = json.loads(files[protocol["evidence_path"]])
     history = pd.read_csv(BytesIO(files[protocol["nav_path"]]), dtype={"fund_code": str})
     train, test = prepare_case(history, evidence, case)
-    return (train, test, {**protocol, "fund_code": case["fund_code"]}, protocol), freeze
+    protocol = {**protocol, "fund_code": case["fund_code"], "action_context": context}
+    return (train, test, protocol, protocol), freeze
 
 
 def evaluate(inputs):
     """原样复用训练及评分，补充动作口径，避免把动作方向误称为情绪判断。"""
     result = probe.evaluate(inputs)
     result["signal_kind"] = "self_reported_action"
+    result["action_context"] = inputs[2]["action_context"]
+    if result["action_context"]["timestamp_policy"] == "displayed_time_archive_assumption":
+        result["point_in_time_status"] = "displayed_time_archive_assumption"
+    result["declared_source_time_role"] = (
+        "publication"
+        if result["action_context"]["timestamp_policy"] == "publication_required"
+        else "unspecified"
+    )
+    result["historical_availability_verified"] = False
     result["decision"] = (
         "No promotion: one retrospectively selected self-reported action, not a sentiment or "
         "panic label; uncalibrated probability step and nonblind archive assumptions."

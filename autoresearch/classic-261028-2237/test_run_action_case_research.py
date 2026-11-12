@@ -2,6 +2,8 @@
 
 改变目标收益不能改变训练帧或截止前特征；同页其他基金、错日期、晚发和摘要拒绝。
 来源时间须明确为首发；晚修改、时间缺失及冲突不能绕过历史截止检查。
+显式显示时间档案假设只接受unspecified且不改变证据；行业代理保留对象和依据，
+默认旧案例及严格时间规则不变。报告交接测试用替身评价器，不实际拟合价格模型。
 不访问金融接口，不读取真实研究净值，不训练模型或变更研究参数。
 """
 
@@ -178,3 +180,80 @@ def test_incomplete_publication_time_rejected(inputs, time):
     evidence["provenance"]["source_times"][0]["text"] = time
     with pytest.raises(ValueError):
         action.prepare_case(history, evidence, {**case, "source_time": time})
+
+
+def test_explicit_displayed_time_assumption_preserves_unknown_role_and_samples(inputs):
+    history, evidence, case = inputs
+    original = action.prepare_case(history, evidence, case)
+    evidence["provenance"]["source_times"][0]["role"] = "unspecified"
+    saved = deepcopy(evidence)
+    case = {**case, "timestamp_policy": "displayed_time_archive_assumption"}
+    updated = action.prepare_case(history, evidence, case)
+    for before, after in zip(original, updated, strict=True):
+        pd.testing.assert_frame_equal(before, after)
+    assert evidence == saved
+
+
+@pytest.mark.parametrize("role", ["unknown", "modification", "publication"])
+def test_displayed_assumption_cannot_silently_substitute_other_time_roles(inputs, role):
+    history, evidence, case = inputs
+    evidence["provenance"]["source_times"][0]["role"] = role
+    with pytest.raises(ValueError, match="unspecified"):
+        action.prepare_case(
+            history, evidence, {**case, "timestamp_policy": "displayed_time_archive_assumption"}
+        )
+
+
+@pytest.mark.parametrize(
+    "role,time",
+    [("publication", "18:00:00"), ("unspecified", "18:00:00"), ("modification", "23:01:00")],
+)
+def test_displayed_assumption_does_not_bypass_conflicting_or_late_times(inputs, role, time):
+    history, evidence, case = inputs
+    evidence["provenance"]["source_times"][0]["role"] = "unspecified"
+    evidence["provenance"]["source_times"].append(
+        {"role": role, "text": case["base_date"] + " " + time}
+    )
+    with pytest.raises(ValueError):
+        action.prepare_case(
+            history, evidence, {**case, "timestamp_policy": "displayed_time_archive_assumption"}
+        )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"action_target": "酒类股票"},
+        {"action_target": " ", "relation_basis": ["basis"]},
+        {"action_target": "酒类股票", "relation_basis": [" "]},
+    ],
+)
+def test_sector_proxy_needs_target_and_basis(inputs, fields):
+    _, _, case = inputs
+    with pytest.raises(ValueError):
+        action.ActionCase.model_validate({**case, "action_scope": "sector_stock_proxy", **fields})
+
+
+def test_report_keeps_proxy_and_displayed_time_assumption(inputs, monkeypatch):
+    _, evidence, case = inputs
+    parsed = action.ActionCase.model_validate(
+        {
+            **case,
+            "action_scope": "sector_stock_proxy",
+            "action_target": "酒类股票",
+            "relation_basis": ["synthetic-sector-document"],
+            "timestamp_policy": "displayed_time_archive_assumption",
+        }
+    )
+    context = parsed.context()
+    monkeypatch.setattr(action.probe, "evaluate", lambda inputs: {"status": "completed"})
+    result = action.evaluate((None, None, {"action_context": context}, None))
+    assert result["action_context"] == context
+    assert result["declared_source_time_role"] == "unspecified"
+    assert result["point_in_time_status"] == "displayed_time_archive_assumption"
+    assert result["historical_availability_verified"] is False
+    assert evidence["provenance"]["source_times"][0]["role"] == "publication"
+    old = action.ActionCase.model_validate(case)
+    assert old.action_scope == "fund_product"
+    assert old.timestamp_policy == "publication_required"

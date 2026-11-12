@@ -1,0 +1,36 @@
+# 四条中性查询用于扩展原生投资动作资料；金融标签与净值不参与选位。
+[scope]
+question = "Can parallel small discovery batches obtain dated native investment actions and their reasons across platforms and fund types?"
+source_window = ["2025-05-30", "2025-12-29"]
+fund_codes = ["000001", "000051", "110022", "161725"]
+usage = "Adaptive archival development discovery; no financial scoring or forecast issuance in this collection."
+
+[budget]
+search_calls = 4
+initial_opens = 8
+head_supplements = 2
+rules = "One search per query. First two eligible positions per query; no replacement, retry, budget transfer, or direction-based selection. Each worker may spend one separately saved head supplement on its first selected readable page whose missing head prevents first-message identification. Unused budget remains unused."
+
+[[workers]]
+name = "community"
+directory = "data/research/action-source-parallel/community"
+queries = ["site:zhihu.com 2025 沪深300 定投 记录", "site:bilibili.com 2025 白酒基金 投资 记录"]
+search_calls = 2
+initial_opens = 4
+head_supplements = 1
+
+[[workers]]
+name = "active_funds"
+directory = "data/research/action-source-parallel/active-funds"
+queries = ["2025 易方达消费行业 持有 记录", "2025 华夏成长基金 投资 记录"]
+search_calls = 2
+initial_opens = 4
+head_supplements = 1
+
+[collection]
+selection = "Review each entire saved search return in order. Select first two URL sources with an explicit full-date or date-shaped-path clue within the window and a plausible native view or investment experience about China-equity funds or their securities. Buy, sell, hold and no-action messages are equally eligible. Freeze positions and exclusions before opening; duplicates stay."
+messages = "First three native author/reply messages in page order, before date or fund-relevance filtering. Read the visible returned body to its end using existing source pagination. Missing body, unknown date, outside window and quote attribution remain explicit. No inferred video transcript or unread image content."
+capture = "Use existing Codex tools and project web_capture/web_response helpers. Save actual started_at, completed_at, parameters and result directly, with a Unicode transfer check beforehand. Capture before parsing. New artifacts use exclusive creation; amendments name originals and never replace them. Different captures remain separate even when overlap agrees."
+review = "Keep actor, date, target, stated buy/sell/hold or no/unknown action, exact support and any stated reasons separate. An action is not automatically fear or a next-day forecast. Sector relations do not assert current fund holdings. Institutional authors, personal authors, quoted speakers and reposts remain distinct."
+price_boundary = "No NAV files, model results, prior forecasts or financial outcome APIs. Ordinary historical price/performance text within selected pages is permitted; log future-outcome exposure and editing evidence. Do not cut the article merely because it discusses prices."
+side_effects = "Write only the assigned worker directory. No ledger, account, schedule, new crawler, login, model call or nested Agent CLI. Return raw counts, actual call budget and all failures; do not score finances."

@@ -1,0 +1,33 @@
+# 源文及动作已知后、读取本次目标净值前，固定行业股票动作的基金代理假设。
+[selection]
+source_url = "https://www.jisilu.cn/question/504693"
+source_time = "2025-12-26 10:05"
+source_ref = "data/research/index-specific-small-batch/page-continuation/q05-head.json"
+review_ref = "data/research/index-specific-small-batch/body-review/supplement.json"
+fund_code = "161725"
+base_date = "2025-12-26"
+target_date = "2025-12-29"
+action = "sell"
+action_scope = "sector_stock_proxy"
+action_target = "古井B与茅台股票"
+support = "白酒撤退了，卖掉一些古井b跟茅台。"
+relation_basis = ["config/research-fund-identities.json", "data/research/index-specific-small-batch/consolidated/review-provenance.json"]
+reason = "The previous fixed collection yielded one explicitly timed sector-stock sale. It is a convenience-selected single action case; its risk label remains unresolved. Other messages and earlier labels are not revised."
+
+[evaluation]
+entrypoint = "autoresearch/classic-261028-2237/run_action_case_research.py"
+output = "data/research/sector-action-case/"
+nav_path = "data/research/initial-cohort/nav.csv"
+max_compute_seconds = 120
+probability_step = 0.1
+target = "Next recorded official unit NAV strictly up; flat is not up. Requires the frozen base and target dates to be adjacent records; otherwise retain failure with no date replacement."
+training = "Original price pipeline, only 161725 labels strictly before base date; no hyperparameter search or refit after observing the case outcome."
+candidates = ["price_only", "price_plus_directional", "price_plus_contrarian", "training_up_frequency", "constant_half"]
+controls = "With one sell action, directional is exactly the fixed price probability minus 0.1 and contrarian is plus 0.1, clipped to [0,1]. Report this identity explicitly; single-case performance cannot separate action information from a constant shift. Independently recompute target, probabilities and scores from the saved result."
+
+[boundaries]
+source = "Self-reported sales of two liquor stocks are only a declared sector proxy for the fund. No claim that the author sold this fund, that the fund held either share class then, or that the sales were executed. No panic label."
+time = "Local displayed publication time interpreted as Asia/Shanghai; 23:00 same-day cutoff and current downloaded version are unverified archive assumptions. Retain actual capture time, any editing evidence and separate captures."
+blindness = "Archival development. Previous historical experiments may have exposed these dates. Current source/case/parameters fixed before this run's NAV parsing; not a new unseen test. No 2026 NAV."
+freeze = "Freeze source, evidence, selection and final implementation before NAV parsing; hash selected NAV bytes before parsing, preserve original observed_at, and create execution artifacts exclusively. First check source timestamp and proxy support using saved captures only."
+decision = "No promotion for this single case regardless of score. No model export, formal predictions, orders, account or schedule changes. Keep any error and original frozen inputs; no replacement source or date."
