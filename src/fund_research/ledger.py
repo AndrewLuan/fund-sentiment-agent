@@ -18,6 +18,7 @@ add_evidence 在同一锁内核对检索 UUID、结果序号、URL、原查询�
 证据保持兼容；内容仍由调用者显式提供，检索结果存在不能证明其正文已阅读。
 add_method 固化方法文本；add_forecast 固化行情与显式舆情快照 ID，要求舆情所用证据
 已列入请求，_validate_forecast_sentiment 核对账本关联、CSV 与有效时间，不自动改写请求。
+add_forecast 可选 reject_late 在持锁追加前复核当前时钟，供有严格截止的批次使用。
 截止后完成确定性聚合可以使用，但前向预测的证据、标注和方法须在截止前可用。
 settle 只追加净值结算/更正，缺失数据保持 pending；旧预测缺少可选舆情引用时按空列表读取。
 score 按方法和目标日期加权，分别报告准时、迟到、回放及事件状态，未给计划数量时
@@ -467,7 +468,9 @@ class Ledger:
             ):
                 raise ValueError("前向预测使用了截止时间之后的舆情快照或标注、方法")
 
-    def add_forecast(self, request: ForecastInput, *, snapshot: Path) -> Forecast:
+    def add_forecast(
+        self, request: ForecastInput, *, snapshot: Path, reject_late: bool = False
+    ) -> Forecast:
         with self.lock:
             prior = self._existing_forecast(request)
             if prior is not None:
@@ -518,12 +521,6 @@ class Ledger:
                 ):
                     raise ValueError("前向预测使用了截止时间之后登记或取得的证据")
             self._validate_forecast_sentiment(request, evidence=evidence, methods=methods, now=now)
-            item = Forecast(
-                **request.model_dump(),
-                prediction_id=str(uuid4()),
-                issued_at=now,
-                late=now > request.deadline,
-            )
             archive = self.root / "snapshots" / f"{request.data_snapshot_sha256}.csv"
             archive.parent.mkdir(parents=True, exist_ok=True)
             if archive.exists():
@@ -534,6 +531,21 @@ class Ledger:
                     handle.write(payload)
                     handle.flush()
                     os.fsync(handle.fileno())
+            if reject_late:
+                now = self.clock()
+                if now > request.deadline:
+                    raise ValueError("已超过预测截止时间，不能追加迟到预测")
+                if (
+                    request.mode == "forward"
+                    and request.target_nav_date <= now.astimezone(ZoneInfo("Asia/Shanghai")).date()
+                ):
+                    raise ValueError("前向预测目标须晚于登记日期")
+            item = Forecast(
+                **request.model_dump(),
+                prediction_id=str(uuid4()),
+                issued_at=now,
+                late=now > request.deadline,
+            )
             self._append("predictions", item.model_dump(mode="json"))
             return item
 

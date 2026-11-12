@@ -1,6 +1,7 @@
 """用固定时钟和合成净值验证实时编排及模拟账户的离线行为。
 
 覆盖预测、订单与错误恢复，核对报告保留账本评分及共同日期、待结算边界；
+周期测试检查冻结快照、基线准备与舆情应用状态、失败恢复及固定截止。
 所有调用写入临时目录，不运行真实行情、账户或日程。
 """
 
@@ -177,9 +178,15 @@ def test_stale_and_windows(rig):
         live.cycle(bootstrap=True)
 
 
-def test_sentiment_application_identity(rig):
+def test_sentiment_application_identity(rig, monkeypatch):
     live, clock, _ = rig
     live.cycle()
+    cycle_path = live.root / "cycle-latest.json"
+    frozen = cycle_path.read_bytes()
+    assert (
+        json.loads((live.root / "report.json").read_text())["cycle_status"]["sentiment_status"]
+        == "awaiting_codex_forecasts"
+    )
     path, _ = live._history()
     deadline = datetime.fromisoformat(
         json.loads((live.root / "cycle-latest.json").read_text())["deadline"]
@@ -225,7 +232,65 @@ def test_sentiment_application_identity(rig):
     assert not live.paper.report("sentiment", [])["orders"]
 
     first = create_method("sentiment fixture")
-    report = live.apply_sentiment(first)
+    original_orders = live._orders
+
+    def fail_after_one(account, predictions, history, target, deadline):
+        if account == "sentiment":
+            original = live.paper.submit_order
+            calls = 0
+
+            def submit(*args, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise RuntimeError("synthetic order failure")
+                return original(*args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(live.paper, "submit_order", submit)
+                return original_orders(account, predictions, history, target, deadline)
+        return original_orders(account, predictions, history, target, deadline)
+
+    monkeypatch.setattr(live, "_orders", fail_after_one)
+    with pytest.raises(RuntimeError, match="synthetic order failure"):
+        live.apply_sentiment(first)
+    failure_report = json.loads((live.root / "report.json").read_text())
+    assert failure_report["status"] == "data_error"
+    assert failure_report["cycle_status"]["sentiment_status"] == "planned"
+    assert len(live.paper.report("sentiment", [])["orders"]) == 1
+    monkeypatch.setattr(live, "_orders", original_orders)
+    from fund_research import live as live_module
+
+    original_atomic = live_module.atomic_json
+
+    def fail_summary(path, value):
+        if path == live.root / "sentiment-latest.json":
+            raise RuntimeError("synthetic summary failure")
+        return original_atomic(path, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live_module, "atomic_json", fail_summary)
+        with pytest.raises(RuntimeError, match="synthetic summary failure"):
+            live.apply_sentiment(first)
+    failure_report = json.loads((live.root / "report.json").read_text())
+    assert failure_report["status"] == "data_error"
+    assert failure_report["cycle_status"]["sentiment_status"] == "applied"
+    with monkeypatch.context() as patch:
+        patch.setattr(live_module, "atomic_json", fail_summary)
+        patch.setattr(
+            live,
+            "write_report",
+            lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("report")),
+        )
+        with pytest.raises(RuntimeError, match="synthetic summary failure"):
+            live.apply_sentiment(first)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            live, "_history", lambda: (_ for _ in ()).throw(ValueError("latest unavailable"))
+        )
+        report = live.apply_sentiment(first)
+    assert report["cycle_status"]["sentiment_status"] == "applied"
+    assert report["cycle_status"]["application"]["method_id"] == first
     assert len(next(a for a in report["accounts"] if a["account_id"] == "sentiment")["orders"]) == 2
     assert (
         len(
@@ -238,6 +303,247 @@ def test_sentiment_application_identity(rig):
     second = create_method("another fixture")
     with pytest.raises(ValueError, match="其它舆情方法"):
         live.apply_sentiment(second)
+    monkeypatch.setattr(live, "fetcher", lambda code: pytest.fail("重复周期不能重新取数"))
+    assert live.cycle()["cycle_status"]["sentiment_status"] == "applied"
+    assert cycle_path.read_bytes() == frozen
+    app = live.root / "applications" / "2025-03-04.json"
+    saved = app.read_bytes()
+    app.write_text("{broken")
+    status = live.write_report(None)["cycle_status"]
+    assert status["sentiment_status"] == "unknown" and status["error"]
+    app.write_bytes(saved)
+    changed = json.loads(saved)
+    changed["prediction_ids"][0] = "unknown"
+    app.write_text(json.dumps(changed))
+    assert live.write_report(None)["cycle_status"]["sentiment_status"] == "unknown"
+    changed["prediction_ids"] = [changed["prediction_ids"][1]] * 2
+    app.write_text(json.dumps(changed))
+    assert live.write_report(None)["cycle_status"]["error"]
+    app.write_bytes(saved)
+    app.write_text(json.dumps({**json.loads(saved), "status": "planned"}))
+    clock[0] = clock[0].replace(hour=20, minute=46)
+    with pytest.raises(ValueError, match="超过"):
+        live.apply_sentiment(first)
+    assert live.write_report(None)["cycle_status"]["sentiment_status"] == "planned"
+
+
+def test_cycle_preparation_failure_reuses_frozen_context(rig, monkeypatch):
+    live, clock, _ = rig
+    original = live._orders
+    calls = []
+
+    def fail_buy_hold(account, predictions, history, target, deadline):
+        calls.append(account)
+        if account == "buy_hold":
+            raise RuntimeError("synthetic baseline failure")
+        return original(account, predictions, history, target, deadline)
+
+    monkeypatch.setattr(live, "_orders", fail_buy_hold)
+    with pytest.raises(RuntimeError, match="synthetic baseline failure"):
+        live.cycle()
+    cycle_path = live.root / "cycle-latest.json"
+    before = json.loads(cycle_path.read_text())
+    assert before["baseline_status"] == "preparing"
+    assert live.write_report(None)["cycle_status"]["sentiment_status"] == "baseline_preparing"
+    with pytest.raises(ValueError, match="尚未准备"):
+        live.apply_sentiment("missing")
+    assert len(live.paper.report("frequency", [])["orders"]) == 2
+    monkeypatch.setattr(live, "_orders", original)
+    monkeypatch.setattr(live, "fetcher", lambda code: pytest.fail("恢复不能重新取数"))
+    result = live.cycle()
+    after = json.loads(cycle_path.read_text())
+    assert after == {**before, "baseline_status": "ready"}
+    assert result["cycle_status"]["baseline_status"] == "ready"
+    assert len(live.paper.report("frequency", [])["orders"]) == 2
+    assert len(live.paper.report("buy_hold", [])["orders"]) == 2
+    assert calls == ["frequency", "buy_hold"]
+
+
+def test_existing_cycle_conflict_and_legacy_status(rig, monkeypatch):
+    live, _, _ = rig
+    live.cycle()
+    cycle_path = live.root / "cycle-latest.json"
+    original = json.loads(cycle_path.read_text())
+    legacy = {
+        k: v
+        for k, v in original.items()
+        if k not in ("baseline_status", "snapshot_sha256", "information_cutoff")
+    }
+    cycle_path.write_text(json.dumps(legacy))
+    assert live.write_report(None)["cycle_status"]["sentiment_status"] == "awaiting_codex_forecasts"
+    assert live.cycle()["cycle_status"]["baseline_status"] == "ready"
+    bad = {**original, "base_nav_date": "2025-02-28"}
+    cycle_path.write_text(json.dumps(bad))
+    status = live.write_report(None)["cycle_status"]
+    assert status["sentiment_status"] == "unknown" and status["error"]
+    monkeypatch.setattr(live, "fetcher", lambda code: pytest.fail("冲突不能取数"))
+    with pytest.raises(ValueError, match="上下文冲突"):
+        live.cycle()
+    assert json.loads(cycle_path.read_text()) == bad
+
+
+def test_preparing_cycle_cannot_resume_after_deadline(rig, monkeypatch):
+    live, clock, _ = rig
+    monkeypatch.setattr(live, "_orders", lambda *args: (_ for _ in ()).throw(RuntimeError("fail")))
+    with pytest.raises(RuntimeError):
+        live.cycle()
+    clock[0] = clock[0].replace(hour=20, minute=46)
+    with pytest.raises(ValueError, match="超过"):
+        live.cycle()
+    assert (
+        json.loads((live.root / "cycle-latest.json").read_text())["baseline_status"] == "preparing"
+    )
+
+
+def test_insufficient_history_does_not_freeze_cycle(rig, monkeypatch):
+    live, _, _ = rig
+    fetch = live.fetcher
+    monkeypatch.setattr(live, "fetcher", lambda code: fetch(code).tail(4))
+    with pytest.raises(ValueError, match="不足"):
+        live.cycle()
+    assert not (live.root / "cycle-latest.json").exists()
+    monkeypatch.setattr(live, "fetcher", fetch)
+    assert live.cycle()["cycle_status"]["baseline_status"] == "ready"
+
+
+def test_partial_baseline_conflict_is_rejected_before_append(rig, monkeypatch):
+    live, _, _ = rig
+    original = live.ledger.add_forecast
+    calls = 0
+
+    def fail_second(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("partial baseline")
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live.ledger, "add_forecast", fail_second)
+        with pytest.raises(RuntimeError, match="partial baseline"):
+            live.cycle()
+    cycle_path = live.root / "cycle-latest.json"
+    cycle = json.loads(cycle_path.read_text())
+    cycle["information_cutoff"] = (
+        datetime.fromisoformat(cycle["information_cutoff"]) - timedelta(seconds=1)
+    ).isoformat()
+    cycle_path.write_text(json.dumps(cycle))
+    before = live.ledger.records("predictions")
+    with pytest.raises(ValueError, match="部分基线"):
+        live.cycle()
+    assert live.ledger.records("predictions") == before
+    assert not live.paper.report("frequency", [])["orders"]
+
+
+def test_deadline_checked_between_orders(rig, monkeypatch):
+    live, clock, _ = rig
+    original = live.paper.submit_order
+
+    def advance_after_order(*args, **kwargs):
+        result = original(*args, **kwargs)
+        clock[0] = clock[0].replace(hour=20, minute=46)
+        return result
+
+    monkeypatch.setattr(live.paper, "submit_order", advance_after_order)
+    with pytest.raises(ValueError, match="超过"):
+        live.cycle()
+    assert len(live.paper.report("frequency", [])["orders"]) == 1
+    assert (
+        json.loads((live.root / "cycle-latest.json").read_text())["baseline_status"] == "preparing"
+    )
+
+
+def test_deadline_checked_after_paper_report(rig, monkeypatch):
+    live, clock, _ = rig
+    original = live.paper.report
+    calls = 0
+
+    def slow_report(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        result = original(*args, **kwargs)
+        if calls == 2:
+            clock[0] = clock[0].replace(hour=20, minute=46)
+        return result
+
+    monkeypatch.setattr(live.paper, "report", slow_report)
+    with pytest.raises(ValueError, match="超过"):
+        live.cycle()
+    assert not original("frequency", [])["orders"]
+
+
+def test_expired_preparing_cycle_archived_and_next_cycle_runs(rig, monkeypatch):
+    live, clock, state = rig
+    with monkeypatch.context() as patch:
+        patch.setattr(live, "_orders", lambda *args: (_ for _ in ()).throw(RuntimeError("fail")))
+        with pytest.raises(RuntimeError):
+            live.cycle()
+    cycle_path = live.root / "cycle-latest.json"
+    old = cycle_path.read_bytes()
+    predictions = live.ledger.records("predictions")
+    clock[0] += timedelta(days=1)
+    state["last"] = date(2025, 3, 4)
+    report = live.cycle()
+    archive = live.root / "cycles" / "2025-03-04.json"
+    assert archive.read_bytes() == old
+    cycle = json.loads(cycle_path.read_text())
+    assert cycle["previous_incomplete"]["sha256"] == sha256(old).hexdigest()
+    assert cycle["previous_incomplete"]["reason"] == "baseline_preparation_expired"
+    assert report["cycle_status"]["target_nav_date"] == "2025-03-05"
+    assert live.ledger.records("predictions")[: len(predictions)] == predictions
+    assert all(
+        o["execution_date"] != "2025-03-04" for o in live.paper.report("frequency", [])["orders"]
+    )
+
+
+def test_deadline_checked_inside_forecast_append(rig, monkeypatch):
+    live, clock, _ = rig
+    original = live.ledger.add_forecast
+    calls = 0
+
+    def advance_before_second(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            clock[0] = clock[0].replace(hour=20, minute=46)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(live.ledger, "add_forecast", advance_before_second)
+    with pytest.raises(ValueError, match="超过"):
+        live.cycle()
+    assert len(live.ledger.records("predictions")) == 1
+    assert not live.paper.report("frequency", [])["orders"]
+    assert (
+        json.loads((live.root / "cycle-latest.json").read_text())["baseline_status"] == "preparing"
+    )
+
+
+def test_expired_cycle_archive_conflict_blocks_fetch(rig, monkeypatch):
+    live, clock, state = rig
+    with monkeypatch.context() as patch:
+        patch.setattr(live, "_orders", lambda *args: (_ for _ in ()).throw(RuntimeError("fail")))
+        with pytest.raises(RuntimeError):
+            live.cycle()
+    old = (live.root / "cycle-latest.json").read_bytes()
+    archive = live.root / "cycles" / "2025-03-04.json"
+    archive.parent.mkdir()
+    archive.write_text("conflict")
+    clock[0] += timedelta(days=1)
+    state["last"] = date(2025, 3, 4)
+    monkeypatch.setattr(live, "fetcher", lambda code: pytest.fail("归档冲突不能取数"))
+    with pytest.raises(ValueError, match="归档"):
+        live.cycle()
+    assert (live.root / "cycle-latest.json").read_bytes() == old
+
+
+def test_cycle_report_failure_preserves_original_error(rig, monkeypatch):
+    live, _, state = rig
+    state["fail"] = True
+    monkeypatch.setattr(
+        live, "write_report", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("report"))
+    )
+    with pytest.raises(ValueError, match="fixture fetch failure"):
+        live.cycle()
 
 
 def test_closed_day_and_fetch_over_deadline_do_not_trade(rig):

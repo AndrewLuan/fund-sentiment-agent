@@ -2,6 +2,7 @@
 
 register_forward_method 固化计算源码；issue_frequency 使用显式基金、目标日、截止
 和快照登记预测，在独立批次锁内复用已有记录；settle_previous 使用新行情结算旧预测。
+可选 reject_late 在逐条追加时要求账本核对固定截止，供 live 周期防止跨截止登记。
 调用者提供独立的 Ledger 根目录及真实获取时间，负责选择目标日和取得净值。本模块
 不联网、不推断估值日历、不生成舆情判断；批次失败可能留下已成功登记的记录，重试复用。
 """
@@ -63,6 +64,7 @@ def issue_frequency(
     method_id: str,
     expected_base_date: date,
     lookback_dates: int = 252,
+    reject_late: bool = False,
 ) -> list[Forecast]:
     """按显式日期登记频率基线；重复的基金、日期、方法返回原预测。"""
     protocol = _protocol(fund_codes, lookback_dates)
@@ -123,7 +125,9 @@ def issue_frequency(
             if p["fund_code"] not in prior
         ]
         for request in requests:
-            prior[request.fund_code] = ledger.add_forecast(request, snapshot=Path(snapshot))
+            prior[request.fund_code] = ledger.add_forecast(
+                request, snapshot=Path(snapshot), reject_late=reject_late
+            )
         return [prior[f] for f in fund_codes]
 
 

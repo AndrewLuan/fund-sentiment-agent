@@ -9,6 +9,9 @@ write_report 原子替换看板报告，错误和滞后数据保留；浏览器�
 回放及待结算边界；方法名称另附映射，不在看板重算或混入模拟交易收益。
 交易日历仅用于本次明确配置的境内基金，基金暂停日仍须配置。历史研究目录不改写。
 每个公开写入入口持同一个运行锁，失败不自动重试；模拟引擎另用SQLite事务幂等。
+cycle-latest 冻结行情、日期、截止及方法；基线准备完成后才允许应用舆情。
+同目标日重试复用冻结上下文；write_report 从 applications 与账本预测派生周期状态，
+记录缺失、未完成或身份冲突，不把创建时的 sentiment_status 当作当前结果。
 信号记录日期和订单成交日期分开：晚间预测不获得次日买入之前的净值涨跌收益。
 distribution_status 核对三个已有账户与配置，返回原政策指纹及现金分红选择；
 elect_cash_distribution 和 register_cash_dividend 显式接收已审阅输入，复用PaperStore
@@ -19,7 +22,7 @@ elect_cash_distribution 和 register_cash_dividend 显式接收已审阅输入�
 import json
 import os
 import tempfile
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
@@ -281,6 +284,206 @@ class LiveSession:
                 self.write_report(None, error=str(exc))
                 raise
 
+    def _cycle_history(self, cycle):
+        """核对周期冻结的文件，并按当前时钟读取该原始快照。"""
+        path = Path(cycle["snapshot"])
+        payload = path.read_bytes()
+        digest = sha256(payload).hexdigest()
+        if cycle.get("snapshot_sha256", digest) != digest:
+            raise ValueError("周期冻结的行情快照哈希不匹配")
+        return path, validate_history(pd.read_csv(path, dtype={"fund_code": str}), self.clock())
+
+    def _baseline_predictions(self, cycle, digest):
+        """核对已完成基线与冻结周期，缺失或冲突时拒绝复用。"""
+        from .forward import _protocol
+        from .models import Forecast, Method
+
+        methods = {m["method_id"]: Method.model_validate(m) for m in self.ledger.records("methods")}
+        method = methods[cycle["frequency_method_id"]]
+        if method.name != "pooled_recent_up_frequency" or method.files.get(
+            "protocol.json"
+        ) != _protocol(list(self.funds), self.settings.lookback_dates):
+            raise ValueError("周期频率方法身份无效")
+        predictions = [
+            Forecast.model_validate(p)
+            for p in self.ledger.records("predictions")
+            if p["mode"] == "forward"
+            and p["method_id"] == method.method_id
+            and p["target_nav_date"] == cycle["target_nav_date"]
+        ]
+        if (
+            len(predictions) != len(self.funds)
+            or {p.fund_code for p in predictions} != set(self.funds)
+            or any(
+                str(p.base_nav_date) != cycle["base_nav_date"]
+                or p.data_snapshot_sha256 != digest
+                or p.deadline != datetime.fromisoformat(cycle["deadline"])
+                or (
+                    "information_cutoff" in cycle
+                    and p.information_cutoff != datetime.fromisoformat(cycle["information_cutoff"])
+                )
+                or p.late
+                for p in predictions
+            )
+        ):
+            raise ValueError("周期基线预测与冻结上下文不一致")
+        return predictions
+
+    def _check_partial_baseline(self, cycle, digest):
+        """恢复前核验已登记的部分基线，避免在身份冲突后追加预测。"""
+        from .forward import _protocol
+        from .models import Forecast, Method
+
+        methods = {m["method_id"]: Method.model_validate(m) for m in self.ledger.records("methods")}
+        method = methods[cycle["frequency_method_id"]]
+        if method.name != "pooled_recent_up_frequency" or method.files.get(
+            "protocol.json"
+        ) != _protocol(list(self.funds), self.settings.lookback_dates):
+            raise ValueError("周期频率方法身份无效")
+
+        predictions = [
+            Forecast.model_validate(p)
+            for p in self.ledger.records("predictions")
+            if p["mode"] == "forward"
+            and p["method_id"] == cycle["frequency_method_id"]
+            and p["target_nav_date"] == cycle["target_nav_date"]
+        ]
+        funds = [p.fund_code for p in predictions]
+        if (
+            len(funds) != len(set(funds))
+            or not set(funds) <= set(self.funds)
+            or any(
+                str(p.base_nav_date) != cycle["base_nav_date"]
+                or p.data_snapshot_sha256 != digest
+                or p.deadline != datetime.fromisoformat(cycle["deadline"])
+                or p.information_cutoff != datetime.fromisoformat(cycle["information_cutoff"])
+                or p.late
+                for p in predictions
+            )
+        ):
+            raise ValueError("已有部分基线预测与冻结周期不一致")
+
+    def _archive_incomplete_cycle(self, cycle, payload, target):
+        """归档已过截止的未完成周期；重试时核对原字节。"""
+        if "snapshot_sha256" not in cycle:
+            raise ValueError("未完成周期缺少快照哈希")
+        old_target = date.fromisoformat(cycle["target_nav_date"])
+        old_base = date.fromisoformat(cycle["base_nav_date"])
+        deadline = datetime.fromisoformat(cycle["deadline"])
+        cutoff = datetime.fromisoformat(cycle["information_cutoff"])
+        generated = datetime.fromisoformat(cycle["generated_at"])
+        if (
+            old_target >= target
+            or old_base >= old_target
+            or deadline.tzinfo is None
+            or cutoff.tzinfo is None
+            or generated.tzinfo is None
+            or cutoff > deadline
+            or self.clock() <= deadline
+            or not isinstance(cycle["bootstrap"], bool)
+        ):
+            raise ValueError("未完成周期尚未过期或冻结上下文无效")
+        path, _ = self._cycle_history(cycle)
+        self._check_partial_baseline(cycle, sha256(path.read_bytes()).hexdigest())
+        if (self.root / "applications" / f"{old_target}.json").exists():
+            raise ValueError("基线未完成周期存在舆情应用记录")
+        archive = self.root / "cycles" / f"{old_target}.json"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with archive.open("xb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except FileExistsError:
+            if archive.read_bytes() != payload:
+                raise ValueError("已有周期归档与冻结原字节不一致")
+        return {
+            "path": str(archive.relative_to(self.root)),
+            "sha256": sha256(payload).hexdigest(),
+            "deadline": cycle["deadline"],
+            "archived_at": self.clock().isoformat(),
+            "reason": "baseline_preparation_expired",
+        }
+
+    def _cycle_status(self):
+        """从冻结周期及应用记录计算报告状态，身份异常保留为 unknown。"""
+        path = self.root / "cycle-latest.json"
+        if not path.exists():
+            return None
+        status = {"sentiment_status": "unknown", "application": None, "error": None}
+        try:
+            cycle = json.loads(path.read_bytes())
+            for key in (
+                "generated_at",
+                "base_nav_date",
+                "target_nav_date",
+                "snapshot",
+                "deadline",
+                "frequency_method_id",
+            ):
+                status[key] = cycle[key]
+            status["baseline_status"] = cycle.get("baseline_status", "ready")
+            if status["baseline_status"] not in ("preparing", "ready"):
+                raise ValueError("周期基线状态无效")
+            snapshot, _ = self._cycle_history(cycle)
+            digest = sha256(snapshot.read_bytes()).hexdigest()
+            status["snapshot_sha256"] = digest
+            application = self.root / "applications" / f"{cycle['target_nav_date']}.json"
+            if status["baseline_status"] == "preparing":
+                if application.exists():
+                    raise ValueError("基线准备中存在舆情应用记录")
+                status["sentiment_status"] = "baseline_preparing"
+                return status
+            self._baseline_predictions(cycle, digest)
+            if not application.exists():
+                status["sentiment_status"] = "awaiting_codex_forecasts"
+                return status
+            app = json.loads(application.read_bytes())
+            if (
+                app.get("status") not in ("planned", "applied")
+                or app.get("target_nav_date") != cycle["target_nav_date"]
+            ):
+                raise ValueError("舆情应用记录状态或目标日无效")
+            ids = app.get("prediction_ids")
+            if (
+                not isinstance(ids, list)
+                or len(ids) != len(self.funds)
+                or len(set(ids)) != len(ids)
+            ):
+                raise ValueError("舆情应用预测身份无效")
+            from .models import Forecast, Method
+
+            methods = {
+                m["method_id"]: Method.model_validate(m) for m in self.ledger.records("methods")
+            }
+            if (
+                app.get("method_id") not in methods
+                or methods[app["method_id"]].name == "pooled_recent_up_frequency"
+            ):
+                raise ValueError("舆情应用方法身份无效")
+            predictions = {
+                p["prediction_id"]: Forecast.model_validate(p)
+                for p in self.ledger.records("predictions")
+            }
+            selected = [predictions[i] for i in ids]
+            if {p.fund_code for p in selected} != set(self.funds) or any(
+                p.method_id != app.get("method_id")
+                or p.mode != "forward"
+                or str(p.target_nav_date) != cycle["target_nav_date"]
+                or str(p.base_nav_date) != cycle["base_nav_date"]
+                or p.deadline != datetime.fromisoformat(cycle["deadline"])
+                or p.data_snapshot_sha256 != digest
+                or p.late
+                or not p.evidence_ids
+                for p in selected
+            ):
+                raise ValueError("舆情应用与周期预测身份不一致")
+            status["application"] = {"method_id": app["method_id"], "prediction_ids": ids}
+            status["sentiment_status"] = app["status"]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            status["error"] = str(exc)
+        return status
+
     def cycle(self, *, fetch=True, bootstrap=False):
         """晚间基线预测与模拟指令；舆情判断由Codex另行登记后apply。"""
         if not self.settings.enabled:
@@ -292,16 +495,110 @@ class LiveSession:
                 if base != self.clock().astimezone(SHANGHAI).date():
                     raise ValueError("非共同基金开放日，只能刷新已有账户与预测结果")
                 deadline = self._deadline(bootstrap=bootstrap)
-                path, history = self._fetch() if fetch else self._history()
-                self.paper.advance(self._paper_history(history))
+                cycle_path = self.root / "cycle-latest.json"
+                previous_bytes = cycle_path.read_bytes() if cycle_path.exists() else None
+                previous = json.loads(previous_bytes) if previous_bytes is not None else None
+                if previous is not None and (
+                    not isinstance(previous, dict)
+                    or previous.get("baseline_status", "ready") not in ("ready", "preparing")
+                ):
+                    raise ValueError("已有周期状态无效")
+                if previous is not None:
+                    required = (
+                        "generated_at",
+                        "base_nav_date",
+                        "target_nav_date",
+                        "snapshot",
+                        "frequency_method_id",
+                        "deadline",
+                        "bootstrap",
+                    )
+                    if any(key not in previous for key in required):
+                        raise ValueError("已有周期冻结上下文不完整")
+                if previous and previous["target_nav_date"] == str(target):
+                    if (
+                        previous["base_nav_date"] != str(base)
+                        or datetime.fromisoformat(previous["deadline"]) != deadline
+                        or previous["bootstrap"] != bootstrap
+                    ):
+                        raise ValueError("同目标日周期冻结上下文冲突")
+                    path, history = self._cycle_history(previous)
+                    cycle = previous
+                else:
+                    prior_incomplete = None
+                    if previous:
+                        if date.fromisoformat(previous["target_nav_date"]) >= target:
+                            raise ValueError("已有周期目标日与本轮冲突")
+                        if previous.get("baseline_status") == "preparing":
+                            prior_incomplete = self._archive_incomplete_cycle(
+                                previous, previous_bytes, target
+                            )
+                        else:
+                            previous_path, _ = self._cycle_history(previous)
+                            self._baseline_predictions(
+                                previous, sha256(previous_path.read_bytes()).hexdigest()
+                            )
+                    path, history = self._fetch() if fetch else self._history()
+                    if (
+                        history.empty
+                        or set(history.fund_code) != set(self.funds)
+                        or not history.groupby("fund_code").nav_date.max().eq(base).all()
+                        or (history.nav_date >= target).any()
+                    ):
+                        raise ValueError("最新净值日期或基金范围与本轮不一致")
+                    if self.clock() > deadline:
+                        raise ValueError("取数完成时已超过固定截止时间，不生成迟到预测或新订单")
+                    from .frequency import predict_frequency
+
+                    cutoff = self.clock()
+                    predict_frequency(
+                        history,
+                        lookback_dates=self.settings.lookback_dates,
+                        information_cutoff=cutoff,
+                    )
+                    if self.clock() > deadline:
+                        raise ValueError("基线检查完成时已超过固定截止时间")
+                    method = register_forward_method(
+                        self.ledger,
+                        fund_codes=list(self.funds),
+                        lookback_dates=self.settings.lookback_dates,
+                    )
+                    cutoff = self.clock()
+                    if cutoff > deadline:
+                        raise ValueError("方法登记完成时已超过固定截止时间")
+                    cycle = {
+                        "generated_at": self.clock().isoformat(),
+                        "target_nav_date": str(target),
+                        "base_nav_date": str(base),
+                        "snapshot": str(path),
+                        "snapshot_sha256": sha256(path.read_bytes()).hexdigest(),
+                        "frequency_method_id": method.method_id,
+                        "deadline": deadline.isoformat(),
+                        "bootstrap": bootstrap,
+                        "information_cutoff": cutoff.isoformat(),
+                        "baseline_status": "preparing",
+                        "sentiment_status": "awaiting_codex_forecasts",
+                    }
+                    if prior_incomplete is not None:
+                        cycle["previous_incomplete"] = prior_incomplete
+                    atomic_json(cycle_path, cycle)
                 if self.clock() > deadline:
                     raise ValueError("取数完成时已超过固定截止时间，不生成迟到预测或新订单")
+                if cycle.get("baseline_status", "ready") == "ready":
+                    self._baseline_predictions(cycle, sha256(path.read_bytes()).hexdigest())
+                    return self.write_report(history)
                 method = register_forward_method(
                     self.ledger,
                     fund_codes=list(self.funds),
                     lookback_dates=self.settings.lookback_dates,
                 )
-                cutoff = self.clock()
+                if method.method_id != cycle["frequency_method_id"]:
+                    raise ValueError("周期频率方法与当前配置不一致")
+                cutoff = datetime.fromisoformat(
+                    cycle.get("information_cutoff", cycle["generated_at"])
+                )
+                digest = sha256(path.read_bytes()).hexdigest()
+                self._check_partial_baseline(cycle, digest)
                 predictions = issue_frequency(
                     self.ledger,
                     path,
@@ -312,34 +609,32 @@ class LiveSession:
                     deadline=deadline,
                     method_id=method.method_id,
                     lookback_dates=self.settings.lookback_dates,
+                    reject_late=True,
                 )
-                self._orders("frequency", predictions, history, target)
-                self._orders("buy_hold", [], history, target)
+                self._baseline_predictions(cycle, digest)
+                if self.clock() > deadline:
+                    raise ValueError("基线完成时已超过固定截止时间，不生成新订单")
+                self.paper.advance(self._paper_history(history))
+                self._orders("frequency", predictions, history, target, deadline)
+                self._orders("buy_hold", [], history, target, deadline)
                 settle_previous(self.ledger, history, before_target_date=target)
-                report = self.write_report(history)
-                atomic_json(
-                    self.root / "cycle-latest.json",
-                    {
-                        "generated_at": self.clock().isoformat(),
-                        "target_nav_date": str(target),
-                        "base_nav_date": str(base),
-                        "snapshot": str(path),
-                        "frequency_method_id": method.method_id,
-                        "deadline": deadline.isoformat(),
-                        "bootstrap": bootstrap,
-                        "sentiment_status": "awaiting_codex_forecasts",
-                    },
-                )
-                return report
+                if cycle.get("baseline_status") == "preparing":
+                    atomic_json(cycle_path, {**cycle, "baseline_status": "ready"})
+                return self.write_report(history)
             except Exception as exc:
-                self.write_report(None, error=str(exc))
+                try:
+                    self.write_report(None, error=str(exc))
+                except Exception:
+                    pass
                 raise
 
-    def _orders(self, account_id, predictions, history, target):
+    def _orders(self, account_id, predictions, history, target, deadline):
         report = self.paper.report(account_id, self._paper_history(history))
         known = {p.fund_code: p for p in predictions}
         budget = Decimal(str(self.settings.initial_cash)) / len(self.funds)
         for code, fund in self.funds.items():
+            if self.clock() > deadline:
+                raise ValueError("已超过本轮固定截止时间，不能生成新订单")
             report = self.paper.report(account_id, self._paper_history(history))
             orders = [o for o in report["orders"] if o["fund_code"] == code]
             if account_id == "buy_hold" and orders:
@@ -367,76 +662,98 @@ class LiveSession:
             if p >= self.settings.buy_threshold and units == 0:
                 cash = min(budget, Decimal(str(report["cash"]))).quantize(Decimal("0.01"))
                 if cash >= 1:
+                    if self.clock() > deadline:
+                        raise ValueError("已超过本轮固定截止时间，不能生成新订单")
                     self.paper.submit_order(**kwargs, side="buy", amount=str(cash))
             elif p <= self.settings.sell_threshold and available > 0:
+                if self.clock() > deadline:
+                    raise ValueError("已超过本轮固定截止时间，不能生成新订单")
                 self.paper.submit_order(**kwargs, side="sell", units=str(available))
 
     def apply_sentiment(self, method_id):
         """只消费已存的完整、准时前向预测，不用基线冒充缺失的舆情判断。"""
-        from .models import Forecast
-
         if not self.settings.enabled:
             raise ValueError("前向配置尚未启用")
         with self.lock:
-            self.initialize()
-            _, history = self._history()
-            base, target = valuation_dates(self.settings, self.clock())
-            cycle = json.loads((self.root / "cycle-latest.json").read_bytes())
-            deadline = datetime.fromisoformat(cycle["deadline"])
-            if cycle["target_nav_date"] != str(target) or self.clock() > deadline:
-                raise ValueError("没有同目标日有效运行窗口，或已超过截止")
-            methods = {m["method_id"]: m for m in self.ledger.records("methods")}
-            if (
-                method_id not in methods
-                or methods[method_id]["name"] == "pooled_recent_up_frequency"
-            ):
-                raise ValueError("需要明确的Codex舆情预测方法")
-            predictions = [
-                Forecast.model_validate(p)
-                for p in self.ledger.records("predictions")
-                if p["mode"] == "forward"
-                and p["method_id"] == method_id
-                and p["target_nav_date"] == str(target)
-            ]
-            if {p.fund_code for p in predictions} != set(self.funds) or len(predictions) != len(
-                self.funds
-            ):
-                raise ValueError("本轮舆情预测基金不完整")
-            if any(
-                p.base_nav_date != base or p.late or not p.evidence_ids or p.deadline != deadline
-                for p in predictions
-            ):
-                raise ValueError("舆情预测须准时、基础日期匹配且引用实际证据")
-            cycle_digest = sha256(Path(cycle["snapshot"]).read_bytes()).hexdigest()
-            if any(p.data_snapshot_sha256 != cycle_digest for p in predictions):
-                raise ValueError("舆情预测须使用本轮基线冻结的行情快照")
-            application = self.root / "applications" / f"{target}.json"
-            identity = {
+            try:
+                return self._apply_sentiment(method_id)
+            except Exception as exc:
+                try:
+                    self.write_report(None, error=str(exc))
+                except Exception:
+                    pass
+                raise
+
+    def _apply_sentiment(self, method_id):
+        from .models import Forecast
+
+        self.initialize()
+        base, target = valuation_dates(self.settings, self.clock())
+        cycle = json.loads((self.root / "cycle-latest.json").read_bytes())
+        if cycle.get("baseline_status", "ready") != "ready":
+            raise ValueError("周期基线尚未准备完成")
+        deadline = datetime.fromisoformat(cycle["deadline"])
+        if (
+            cycle["target_nav_date"] != str(target)
+            or cycle["base_nav_date"] != str(base)
+            or self.clock() > deadline
+        ):
+            raise ValueError("没有同目标日有效运行窗口，或已超过截止")
+        methods = {m["method_id"]: m for m in self.ledger.records("methods")}
+        if method_id not in methods or methods[method_id]["name"] == "pooled_recent_up_frequency":
+            raise ValueError("需要明确的Codex舆情预测方法")
+        predictions = [
+            Forecast.model_validate(p)
+            for p in self.ledger.records("predictions")
+            if p["mode"] == "forward"
+            and p["method_id"] == method_id
+            and p["target_nav_date"] == str(target)
+        ]
+        if {p.fund_code for p in predictions} != set(self.funds) or len(predictions) != len(
+            self.funds
+        ):
+            raise ValueError("本轮舆情预测基金不完整")
+        if any(
+            p.base_nav_date != base or p.late or not p.evidence_ids or p.deadline != deadline
+            for p in predictions
+        ):
+            raise ValueError("舆情预测须准时、基础日期匹配且引用实际证据")
+        cycle_path, history = self._cycle_history(cycle)
+        cycle_digest = sha256(cycle_path.read_bytes()).hexdigest()
+        self._baseline_predictions(cycle, cycle_digest)
+        if any(p.data_snapshot_sha256 != cycle_digest for p in predictions):
+            raise ValueError("舆情预测须使用本轮基线冻结的行情快照")
+        application = self.root / "applications" / f"{target}.json"
+        identity = {
+            "method_id": method_id,
+            "prediction_ids": [p.prediction_id for p in predictions],
+        }
+        if application.exists():
+            prior = json.loads(application.read_bytes())
+            if prior.get("status") not in ("planned", "applied") or prior.get(
+                "target_nav_date"
+            ) != str(target):
+                raise ValueError("已有舆情应用记录状态或目标日无效")
+            if any(prior[k] != v for k, v in identity.items()):
+                raise ValueError("该目标日已有其它舆情方法应用，不能改写策略身份")
+        else:
+            atomic_json(
+                application, {**identity, "status": "planned", "target_nav_date": str(target)}
+            )
+        if self.clock() > deadline:
+            raise ValueError("已超过本轮固定截止时间，不能生成新订单")
+        self._orders("sentiment", predictions, history, target, deadline)
+        atomic_json(application, {**identity, "status": "applied", "target_nav_date": str(target)})
+        atomic_json(
+            self.root / "sentiment-latest.json",
+            {
                 "method_id": method_id,
+                "target_nav_date": str(target),
+                "applied_at": self.clock().isoformat(),
                 "prediction_ids": [p.prediction_id for p in predictions],
-            }
-            if application.exists():
-                prior = json.loads(application.read_bytes())
-                if any(prior[k] != v for k, v in identity.items()):
-                    raise ValueError("该目标日已有其它舆情方法应用，不能改写策略身份")
-            else:
-                atomic_json(
-                    application, {**identity, "status": "planned", "target_nav_date": str(target)}
-                )
-            self._orders("sentiment", predictions, history, target)
-            atomic_json(
-                application, {**identity, "status": "applied", "target_nav_date": str(target)}
-            )
-            atomic_json(
-                self.root / "sentiment-latest.json",
-                {
-                    "method_id": method_id,
-                    "target_nav_date": str(target),
-                    "applied_at": self.clock().isoformat(),
-                    "prediction_ids": [p.prediction_id for p in predictions],
-                },
-            )
-            return self.write_report(history)
+            },
+        )
+        return self.write_report(history)
 
     def write_report(self, history, *, error=None):
         if history is None:
@@ -473,6 +790,7 @@ class LiveSession:
             "generated_at": self.clock().isoformat(),
             "status": "data_error" if error else "provisional",
             "error": error,
+            "cycle_status": self._cycle_status(),
             "warnings": list(dict.fromkeys(warnings)),
             "accounts": accounts,
             "forecasts": forecasts,

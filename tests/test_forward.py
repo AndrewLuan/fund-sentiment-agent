@@ -1,4 +1,9 @@
-"""离线验证前向频率登记的时间边界、幂等与结算。"""
+"""离线验证前向频率登记的时间边界、幂等与结算。
+
+使用固定时钟、合成净值和临时Ledger验证forward入口的日期校验与部分批次恢复。
+中断替身透传可选reject_late参数，确认默认调用继续沿用允许记录迟到的契约；
+LiveSession启用逐条截止拒绝的行为由test_live覆盖。全部写入局限于临时目录。
+"""
 
 from datetime import date, datetime, timedelta, timezone
 
@@ -162,11 +167,12 @@ def test_partial_batch_retry(tmp_path, monkeypatch):
     original = book.add_forecast
     calls = []
 
-    def fail_second(request, *, snapshot):
+    def fail_second(request, *, snapshot, reject_late=False):
+        assert reject_late is False
         calls.append(request.fund_code)
         if len(calls) == 2:
             raise RuntimeError("interrupted")
-        return original(request, snapshot=snapshot)
+        return original(request, snapshot=snapshot, reject_late=reject_late)
 
     monkeypatch.setattr(book, "add_forecast", fail_second)
     with pytest.raises(RuntimeError):
