@@ -150,6 +150,20 @@ uv run fund-research frequency-predict data/nav.csv --lookback-dates 252
 
 该命令不读取舆情、不登记预测、不生成模型、不启用日程。`calculation_id`标识算法与参数，不是账本`method_id`；正式预测仍需先登记方法，再明确目标估值日、截止和依据。获取时间校验不认证历史公布版本或估值日历完整性，历史输入上的计算也不构成真实前向成绩。
 
+### 当前基金队列的档案频率对照
+
+[当前队列协议](../config/current-cohort-prior.toml)固定三基金、原净值快照、日期准备清单、252日窗口及评价区间。实际运行子会话先在新的运行目录保存 `run-freeze.json`，其 `files` 为协议、准备清单、行情、执行源码和锁文件的相对路径到SHA256映射。`method_id` 是调用者保存的本地研究清单身份，正式方法登记状态单独表示。冻结完成后执行：
+
+```bash
+.venv/bin/python autoresearch/classic-261028-2237/run_current_frequency_research.py \
+  --data-dir data/forward/validations/current-cohort-prior-20261113/run \
+  --protocol config/current-cohort-prior.toml
+```
+
+适配器先按评价上界裁剪净值，再构造共同案例，并核对冻结的完整目标日期列表。每个基准日分别调用现有合并及单基金频率函数，要求训练日期逐项相同；训练标签的目标日期严格早于基准日。结果包含合并频率、逐基金频率和固定0.5的整体及逐基金分数，以及逐基金相对合并的日期块比较。目标日期少于现有区间入口要求时，区间状态为 `insufficient_target_dates`。
+
+运行沿用独占结果、FileLock和120秒计算预算，结果与失败分别保存在该目录。真实获取时间及冻结的分析截止保留，历史发布时间采用显式 `archive_assumption`。本轮评价覆盖4月8日至9月30日，10月起保留给后续研究；11月4日的正式预测结果已知，保留期整体的独立性仍待证。评分对象为原始单位净值方向，正式预测与账户继续通过前向入口管理。
+
 ## 结果与研究反馈
 
 实际单位净值公布后取得新 CSV，再运行 `settle`。未取得两个日期的净值时保持 pending；相同结果不重复写入，更正通过 `previous_outcome_id` 关联旧结果。分红、拆分等事件须查证后用 `--event NAME --events-checked` 标注。默认重新结算保留已有事件信息；显式 `--events-checked` 且不传事件表示已核实无事件。
