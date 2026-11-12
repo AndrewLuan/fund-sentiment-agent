@@ -6,7 +6,8 @@
 默认旧案例及严格时间规则不变。报告交接测试用替身评价器，不实际拟合价格模型。
 冻结清单检查以数据读取探针验证方法标识的校验顺序，并覆盖旧格式合法标识。
 周末观察测试核对相邻净值、显式截止日及严格训练边界，指数代理保留实际ETF对象。
-协议说明使用合成冻结文件核对CSV读取前的校验，完整说明则继续到读取入口。
+合成冻结目录覆盖预检的只读行为、证据错误在CSV解析前抛出，以及原加载结果。
+命令测试通过替身运行器核对加载器、评价器及120秒预算的交接。
 不访问金融接口，不读取真实研究净值，不训练模型或变更研究参数。
 """
 
@@ -50,8 +51,8 @@ def test_valid_legacy_method_identity_reaches_bound_file_reader(tmp_path, monkey
     assert calls == [(action.ROOT / "bound-source", "hash")]
 
 
-@pytest.mark.parametrize("complete", [False, True])
-def test_result_context_is_required_before_nav_parse(inputs, tmp_path, monkeypatch, complete):
+@pytest.fixture
+def frozen_study(inputs, tmp_path, monkeypatch):
     _, evidence, case = inputs
     monkeypatch.setattr(action, "ROOT", tmp_path)
     monkeypatch.setattr(action, "__file__", str(tmp_path / "action.py"))
@@ -63,8 +64,7 @@ def test_result_context_is_required_before_nav_parse(inputs, tmp_path, monkeypat
         "nav_path": "nav.csv",
         "evidence_path": "evidence.json",
     }
-    if complete:
-        protocol.update(blindness="synthetic test", source_scope="one synthetic action")
+    protocol.update(blindness="synthetic test", source_scope="one synthetic action")
     payloads = {
         "study/protocol.json": json.dumps(protocol),
         "study/case.json": json.dumps(case),
@@ -96,6 +96,25 @@ def test_result_context_is_required_before_nav_parse(inputs, tmp_path, monkeypat
         "files": {name: sha256(content.encode()).hexdigest() for name, content in payloads.items()},
     }
     (tmp_path / "study/run-freeze.json").write_text(json.dumps(freeze))
+    return tmp_path / "study", freeze
+
+
+def rewrite_bound(study, relative_path, value):
+    """替换合成文件并同步测试冻结哈希，供校验错误路径使用。"""
+    data, freeze = study
+    path = data.parent / relative_path
+    path.write_text(json.dumps(value))
+    freeze["files"][relative_path] = sha256(path.read_bytes()).hexdigest()
+    (data / "run-freeze.json").write_text(json.dumps(freeze))
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_result_context_is_required_before_nav_parse(frozen_study, monkeypatch, complete):
+    data, _ = frozen_study
+    if not complete:
+        protocol = json.loads((data / "protocol.json").read_text())
+        del protocol["blindness"]
+        rewrite_bound(frozen_study, "study/protocol.json", protocol)
     calls = []
 
     def read_csv(*args, **kwargs):
@@ -106,7 +125,7 @@ def test_result_context_is_required_before_nav_parse(inputs, tmp_path, monkeypat
     with pytest.raises(
         RuntimeError if complete else ValueError, match="CSV read" if complete else "blindness"
     ):
-        action.load_samples(tmp_path / "study")
+        action.load_samples(data)
     assert calls == (["nav"] if complete else [])
 
 
@@ -380,3 +399,70 @@ def test_report_keeps_proxy_and_displayed_time_assumption(inputs, monkeypatch):
     old = action.ActionCase.model_validate(case)
     assert old.action_scope == "fund_product"
     assert old.timestamp_policy == "publication_required"
+
+
+def test_preflight_is_read_only_and_stops_at_metadata(frozen_study, monkeypatch, capsys):
+    data, freeze = frozen_study
+    before = {p: p.read_bytes() for p in data.parent.rglob("*") if p.is_file()}
+    monkeypatch.setattr(action.pd, "read_csv", lambda *a, **k: pytest.fail("CSV parse"))
+    monkeypatch.setattr(action.probe, "evaluate", lambda *a: pytest.fail("fit"))
+    result = action.main(["preflight", "--data-dir", str(data)])
+    assert json.loads(capsys.readouterr().out) == result
+    assert result["status"] == "inputs_validated"
+    assert result["method_id"] == freeze["method_id"]
+    assert result["files"] == freeze["files"]
+    assert "adjacent_nav_dates" in result["checks_pending"]
+    assert before == {p: p.read_bytes() for p in data.parent.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("fault", ["support", "time", "hash"])
+@pytest.mark.parametrize("entry", ["preflight", "load_samples"])
+def test_evidence_errors_precede_csv(frozen_study, monkeypatch, fault, entry):
+    data, _ = frozen_study
+    case = json.loads((data / "case.json").read_text())
+    if fault == "support":
+        case["support"] = "missing synthetic excerpt"
+    elif fault == "time":
+        case["source_time"] = case["base_date"] + " 23:01:00"
+    else:
+        (data.parent / "evidence.json").write_text("changed frozen evidence")
+    if fault != "hash":
+        rewrite_bound(frozen_study, "study/case.json", case)
+    monkeypatch.setattr(action.pd, "read_csv", lambda *a, **k: pytest.fail("CSV parse"))
+    with pytest.raises(ValueError):
+        getattr(action, entry)(data)
+
+
+def test_shared_loader_preserves_original_samples(frozen_study, inputs):
+    data, _ = frozen_study
+    history, evidence, case = inputs
+    nav = data.parent / "nav.csv"
+    nav.write_text(history.to_csv(index=False))
+    freeze = json.loads((data / "run-freeze.json").read_text())
+    freeze["files"]["nav.csv"] = sha256(nav.read_bytes()).hexdigest()
+    (data / "run-freeze.json").write_text(json.dumps(freeze))
+    expected = action.prepare_case(history, evidence, case)
+    samples, actual_freeze = action.load_samples(data)
+    for original, loaded in zip(expected, samples[:2], strict=True):
+        pd.testing.assert_frame_equal(original, loaded)
+    assert actual_freeze == freeze
+    assert samples[2]["action_context"] == action.ActionCase.model_validate(case).context()
+
+
+def test_run_command_delegates_to_existing_runner(tmp_path, monkeypatch, capsys):
+    inputs, freeze = object(), {"method_id": "synthetic"}
+    monkeypatch.setattr(action, "load_samples", lambda data: (inputs, freeze))
+    calls = []
+
+    def run(**kwargs):
+        calls.append(kwargs)
+        assert kwargs["loader"]() == (inputs, freeze)
+        return {"status": "completed"}
+
+    monkeypatch.setattr(action.probe.runner, "main", run)
+    action.main(["run", "--data-dir", str(tmp_path)])
+    assert calls[0]["data_dir"] == tmp_path
+    assert calls[0]["evaluator"] is action.evaluate
+    assert calls[0]["max_seconds"] == 120
+    assert calls[0]["task_name"] == "self_reported_action_case"
+    assert json.loads(capsys.readouterr().out) == {"status": "completed"}

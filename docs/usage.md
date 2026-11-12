@@ -751,7 +751,21 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 
 共享运行器同时要求冻结清单顶层的 `method_id`。动作加载器首先校验该字段为非空字符串，再读取清单绑定的证据和行情字节；解析行情前还校验 `blindness` 和 `source_scope` 为非空字符串，供原评价器保存结果说明。采用本地研究指纹时，保存其规范化输入和计算规则，并将账本登记状态记为待登记。运行前同时检查协议、案例、文件哈希及该标识。准备阶段失败保留原日志；后续执行修订明确开始时间、原失败原因、沿用参数和新执行目录。
 
-实际运行通过现有 `run_attitude_research.main` 注入该加载器和评价器，沿用独占记录、硬时限与失败留存。`data/research/consumer-action-case/run.py` 是已完成示例，不能再次拟合到同一目录。它只验证一个档案案例，不表示前向预测成绩；新增实验需封存新选择及输入，不能借改变动作口径重写旧情绪或历史结果。
+动作模块提供两个直接命令。先准备并冻结独立研究目录，再运行预检：
+
+```bash
+.venv/bin/python autoresearch/classic-261028-2237/run_action_case_research.py preflight --data-dir data/research/YOUR_CASE
+```
+
+`preflight` 复用 `load_inputs` 检查所有冻结文件哈希、协议、Evidence/ActionCase 结构、原文绑定和来源时间，向标准输出返回 JSON。净值在这一步作为字节参与哈希检查。结果的 `checks_completed` 列出已完成检查；`checks_pending` 列出净值结构、相邻净值日期和训练标签，这些检查在运行时完成。预检保持输入文件原样。
+
+实际运行由获授权的 Terra 子会话执行：
+
+```bash
+.venv/bin/python autoresearch/classic-261028-2237/run_action_case_research.py run --data-dir data/research/YOUR_CASE
+```
+
+`run` 向已有 `run_attitude_research.main` 交接加载器和评价器，沿用独占记录、120秒计算时限与失败留存。已有拟合记录的目录会触发原运行器保护。每次新实验封存独立选择、输入及方法身份，结果作为档案开发证据保存。`data/research/consumer-action-case/run.py` 保留为既有实验的执行记录。
 
 时间检查更新后，旧动作实验冻结的源码哈希与当前入口不同是预期行为；保留旧冻结和结果，不重新绑定或覆盖。早期 `run_small_window_sentiment.py` 的专用加载器未增加此检查，仅保留为原实验实现，不能据此宣称新来源已通过时间核验；动作入口只复用其评价函数。
 

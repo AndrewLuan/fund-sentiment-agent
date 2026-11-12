@@ -1,7 +1,7 @@
 """将单条已封存的买卖自述接入现有价格对照，区分基金交易与行业股票代理。
 
-ActionCase 用 Pydantic 保存人工动作判断、原文哈希和日期；prepare_case 核对证据
-关联及来源时间，复用 experiment.build_features，仅用基准日前已完成标签训练。
+ActionCase 用 Pydantic 保存人工动作判断、原文哈希和日期；validate_case_evidence 核对证据
+关联及来源时间；prepare_case复用experiment.build_features，用基准日前已完成标签训练。
 ActionCase.context 交接动作对象、基金关联依据和时间口径，行业代理必须显式填写；
 指数代理使用tracked_index_proxy，关联依据说明实际ETF与研究基金的共同指数。
 cutoff_date显式保存观察截止所属日，默认采用基准日；周末等间隔要求基准日≤
@@ -16,10 +16,13 @@ load_samples 复用原哈希读取器；evaluate 复用原价格模型、固定�
 load_samples首先检查冻结清单的非空字符串method_id，再读取绑定的数据字节；
 标识用于共享运行器的开始及结果记录，账本登记状态由研究记录另行说明。
 协议的blindness及source_scope说明在解析行情前检查，供原评价器构建结果使用。
-既有独占运行器负责预算和失败留存；本入口不联网、不调用LLM、不导出模型。
+load_inputs集中读取冻结字节并校验证据；preflight输出身份、哈希和已检查范围，
+预检阶段止于字节及元数据检查。load_samples随后解析净值并检查相邻日期及训练标签。
+main用argparse提供preflight/run命令；run直接复用既有独占运行器的预算和失败留存。
 旧白酒窗口源码及其冻结不变。仅支持2026年前档案开发，截止固定为23:00的研究假设。
 """
 
+import argparse
 import json
 from datetime import date, datetime
 from hashlib import sha256
@@ -96,8 +99,8 @@ def _source_timestamp(text: str) -> pd.Timestamp:
     raise ValueError("来源时间不完整或格式不支持，无法核对截止")
 
 
-def prepare_case(history: pd.DataFrame, evidence: dict, case: dict):
-    """校验单例后返回原评分器需要的训练、目标帧；不拟合或推断文本含义。"""
+def validate_case_evidence(evidence: dict | Evidence, case: dict | ActionCase) -> ActionCase:
+    """校验证据绑定、原文及日期时间，返回规范化案例。"""
     case = ActionCase.model_validate(case)
     evidence = Evidence.model_validate(evidence)
     prior.require(case.base_date < case.target_date < date(2026, 1, 1), "目标日期范围非法")
@@ -147,6 +150,12 @@ def prepare_case(history: pd.DataFrame, evidence: dict, case: dict):
                 source_time <= _source_timestamp(item.text) <= cutoff,
                 "修改时间早于首发或晚于截止",
             )
+    return case
+
+
+def prepare_case(history: pd.DataFrame, evidence: dict | Evidence, case: dict | ActionCase):
+    """校验单例后通过现有特征模块返回训练、目标帧。"""
+    case = validate_case_evidence(evidence, case)
     selected = history.loc[
         history.fund_code.eq(case.fund_code)
         & pd.to_datetime(history.nav_date).le(pd.Timestamp(case.target_date))
@@ -163,7 +172,8 @@ def prepare_case(history: pd.DataFrame, evidence: dict, case: dict):
     return train, test
 
 
-def load_samples(data_dir):
+def load_inputs(data_dir):
+    """读取冻结字节，校验协议和证据，交接净值字节及规范化案例。"""
     data = Path(data_dir).resolve()
     freeze = prior.strict_json((data / "run-freeze.json").read_bytes())
     prior.require(
@@ -196,7 +206,8 @@ def load_samples(data_dir):
         ),
         "协议须填写非空字符串blindness及source_scope研究说明",
     )
-    context = ActionCase.model_validate(case).context()
+    case = ActionCase.model_validate(case)
+    context = case.context()
     prior.require(
         protocol.get("action_scope", "fund_product") == context["action_scope"]
         and protocol.get("timestamp_policy", "publication_required") == context["timestamp_policy"]
@@ -211,10 +222,32 @@ def load_samples(data_dir):
         "协议未封存或候选参数改变",
     )
     prior.require({protocol["nav_path"], protocol["evidence_path"]} <= files.keys(), "缺少数据冻结")
-    evidence = json.loads(files[protocol["evidence_path"]])
-    history = pd.read_csv(BytesIO(files[protocol["nav_path"]]), dtype={"fund_code": str})
+    evidence = Evidence.model_validate_json(files[protocol["evidence_path"]])
+    validate_case_evidence(evidence, case)
+    protocol = {**protocol, "fund_code": case.fund_code, "action_context": context}
+    return files[protocol["nav_path"]], evidence, case, protocol, freeze
+
+
+def preflight(data_dir):
+    """返回冻结身份及元数据检查结果；净值样本检查由load_samples完成。"""
+    _, evidence, case, protocol, freeze = load_inputs(data_dir)
+    return {
+        "status": "inputs_validated",
+        "method_id": freeze["method_id"],
+        "case": case.model_dump(mode="json"),
+        "evidence_id": evidence.evidence_id,
+        "files": freeze["files"],
+        "blindness": protocol["blindness"],
+        "source_scope": protocol["source_scope"],
+        "checks_completed": ["file_hashes", "protocol", "evidence_binding", "source_times"],
+        "checks_pending": ["nav_schema", "adjacent_nav_dates", "training_labels"],
+    }
+
+
+def load_samples(data_dir):
+    nav, evidence, case, protocol, freeze = load_inputs(data_dir)
+    history = pd.read_csv(BytesIO(nav), dtype={"fund_code": str})
     train, test = prepare_case(history, evidence, case)
-    protocol = {**protocol, "fund_code": case["fund_code"], "action_context": context}
     return (train, test, protocol, protocol), freeze
 
 
@@ -236,3 +269,27 @@ def evaluate(inputs):
         "panic label; uncalibrated probability step and nonblind archive assumptions."
     )
     return result
+
+
+def main(argv=None):
+    """解析标准库CLI；预检输出JSON，运行结果由共享运行器独占保存。"""
+    parser = argparse.ArgumentParser(description="冻结动作案例预检与研究运行")
+    parser.add_argument("command", choices=("preflight", "run"))
+    parser.add_argument("--data-dir", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if args.command == "preflight":
+        result = preflight(args.data_dir)
+    else:
+        result = probe.runner.main(
+            data_dir=args.data_dir,
+            loader=lambda: load_samples(args.data_dir),
+            evaluator=evaluate,
+            task_name="self_reported_action_case",
+            max_seconds=120,
+        )
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return result
+
+
+if __name__ == "__main__":
+    main()
