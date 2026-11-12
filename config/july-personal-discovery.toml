@@ -1,0 +1,45 @@
+# 扩展五案例之外的日期与个人表达，按主题先选位，再核对原文时间。
+[scope]
+status = "adaptive_archival_development"
+source_window = ["2025-07-01", "2025-07-31"]
+fund_codes = ["000001", "000051", "110022", "161725"]
+output = "data/research/july-personal-discovery/"
+selection_history = "The five-case review is sensitive to date composition. October already has several collected materials. This batch explores July personal index records and liquor-fund holding experiences using neutral queries. Existing July items and duplicate returns remain preserved."
+
+[budget]
+search_calls = 2
+initial_opens = 4
+head_supplements = 2
+allocation = "Two workers, one single-query search and up to two selected opens each. Each worker may use one head supplement for the first readable selected page with an incomplete beginning."
+
+[[workers]]
+name = "index-diary"
+directory = "data/research/july-personal-discovery/index-diary/"
+query = "2025年7月 沪深300 投资记录 心态"
+
+[[workers]]
+name = "liquor-holder"
+directory = "data/research/july-personal-discovery/liquor-holder/"
+query = "2025年7月 白酒 基金 持有 感受"
+
+[selection]
+positions = "Read saved source fragments in returned order until two eligible URL positions are found or the return ends. Eligible fragments plausibly contain personal experiences, first-person investment records, authored investment outlooks or investor replies about China-equity funds or their securities. Preserve all directions and date clues. Record skipped reasons and exact reviewed indexes."
+page_types = "For this batch, skip zhihu.com subdomains and bilibili.com/video URLs based on recorded 403/412 failures in may-cross-platform-discovery. Other domains and Bilibili text pages remain eligible. This is a batch selection decision; save each skipped position."
+freeze = "Freeze this protocol before search and selected positions/URLs/read ranges before opening. Preserve complete search returns and duplicates. Later fragments remain pending when two eligible positions have been found."
+messages = "Read the complete actually returned selected page with existing pagination. Save its first three native author/reply messages, then assess their own dates against July. An authored article counts as one message, with attributed speakers preserved. Record images and unknown layout separately."
+failure = "Preserve unreadable pages, transfer failures, ambiguity and unsupported format. Report a tooling conflict to the main session before adapting helpers. A failed page uses its allocated open."
+
+[review]
+fields = "Source time string/role; author and actor type; discussed asset; exact quotes/line intervals; outlook/horizon; actual versus planned or conditional action; motivation; date eligibility; historical fund relationship and uncertainty."
+relation = "Use existing dated product identity documents. Distinguish product, tracked index, sector, performance benchmark, operational business and security-price expressions."
+semantics = "Retain neutral and unknown directions, quoted or sarcastic language, and stated AI/fiction disclosures. Duplicate words or multiple citations retain their original authorship identity."
+
+[execution]
+runtime = "Codex native gpt-6.1-terra, medium; existing browser and source helpers."
+capture = "Validate Unicode/newline transfer using synthetic input before real calls. Save actual tool parameters, start/end times and full returned text. Reuse prepare_web_capture, read_web_source and extract_web_excerpt. Use exclusive new files; amendments reference preserved originals."
+reads = "Project instructions, source helpers, existing dated identity documents and collected webpage content. Record visible later-outcome and price context as exposure."
+nav_dataset_reads = 0
+model_fits = 0
+forecasts = 0
+state = "Formal accounts, existing research outputs and paused schedules retain their state. Additional LLM APIs and nested Agent CLIs remain disabled."
+report = "Return actual command/call counts and times, raw artifacts/hashes, source counts, inspected ranges, selected positions, message dates/types, failures and unresolved semantics."
