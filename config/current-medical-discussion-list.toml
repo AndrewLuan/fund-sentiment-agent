@@ -1,0 +1,25 @@
+# 在关键词查询返回旧帖后，从当前产品讨论列表发现原帖。
+[scope]
+fund_code = "003096"
+url = "https://guba.eastmoney.com/list,of003096.html"
+url_basis = "Constructed from the public fund discussion route and configured six-digit code; verify page identity from the returned content."
+output = "data/research/current-personal-source-discovery/medical-list/"
+preferred_dates = ["2026-11-09", "2026-11-12"]
+
+[budget]
+search_calls = 0
+list_http_requests = 1
+post_http_requests = 2
+per_request_seconds = 25
+redirects = false
+retries = 0
+
+[selection]
+rule = "Read the actual list page. If recognizable native post rows are available, select the first two non-pinned entries in page order. Freeze their displayed author, title, date, URL and selection basis before requests. Unknown pinned status stays unknown and prevents this rule being applied. If no native rows are identifiable, stop with that finding. Preserve dated and unknown entries; list dates are not automatically publication dates."
+read = "Read returned native post text and first three native replies if identifiable. Preserve raw HTML and exact text ranges; HTML status200 alone does not establish readable posts. Record dates, edits, speakers, cited sources, assets, horizons and actual acquisition time. Page may contain later market context; save exposure rather than pretending blindness."
+
+[execution]
+runtime = "Codex native gpt-6.1-terra medium"
+reuse = "requests.get(timeout=25,allow_redirects=False), existing extract_html_evidence; BeautifulSoup for inspecting observed DOM. No new crawler or dependency."
+records = "Exclusive freeze before call, actual URL/parameters/status/times/encoding/response bytes and hashes, failures preserved. No authentication, CAPTCHA bypass, or following redirects."
+state = "Assigned output directory only; NAV, fits, forecasts, orders, accounts, schedules, external LLM and nested CLI calls zero."
