@@ -1,5 +1,7 @@
 # 复用与适配决策
 
+五篇近期正文的特征交接直接复用 `Ledger.add_search_run/add_evidence/add_method/add_annotation/build_sentiment/sentiment_report`、Pydantic、既有HTML及网页摘录入口。新增[研究协议](../config/current-evidence-snapshot.toml)固定来源、分值、实际登记时间与三基金快照；三路准备共用单个研究账本写入者。源码与依赖沿用现有实现，逐句语境保存在 `contexts`，未知态度通过原有部分标注规则保留。[实际结果](research.md#近期正文进入三基金研究快照)
+
 近期跨平台返回混合了 `reddit`、`youtube`、`academia` 方括号来源头，原检查器因无法识别这些边界而拒绝整串。此次只扩展 `web_response` 既有引用类型清单，草稿转换、分页、结果审计和原串哈希继续共用原入口。291项相关离线测试及独立复核通过；Terra对原医疗与黄金失败封装分别恢复21和34个来源，原失败及恢复记录分别保留。新增依赖数为0，实际来源类型与正文覆盖见[近期采集结果](research.md#近期参数采集与混合来源标记修复)。
 
 合同生效公告的网页工具返回使用 `L55@P0-1` 跨页标记，原摘录器仅支持单页。此次扩展既有 `web_capture.extract_web_excerpt` 的编号正则和页顺序检查，将跨页行的范围保存为半开 `page_interval`，单页继续使用原 `page_index`。来源检查器同步识别跨页正文，保护标题边界；草稿、原串哈希、分页和摘录继续共用原入口。新增依赖数为0，原PDF文本与视觉核验分别留证。[字段说明](usage.md)

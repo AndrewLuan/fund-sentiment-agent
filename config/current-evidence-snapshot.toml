@@ -1,0 +1,36 @@
+# 将当前已取得正文接入现有证据、标注和快照入口，保留文章内不同说话者与期限。
+[scope]
+fund_codes = ["003096", "022653", "023520"]
+source_root = "data/research/current-recency-probe/"
+output = "data/research/current-evidence-snapshot/"
+ledger = "data/research/current-evidence-snapshot/ledger/"
+purpose = "Exercise collected bodies through existing evidence, annotation, snapshot and report APIs with current registration times; inspect context and missingness before any prediction study."
+source_articles = 5
+base_nav_date = "2026-11-12"
+base_date_basis = "Latest published NAV date in the existing forward report; a reference date for this feature-only development run."
+
+[preparation]
+workers = ["medical", "gold", "ai"]
+runtime = "Native Codex gpt-6.1-terra medium, separate output directories"
+selection = "Use the five previously selected and read current articles: two medical, one gold, two AI. Preserve one evidence record per article and its source-search association. Read all saved returned article text; attach exact extraction input, spans and hashes. Keep missing page scope and timestamp precision explicit."
+freeze = "Before preparation record this protocol, annotation guide, source files and existing helper hashes. Use exclusive new files. Preserve earlier failures and corrections separately."
+dates = "observed_at uses actual prior acquisition time; recorded_at uses the existing Ledger clock now. Only explicit timezone-aware original publication timestamps enter published_at; date-only or timezone-unknown values remain source_times text with published_at null."
+identity = "Preserve named authors, editorial bylines, quoted speakers and current content representation. One article remains one record even with multiple quoted speakers or repeated claims."
+
+[annotation]
+guide = ".agents/skills/fund-research/references/annotation.md"
+method_binding = "Register the unchanged guide and this protocol together in the isolated research ledger. Feature method binds current sentiment.py."
+polarity_values = [-1.0, -0.5, 0.0, 0.5, 1.0]
+polarity = "Use weak/conditional negative or positive outlook as -0.5/+0.5; strong unqualified outlook as -1/+1; explicit neutral attitude as 0. Facts-only articles or unresolved mixed objects/horizons use null. Preserve each material outlook in contexts; do not cancel conflicting quoted views into neutral."
+panic_values = [0.0, 0.5, 1.0]
+panic = "0 for confirmed absence of urgent loss-driven exit expression in the read article; 0.5 for qualified urgency, 1 for explicit strong urgency, null when scope or attribution prevents judgment. If both polarity and panic are unknown, retain evidence only."
+relevance = "1 for the specific tracked product; 0.75 for a verified shared target index; 0.5 for an explicitly established asset/industry proxy; 0.25 for broad contextual industry exposure; 0 for unestablished relation. Explain the actual object and basis in rationale; current holding weights remain unknown where unsupported."
+contexts = "Use exact original quotes and optional speaker, target, horizon, condition and expression_type. Keep reported events, attributed interpretations and investor actions distinct. Read product identity references only when needed; no new network."
+
+[integration]
+apis = "Reuse Ledger.add_search_run/add_evidence/add_method/add_annotation/build_sentiment/sentiment_report and web_capture/evidence_text helpers; prepare requests with existing Pydantic models."
+searches = "Import all six saved search calls with their original parameters, times, returns, recovered source indices and retained failure history; no new search."
+snapshots = "One basic snapshot per fund with explicit eligible annotation IDs; if none exist record missing instead. Take cutoff_at from actual current UTC time after evidence, methods and annotations are registered; save cutoff before building."
+review = "Independent native Terra review rechecks source-to-content hashes/quotes, source indices, dates and attribution; recalculate four means/counts from saved selected annotations using standard library, and compare report to the saved snapshot."
+protected = "Hash current formal ledgers, forward config/cycle/report and paper account before and after. All writes confined to the new research output."
+budget = "Network, NAV API, model fit, forecast, order, account mutation, schedule mutation, extra LLM API and nested Agent CLI calls all zero."
