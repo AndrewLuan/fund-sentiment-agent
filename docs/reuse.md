@@ -354,6 +354,8 @@ LiveSession复用既有配置、运行锁和原刷新；Typer只增加状态、�
 
 原动作加载器在解析净值后校验证据，每次执行还需单独编写运行脚本。现在将原校验提取为 `validate_case_evidence` 和 `load_inputs`，供 `preflight` 与 `load_samples` 共用；Pydantic、原文件哈希读取器及日期规则继续负责输入检查。标准库 argparse 提供直接命令，`run` 向已有 `run_attitude_research.main` 交接原加载器和评价器，复用独占记录、计算预算与失败保存。预检报告列明元数据检查结果和后续净值检查项，详见[动作案例入口](usage.md#研究单条买卖动作)。
 
+B站观点案例原先通过临时脚本接入较早的短窗口加载器。现在 `OutlookCase` 直接复用 `AnnotationInput` 及其原句检查，继承共同证据和日期字段，共用动作入口的冻结读取、时间核验、价格模型与运行器。协议的 `signal_kind` 选择语义结构，结果保存完整观点语境及实际使用的 `polarity`。完整中文日期通过标准库 `datetime.strptime` 解析，原文保持原样。用法见[观点方向入口](usage.md#研究单条观点方向)。
+
 ## 已登记实验的只读索引
 
 原`records experiments`展开完整逐例数据，`case-report`只处理单次结果，缺少跨实验恢复入口。`experiment-report`在原Ledger锁内读取实验和方法，复用Pydantic校验及标准JSON指纹，只提取已有字段并列出未展开字段。没有引入实验平台、数据库、训练器或采用策略；原实验和外部决定文件不改写，也不把不同任务的分数拼成排名。

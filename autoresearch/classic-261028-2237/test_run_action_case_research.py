@@ -8,6 +8,8 @@
 周末观察测试核对相邻净值、显式截止日及严格训练边界，指数代理保留实际ETF对象。
 合成冻结目录覆盖预检的只读行为、证据错误在CSV解析前抛出，以及原加载结果。
 命令测试通过替身运行器核对加载器、评价器及120秒预算的交接。
+观点测试复用AnnotationInput，核对原句/基金/证据、连续方向、中性、未知及语境交接。
+中文日期测试保留原字符串，核对与ISO时间等值、截止和冲突检查。
 不访问金融接口，不读取真实研究净值，不训练模型或变更研究参数。
 """
 
@@ -464,5 +466,162 @@ def test_run_command_delegates_to_existing_runner(tmp_path, monkeypatch, capsys)
     assert calls[0]["data_dir"] == tmp_path
     assert calls[0]["evaluator"] is action.evaluate
     assert calls[0]["max_seconds"] == 120
-    assert calls[0]["task_name"] == "self_reported_action_case"
+    assert calls[0]["task_name"] == "investment_signal_case"
     assert json.loads(capsys.readouterr().out) == {"status": "completed"}
+
+
+@pytest.fixture
+def outlook_inputs(inputs):
+    history, evidence, case = deepcopy(inputs)
+    evidence["content"] = "短期保持谨慎，长期我看好。"
+    case.pop("action")
+    case.update(
+        support="短期保持谨慎",
+        content_sha256=sha256(evidence["content"].encode()).hexdigest(),
+        outlook_scope="sector_stock_proxy",
+        relation_basis=["synthetic sector identity"],
+        annotation={
+            "fund_code": case["fund_code"],
+            "evidence_id": case["evidence_id"],
+            "method_id": "synthetic-semantic-method",
+            "polarity": -0.5,
+            "panic_level": None,
+            "relevance": 0.8,
+            "rationale": "Synthetic short-term outlook with separate longer horizon",
+            "contexts": [
+                {"quote": "短期保持谨慎", "target": "synthetic sector", "horizon": "short term"},
+                {"quote": "长期我看好", "target": "synthetic sector", "horizon": "long term"},
+            ],
+        },
+    )
+    return history, evidence, case
+
+
+@pytest.mark.parametrize("polarity", [-1, -0.5, 0, 0.25, 1])
+def test_outlook_uses_declared_polarity_and_preserves_training(outlook_inputs, polarity):
+    history, evidence, case = outlook_inputs
+    train, test = action.prepare_case(history, evidence, case)
+    case["annotation"].update(polarity=polarity, panic_level=0.9, relevance=0.2)
+    updated_train, updated_test = action.prepare_case(history, evidence, case)
+    pd.testing.assert_frame_equal(train, updated_train)
+    pd.testing.assert_frame_equal(
+        test[action.experiment.PRICE_FEATURES], updated_test[action.experiment.PRICE_FEATURES]
+    )
+    assert updated_test.mean_label.tolist() == [polarity]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("polarity", None),
+        ("polarity", 1.01),
+        ("polarity", -1.01),
+        ("polarity", float("nan")),
+        ("fund_code", "000051"),
+        ("evidence_id", "wrong"),
+        ("contexts", []),
+        ("contexts", [{"quote": "短期保持谨慎"}]),
+        ("contexts", [{"quote": "absent quote", "target": "sector"}]),
+        ("method_id", "  "),
+        ("rationale", "  "),
+    ],
+)
+def test_outlook_requires_bound_known_meaning(outlook_inputs, field, value):
+    history, evidence, case = outlook_inputs
+    case["annotation"].update({field: value, "panic_level": 0.5})
+    with pytest.raises(ValueError):
+        action.prepare_case(history, evidence, case)
+
+
+@pytest.mark.parametrize("basis", [[], [" "], [""]])
+def test_outlook_requires_explicit_relation_basis(outlook_inputs, basis):
+    _, _, case = outlook_inputs
+    with pytest.raises(ValueError):
+        action.OutlookCase.model_validate({**case, "relation_basis": basis})
+
+
+def test_outlook_report_keeps_context_and_used_field(outlook_inputs, monkeypatch):
+    _, _, case = outlook_inputs
+    context = action.OutlookCase.model_validate(case).context()
+    monkeypatch.setattr(action.probe, "evaluate", lambda inputs: {"status": "completed"})
+    result = action.evaluate(
+        (None, None, {"signal_kind": "annotated_outlook", "outlook_context": context}, None)
+    )
+    assert result["outlook_context"] == context
+    assert result["signal_kind"] == "annotated_outlook"
+    assert result["annotation_field_used"] == "polarity"
+    assert result["annotation_method_status"] == "caller_supplied_reference"
+    assert "action_context" not in result
+
+
+@pytest.fixture
+def frozen_outlook(frozen_study, outlook_inputs):
+    data, freeze = frozen_study
+    _, evidence, case = outlook_inputs
+    rewrite_bound(frozen_study, "evidence.json", evidence)
+    rewrite_bound(frozen_study, "study/case.json", case)
+    protocol = json.loads((data / "protocol.json").read_text())
+    protocol.update(signal_kind="annotated_outlook", outlook_scope="sector_stock_proxy")
+    rewrite_bound(frozen_study, "study/protocol.json", protocol)
+    rewrite_bound(frozen_study, "src/fund_research/sentiment.py", "synthetic annotation contract")
+    return data, freeze
+
+
+def test_outlook_preflight_validates_without_csv(frozen_outlook, monkeypatch):
+    data, _ = frozen_outlook
+    monkeypatch.setattr(action.pd, "read_csv", lambda *a, **k: pytest.fail("CSV parse"))
+    result = action.preflight(data)
+    assert result["signal_kind"] == "annotated_outlook"
+    assert result["case"]["annotation"]["polarity"] == -0.5
+    assert result["case"]["outlook_scope"] == "sector_stock_proxy"
+
+
+@pytest.mark.parametrize("fault", ["annotation_source", "kind", "scope", "quote"])
+def test_outlook_contract_failures_precede_csv(frozen_outlook, monkeypatch, fault):
+    data, freeze = frozen_outlook
+    if fault == "annotation_source":
+        del freeze["files"]["src/fund_research/sentiment.py"]
+        (data / "run-freeze.json").write_text(json.dumps(freeze))
+    elif fault == "quote":
+        case = json.loads((data / "case.json").read_text())
+        case["annotation"]["contexts"][0]["quote"] = "absent"
+        rewrite_bound(frozen_outlook, "study/case.json", case)
+    else:
+        protocol = json.loads((data / "protocol.json").read_text())
+        protocol.update(
+            {"signal_kind": "self_reported_action"}
+            if fault == "kind"
+            else {"outlook_scope": "fund_product"}
+        )
+        rewrite_bound(frozen_outlook, "study/protocol.json", protocol)
+    monkeypatch.setattr(action.pd, "read_csv", lambda *a, **k: pytest.fail("CSV parse"))
+    with pytest.raises(ValueError):
+        action.load_samples(data)
+
+
+@pytest.mark.parametrize("suffix", ["17:30", "17:30:00"])
+def test_chinese_display_time_preserves_original_and_matches_iso(outlook_inputs, suffix):
+    history, evidence, case = outlook_inputs
+    expected = action.prepare_case(history, evidence, case)
+    chinese = pd.Timestamp(case["base_date"]).strftime("%Y年%m月%d日 ") + suffix
+    case.update(source_time=chinese, timestamp_policy="displayed_time_archive_assumption")
+    evidence["provenance"]["source_times"] = [
+        {"role": "unspecified", "text": chinese},
+        {"role": "unspecified", "text": case["base_date"] + " 17:30:00"},
+    ]
+    original = deepcopy(evidence)
+    actual = action.prepare_case(history, evidence, case)
+    for old, new in zip(expected, actual, strict=True):
+        pd.testing.assert_frame_equal(old, new)
+    assert evidence == original
+    assert action.validate_case_evidence(evidence, case).source_time == chinese
+
+
+@pytest.mark.parametrize("suffix", ["23:00:01", "17:30+08:00", "", "下午五点半"])
+def test_invalid_or_late_chinese_time_rejected(outlook_inputs, suffix):
+    history, evidence, case = outlook_inputs
+    chinese = pd.Timestamp(case["base_date"]).strftime("%Y年%m月%d日 ") + suffix
+    case.update(source_time=chinese, timestamp_policy="displayed_time_archive_assumption")
+    evidence["provenance"]["source_times"] = [{"role": "unspecified", "text": chinese}]
+    with pytest.raises(ValueError):
+        action.prepare_case(history, evidence, case)

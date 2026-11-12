@@ -1,4 +1,10 @@
-"""将单条已封存的买卖自述接入现有价格对照，区分基金交易与行业股票代理。
+"""将单条已封存的买卖自述或观点标注接入现有价格对照。
+
+EvidenceCase保存共同基金、证据和日期字段；ActionCase保存buy/sell与动作代理。
+OutlookCase复用sentiment.AnnotationInput保存观点方向和逐段语境，核对基金、证据
+及原句绑定。观点运行只消费polarity，其他标注字段随outlook_context保留。
+协议signal_kind选择self_reported_action或annotated_outlook，两种结构分别校验。
+中文年月日与ISO日期均使用标准库按明确格式解析，来源字符串保持原样。
 
 ActionCase 用 Pydantic 保存人工动作判断、原文哈希和日期；validate_case_evidence 核对证据
 关联及来源时间；prepare_case复用experiment.build_features，用基准日前已完成标签训练。
@@ -38,11 +44,12 @@ from pydantic import Field, model_validator
 
 from fund_research import experiment
 from fund_research.models import Evidence, FundCode, Nonempty, Record
+from fund_research.sentiment import AnnotationInput
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-class ActionCase(Record):
+class EvidenceCase(Record):
     fund_code: FundCode
     base_date: date
     target_date: date
@@ -50,16 +57,19 @@ class ActionCase(Record):
     content_sha256: Nonempty
     source_time: Nonempty
     support: Nonempty
+    cutoff_date: date | None = None
+    timestamp_policy: Literal["publication_required", "displayed_time_archive_assumption"] = (
+        "publication_required"
+    )
+
+
+class ActionCase(EvidenceCase):
     action: Literal["buy", "sell"]
     action_scope: Literal["fund_product", "sector_stock_proxy", "tracked_index_proxy"] = (
         "fund_product"
     )
-    cutoff_date: date | None = None
     action_target: Nonempty | None = None
     relation_basis: list[Nonempty] = Field(default_factory=list)
-    timestamp_policy: Literal["publication_required", "displayed_time_archive_assumption"] = (
-        "publication_required"
-    )
 
     @model_validator(mode="after")
     def declared_proxy(self) -> Self:
@@ -88,21 +98,69 @@ class ActionCase(Record):
         )
 
 
+class OutlookCase(EvidenceCase):
+    annotation: AnnotationInput
+    outlook_scope: Literal["fund_product", "sector_stock_proxy", "tracked_index_proxy"]
+    relation_basis: list[Nonempty] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def declared_outlook(self) -> Self:
+        prior.require(
+            self.annotation.evidence_id == str(self.evidence_id)
+            and self.annotation.fund_code == self.fund_code,
+            "观点标注的基金及证据须与案例一致",
+        )
+        prior.require(self.annotation.polarity is not None, "观点方向须已知；中性使用0")
+        prior.require(
+            self.annotation.contexts
+            and all(context.target is not None for context in self.annotation.contexts),
+            "观点标注须包含原句及明确对象的语境",
+        )
+        prior.require(
+            all(item.strip() for item in self.relation_basis)
+            and self.annotation.method_id.strip()
+            and self.annotation.rationale.strip(),
+            "观点方法、理由及关联依据须含有效文字",
+        )
+        return self
+
+    def context(self) -> dict:
+        """交接完整标注、关联范围与档案时间假设。"""
+        return self.model_dump(
+            mode="json",
+            include={
+                "annotation",
+                "outlook_scope",
+                "relation_basis",
+                "timestamp_policy",
+                "cutoff_date",
+            },
+        )
+
+
 def _source_timestamp(text: str) -> pd.Timestamp:
     """仅解析研究协议支持的无时区绝对时刻，不推断相对时间或午夜。"""
-    for separator in (" ", "T"):
+    for date_format in ("%Y-%m-%d ", "%Y-%m-%dT", "%Y年%m月%d日 "):
         for clock in ("%H:%M:%S", "%H:%M"):
             try:
-                return pd.Timestamp(datetime.strptime(text, "%Y-%m-%d" + separator + clock))
+                return pd.Timestamp(datetime.strptime(text, date_format + clock))
             except ValueError:
                 continue
     raise ValueError("来源时间不完整或格式不支持，无法核对截止")
 
 
-def validate_case_evidence(evidence: dict | Evidence, case: dict | ActionCase) -> ActionCase:
+def validate_case_evidence(
+    evidence: dict | Evidence, case: dict | ActionCase | OutlookCase
+) -> ActionCase | OutlookCase:
     """校验证据绑定、原文及日期时间，返回规范化案例。"""
-    case = ActionCase.model_validate(case)
+    if isinstance(case, dict):
+        model = OutlookCase if "annotation" in case else ActionCase
+        case = model.model_validate(case)
+    else:
+        prior.require(isinstance(case, (ActionCase, OutlookCase)), "案例类型须为动作或观点")
     evidence = Evidence.model_validate(evidence)
+    if isinstance(case, OutlookCase):
+        case.annotation.validate_contexts(evidence.content)
     prior.require(case.base_date < case.target_date < date(2026, 1, 1), "目标日期范围非法")
     prior.require(
         str(case.evidence_id) == evidence.evidence_id
@@ -153,7 +211,9 @@ def validate_case_evidence(evidence: dict | Evidence, case: dict | ActionCase) -
     return case
 
 
-def prepare_case(history: pd.DataFrame, evidence: dict | Evidence, case: dict | ActionCase):
+def prepare_case(
+    history: pd.DataFrame, evidence: dict | Evidence, case: dict | ActionCase | OutlookCase
+):
     """校验单例后通过现有特征模块返回训练、目标帧。"""
     case = validate_case_evidence(evidence, case)
     selected = history.loc[
@@ -168,7 +228,11 @@ def prepare_case(history: pd.DataFrame, evidence: dict | Evidence, case: dict | 
         "目标不是该基金下一条净值或缺少基准日",
     )
     prior.require(train.y_up.nunique() == 2, "训练标签不足两类")
-    test["mean_label"] = -1 if case.action == "sell" else 1
+    test["mean_label"] = (
+        case.annotation.polarity
+        if isinstance(case, OutlookCase)
+        else (-1 if case.action == "sell" else 1)
+    )
     return train, test
 
 
@@ -206,25 +270,35 @@ def load_inputs(data_dir):
         ),
         "协议须填写非空字符串blindness及source_scope研究说明",
     )
-    case = ActionCase.model_validate(case)
+    signal_kind = protocol.get("signal_kind")
+    prior.require(
+        signal_kind in {"self_reported_action", "annotated_outlook"}, "协议须声明动作或观点信号"
+    )
+    if signal_kind == "annotated_outlook":
+        prior.require("src/fund_research/sentiment.py" in files, "观点标注须冻结sentiment.py")
+        case = OutlookCase.model_validate(case)
+        scope_key, context_key = "outlook_scope", "outlook_context"
+    else:
+        case = ActionCase.model_validate(case)
+        scope_key, context_key = "action_scope", "action_context"
     context = case.context()
     prior.require(
-        protocol.get("action_scope", "fund_product") == context["action_scope"]
+        protocol.get(scope_key, "fund_product" if isinstance(case, ActionCase) else None)
+        == context[scope_key]
         and protocol.get("timestamp_policy", "publication_required") == context["timestamp_policy"]
         and protocol.get("cutoff_date") == context["cutoff_date"],
-        "协议与案例的动作范围或时间口径不一致",
+        "协议与案例的信号范围或时间口径不一致",
     )
     prior.require(
         protocol["selection_closed"] is True
         and protocol["max_compute_seconds"] == 120
-        and protocol["probability_step"] == 0.1
-        and protocol["signal_kind"] == "self_reported_action",
+        and protocol["probability_step"] == 0.1,
         "协议未封存或候选参数改变",
     )
     prior.require({protocol["nav_path"], protocol["evidence_path"]} <= files.keys(), "缺少数据冻结")
     evidence = Evidence.model_validate_json(files[protocol["evidence_path"]])
     validate_case_evidence(evidence, case)
-    protocol = {**protocol, "fund_code": case.fund_code, "action_context": context}
+    protocol = {**protocol, "fund_code": case.fund_code, context_key: context}
     return files[protocol["nav_path"]], evidence, case, protocol, freeze
 
 
@@ -234,6 +308,7 @@ def preflight(data_dir):
     return {
         "status": "inputs_validated",
         "method_id": freeze["method_id"],
+        "signal_kind": protocol["signal_kind"],
         "case": case.model_dump(mode="json"),
         "evidence_id": evidence.evidence_id,
         "files": freeze["files"],
@@ -252,28 +327,37 @@ def load_samples(data_dir):
 
 
 def evaluate(inputs):
-    """原样复用训练及评分，补充动作口径，避免把动作方向误称为情绪判断。"""
+    """复用原训练及评分，分别交接动作语境或观点标注。"""
     result = probe.evaluate(inputs)
-    result["signal_kind"] = "self_reported_action"
-    result["action_context"] = inputs[2]["action_context"]
-    if result["action_context"]["timestamp_policy"] == "displayed_time_archive_assumption":
+    result["signal_kind"] = inputs[2].get("signal_kind", "self_reported_action")
+    context_key = (
+        "outlook_context" if result["signal_kind"] == "annotated_outlook" else "action_context"
+    )
+    context = inputs[2][context_key]
+    result[context_key] = context
+    if context["timestamp_policy"] == "displayed_time_archive_assumption":
         result["point_in_time_status"] = "displayed_time_archive_assumption"
     result["declared_source_time_role"] = (
-        "publication"
-        if result["action_context"]["timestamp_policy"] == "publication_required"
-        else "unspecified"
+        "publication" if context["timestamp_policy"] == "publication_required" else "unspecified"
     )
     result["historical_availability_verified"] = False
     result["decision"] = (
         "No promotion: one retrospectively selected self-reported action, not a sentiment or "
         "panic label; uncalibrated probability step and nonblind archive assumptions."
     )
+    if context_key == "outlook_context":
+        result["annotation_field_used"] = "polarity"
+        result["annotation_method_status"] = "caller_supplied_reference"
+        result["decision"] = (
+            "Single retrospectively selected outlook under explicit archive assumptions. "
+            "The fixed probability adjustment is a development candidate; adoption awaits broader evidence."
+        )
     return result
 
 
 def main(argv=None):
     """解析标准库CLI；预检输出JSON，运行结果由共享运行器独占保存。"""
-    parser = argparse.ArgumentParser(description="冻结动作案例预检与研究运行")
+    parser = argparse.ArgumentParser(description="冻结动作或观点案例预检与研究运行")
     parser.add_argument("command", choices=("preflight", "run"))
     parser.add_argument("--data-dir", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -284,7 +368,7 @@ def main(argv=None):
             data_dir=args.data_dir,
             loader=lambda: load_samples(args.data_dir),
             evaluator=evaluate,
-            task_name="self_reported_action_case",
+            task_name="investment_signal_case",
             max_seconds=120,
         )
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))

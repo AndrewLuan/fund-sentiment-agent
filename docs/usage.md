@@ -743,7 +743,7 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 
 当原帖明确自述买卖、但未给出可判断的后市情绪时，可用研究模块 `autoresearch/classic-261028-2237/run_action_case_research.py` 检查动作信号。`ActionCase` 保存基金、基准／目标日、证据ID、原文哈希、来源时间、支持片段和人工声明的 `buy/sell`。买入映射为+1，卖出为−1；这是动作方向，不是恐慌或情绪标注。文字包含支持片段与已有基金标签只证明输入绑定，不能认证语义、成交或基金归属。
 
-`prepare_case(history, evidence, case)` 用已有价格特征模块构造训练和单例目标；训练标签日期严格早于基准日，并要求目标是该基金下一条净值。当前研究约定为2026年前、基准日23:00截止；默认首发口径要求所选时间绑定 `publication`，且所有明确首发时间解析后相同。日期时间仅接受 `YYYY-MM-DD HH:MM[:SS]` 或以 `T` 分隔的同类无时区格式；不补午夜、不推断相对时间或时区。首发须同日且不晚于截止；全部 `modification` 时间须能解析并位于首发至截止之间，包含端点。修改时间缺失格式、早于首发或晚于截止均拒绝。
+`prepare_case(history, evidence, case)` 用已有价格特征模块构造训练和单例目标。训练标签日期严格早于基准日，目标须为该基金下一条净值。当前研究约定为2026年前、观察截止日23:00截止。默认首发口径要求所选时间绑定 `publication`，且所有明确首发时间解析后相同。日期时间接受 `YYYY-MM-DD HH:MM[:SS]`、以 `T` 分隔的同类格式及 `YYYY年MM月DD日 HH:MM[:SS]`，使用明确到分钟或秒的无时区值。首发属于截止日，时刻截至23:00。全部 `modification` 时间须能解析并位于首发至截止之间，包含端点。
 
 `unknown/unspecified` 仍作为原始元数据保留，但不能用作首发。无修改记录不表示网页从未修改；实际时区及历史版本可用性仍需协议声明为档案假设。未读搜索摘要、缺失时间、错误基金关联或哈希会拒绝。这些检查不把回顾文章中的年份当作发布时间，也不能认证作者自述发生于当时。
 
@@ -770,6 +770,18 @@ V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=.
 时间检查更新后，旧动作实验冻结的源码哈希与当前入口不同是预期行为；保留旧冻结和结果，不重新绑定或覆盖。早期 `run_small_window_sentiment.py` 的专用加载器未增加此检查，仅保留为原实验实现，不能据此宣称新来源已通过时间核验；动作入口只复用其评价函数。
 
 已完成动作案例可按[累计回顾协议](../config/action-case-review.toml)整理原结果、案例、协议及冻结清单。先核验逐例五项原始分数，再用现有 `experiment._metrics` 按目标日期等权汇总，使用 `probability_contrast` 比较概率列。固定±0.1对照由原价格概率在本次回顾中派生，保留其生成身份。报告同时包含逐例差值、移除单例后的汇总、买卖方向及目标涨跌构成；数据目录为 `data/research/action-case-review/`。
+
+## 研究单条观点方向
+
+同一 `run_action_case_research.py` 入口现在也接收 `signal_kind="annotated_outlook"`。协议以该字段选择 `OutlookCase`，并显式填写 `outlook_scope`。取值为 `fund_product`、`sector_stock_proxy` 或 `tracked_index_proxy`。案例保存共同的基金、基准日、目标日、证据ID、原文哈希、来源时间、支持片段及时间假设，另附 `annotation` 和 `relation_basis`。
+
+`annotation` 直接采用现有 `AnnotationInput`，包含基金、证据、方法引用、`polarity`、`panic_level`、`relevance`、理由及逐段 `contexts`。本入口要求 `polarity` 为−1至1之间的已知数值；0表示明确中性。`contexts` 至少包含一段，每段填写原句和对象，原句在绑定证据中逐字核对。基金及证据身份须与案例一致，关联依据须含有效文字。人工语义判断和方法登记状态由研究记录说明。
+
+价格修正只采用 `polarity`，计算价格概率±0.1×方向并裁剪到[0,1]。完整标注随 `outlook_context` 保存，`annotation_field_used` 显示实际使用的字段，`annotation_method_status="caller_supplied_reference"` 说明方法引用的核验层次。中性值产生原价格概率，其他标注字段继续作为解释材料保存。
+
+新冻结清单同时绑定 `src/fund_research/sentiment.py`，其余输入使用与动作案例相同的哈希读取、元数据预检、相邻净值检查、严格训练截止和120秒共享运行器。用相同的 `preflight --data-dir ...` 和 `run --data-dir ...` 命令执行，任务名为 `investment_signal_case`，结果的 `signal_kind` 区分观点与动作。
+
+来源时间还支持 `YYYY年MM月DD日 HH:MM[:SS]`。原中文字符串与显式规范化字符串若同时存在，入口分别解析并核对同一时刻，保留原始值和时间角色。日期缺时分、相对时间及带时区字符串继续触发输入错误。历史显示时间采用 `displayed_time_archive_assumption` 时，原文版本和真实可用性保持待核验。
 
 ## 检查已审阅的风险表达案例
 
