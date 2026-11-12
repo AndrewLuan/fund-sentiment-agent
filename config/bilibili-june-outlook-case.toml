@@ -1,0 +1,37 @@
+# 将本轮发现的白酒回避观点另立为新平台单例，沿用原概率修正与价格模型。
+[selection]
+source = "data/research/june-cross-platform-discovery/community-video/message-1-excerpt.json"
+review = "data/research/june-cross-platform-discovery/community-video/review-amendment.json"
+url = "https://www.bilibili.com/opus/1074881261685702691"
+actor = "少然说财经"
+fund_code = "161725"
+base_date = "2025-06-05"
+target_date = "2025-06-06"
+source_time = "2025-06-05 14:08"
+cutoff = "2025-06-05 23:00:00 Asia/Shanghai"
+support = "白酒还是老样子，别人上涨它不涨，近期不能碰。"
+label = -1
+meaning = "A creator advises avoiding new liquor-sector exposure in the near term. The negative label describes the sector outlook. Actual liquor holdings, executed trades and urgent exit intent remain unknown."
+scope = "sector_stock_proxy"
+relation_basis = "config/research-fund-identities.json: 161725, dated 2024-05-24, with its bound PDF."
+selection_history = "Selected in a topic-first cross-platform batch, then classified as other_date for the June 9-13 window. This separate case retains the original batch decision. Financial targets are fixed here before NAV parsing for this case."
+
+[evaluation]
+output = "data/research/bilibili-june-outlook-case/"
+nav_path = "data/research/initial-cohort/nav.csv"
+nav_last_date_allowed = "2025-06-06"
+entrypoint = "autoresearch/classic-261028-2237/run_small_window_sentiment.py"
+max_compute_seconds = 120
+probability_step = 0.1
+training = "Reuse the original price pipeline. Training target dates are strictly earlier than 2025-06-05. Verify that June 6 is the adjacent target NAV after June 5."
+candidates = ["price_only", "price_plus_directional", "price_plus_contrarian", "training_up_frequency", "constant_half"]
+controls = "Derive price_minus_0.1 and price_plus_0.1 from the saved price probability, clip to [0,1]. With label -1, directional equals the minus control and contrarian equals the plus control."
+freeze = "Create exclusive evidence, labels, protocol, execution wrapper and run-freeze files. Include method_id, blindness, source_scope and all shared source hashes. Validate Evidence and metadata before NAV parsing. Keep every preparation failure and amendment."
+execution = "Reuse the existing loader and evaluator through run_attitude_research.main. One fit with a 120-second compute budget. Prepare and review frozen input metadata before fitting. Independently check label direction, probabilities and all five Brier scores."
+
+[interpretation]
+status = "development_reuse"
+availability = "Current retrieval of an old page. Use the displayed minute as archive availability assumption, retain its unspecified role, and keep historical version verification pending."
+blindness = "Adaptive archival development. Search snippets exposed later financial context. Prior project historical results may also have used these dates."
+decision = "Store the new-platform case and all candidate outcomes. Method adoption awaits broader dates and sources."
+protected_state = "Existing collection records, predictions, ledgers, paper accounts and paused schedules retain their current state."
