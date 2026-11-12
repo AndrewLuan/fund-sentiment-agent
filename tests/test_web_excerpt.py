@@ -2,6 +2,7 @@
 
 复用真实入口及合成多来源返回，检查错误块、重复来源、CRLF、空行和重复正文。
 行内编号保持原样，不被解析器删除或解释成新的来源。
+方括号页面引用复用同一草稿、分页与摘录链路，核对原串拼接和跨来源行号隔离。
 缺失行、重复行号、倒序、不明续行与搜索摘要均不得静默形成证据。
 """
 
@@ -10,7 +11,7 @@ from hashlib import sha256
 
 import pytest
 
-from fund_research.web_capture import extract_web_excerpt
+from fund_research.web_capture import extract_web_excerpt, prepare_web_capture, read_web_source
 
 SEP = "-" * 80 + "\n"
 
@@ -32,6 +33,30 @@ def extract(raw, **kwargs):
     return extract_web_excerpt(
         capture(raw), **dict(source_index=0, start_line=0, end_line=1, outcome="completed") | kwargs
     )
+
+
+def test_bracket_page_format_flows_through_capture_pagination_and_excerpt():
+    selected = block("L0: 原句😀\nL1: 【0†普通网页链接†example.org】").replace(
+        "\ue200cite\ue202source\ue201", "【turn123view0】"
+    )
+    raw = SEP.join([block("L0: 另一条消息"), selected]).replace("\n", "\r\n")
+    payload = capture(raw)
+    before = deepcopy(payload)
+    draft = prepare_web_capture(payload, outcome="completed")
+    assert draft["search_run"]["raw_response"] == raw
+    assert draft["inspection"]["source_count"] == 2
+    pieces, offset = [], 0
+    while offset is not None:
+        page = read_web_source(payload, source_index=1, start_character=offset, max_characters=23)
+        pieces.append(page["content"])
+        offset = page["next_start_character"]
+    assert "".join(pieces) == selected.replace("\n", "\r\n")
+    excerpt = extract_web_excerpt(
+        payload, source_index=1, start_line=0, end_line=2, outcome="completed"
+    )
+    assert excerpt["content"] == "原句😀\n【0†普通网页链接†example.org】"
+    assert excerpt["source_fragment_sha256"] == sha256("".join(pieces).encode()).hexdigest()
+    assert payload == before
 
 
 def test_source_mapping_preserves_duplicate_url_content_blanks_and_raw_hash():

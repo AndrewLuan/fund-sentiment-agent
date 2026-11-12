@@ -11,6 +11,8 @@ CLI 测试读取临时 JSON 并确认没有创建研究账本，覆盖格式错�
 正文尾横线与工具分隔符相连时，检查唯一来源头、原正文/区间/哈希与解释记录；
 多处长横线仍可能造成歧义，不能通过选择最后一处隐藏候选。
 空搜索只识别完整两行工具提示；原串、哈希与清单审计保持，残缺及正文同文不误判。
+方括号页面引用测试覆盖新旧格式混合、重复、CRLF与Unicode偏移，保留正文普通链接。
+未知方括号编号、残缺、标题或正文位置以及多个分隔符均验证为格式错误。
 """
 
 import json
@@ -31,6 +33,57 @@ EMPTY_SEARCH = "Empty search results\nNo results were found for the provided que
 
 def block(title="标题", url="https://example.org/a", body="L0: 正文", ref="sample0"):
     return f"{title} ({url})\n\ue200cite\ue202{ref}\ue201 [wordlim: 200]\n{body}"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_bracket_page_headers_preserve_mixed_sources_and_offsets(newline):
+    bracket = block(title="标题😀", body="L0: 正文【0†普通链接†example.org】").replace(
+        "\ue200cite\ue202sample0\ue201", "【turn123view45】"
+    )
+    pieces = [bracket, block(ref="old1"), bracket]
+    raw = SEP.join(pieces).replace("\n", newline)
+    supplied = [
+        {"url": "https://example.org/a", "title": name} for name in ["标题😀", "标题", "标题😀"]
+    ]
+    result = inspect_web_response(raw, results=supplied)
+    assert result["source_count"] == 3
+    assert result["results_audit"]["matches"] is True
+    for source, piece in zip(result["sources"], pieces, strict=True):
+        original = piece.replace("\n", newline)
+        assert raw[slice(*source["raw_character_span"])] == original
+        assert source["raw_block_sha256"] == sha256(original.encode()).hexdigest()
+    assert result["raw_response_sha256"] == sha256(raw.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "【turn123view0",
+        "【turn123search0】",
+        "【turn123view】",
+        "【turnabcview0】",
+        "【turn123VIEW0】",
+    ],
+)
+def test_unknown_bracket_headers_fail_alone_and_after_valid_source(marker):
+    invalid = block().replace("\ue200cite\ue202sample0\ue201", marker)
+    for raw in (invalid, SEP.join([block(), invalid])):
+        with pytest.raises(ValueError):
+            inspect_web_response(raw)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        block(title="题【turn123view0】"),
+        block(body="L0: 正文【turn123view0】"),
+        block(body="【turn123view0】\nL0: 模糊来源"),
+        block() + SEP + SEP + block().replace("\ue200cite\ue202sample0\ue201", "【turn123view0】"),
+    ],
+)
+def test_bracket_markers_require_unambiguous_source_position(raw):
+    with pytest.raises(ValueError):
+        inspect_web_response(raw)
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])

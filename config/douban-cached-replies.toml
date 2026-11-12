@@ -1,0 +1,23 @@
+# 对已保存页面中的两条后续回复另立审阅，保留原批次前三消息选择。
+[selection]
+source = "data/research/dated-outlook-followup/community/open1.json"
+discovery = "data/research/dated-outlook-followup/community/body-review-supplement.json"
+url = "https://www.douban.com/group/topic/319044538/?_spm_id=NDYzNTI2Nzk"
+author = "三日坊主"
+reply_dates = ["2025-03-01", "2025-11-01"]
+selection_history = "The later replies were observed while reading the saved page through its returned end. This separate review fixes those two displayed reply dates before reading any NAV labels. Preserve the original first-three-message selection and all previous records."
+output = "data/research/douban-cached-replies/"
+
+[review]
+method = "Reuse extract_web_excerpt and source pagination on the existing capture. Retain the full visible author/date/body of each selected reply, exact line intervals and raw hashes."
+fields = "Source date text and role; stated index or fund; actual, planned or conditional action; direction and exact support; reported execution timing; motivation; outlook and horizon; separate objects within the reply."
+relation = "Use the existing fund identity documents and the 2024-11-22 000051 product PDF from index-buy-case/preparation for a pre-March index relation. Preserve available document dates and version assumptions."
+decision = "Return action and outlook eligibility separately, including unresolved cases. Financial dates, candidate parameters and any later fitting require a separate frozen evaluation protocol."
+
+[execution]
+search_calls = 0
+open_calls = 0
+nav_reads = 0
+model_fits = 0
+runtime = "Codex native gpt-6.1-terra, medium; existing parsing tools."
+files = "Exclusive new artifacts in the output directory. Bind this protocol, input capture and reused source versions before extraction. Preserve old selections, captures, forecasts, accounts and paused schedules."

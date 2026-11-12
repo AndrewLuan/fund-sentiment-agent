@@ -1,0 +1,42 @@
+# 复用已发现的日期明确网页，并用两个小查询扩展个人投资观点。
+[scope]
+question = "Which readable dated outlooks and investment motives can broaden the existing action and outlook cases?"
+fund_codes = ["000001", "000051", "110022", "161725"]
+status = "adaptive_archival_development"
+output = "data/research/dated-outlook-followup/"
+selection_history = "The media URLs were identified in a completed search-fragment review. Community queries are fixed before this batch. Source selection and financial evaluation remain separate recorded stages."
+
+[budget]
+search_calls = 2
+initial_opens = 6
+head_supplements = 2
+allocation = "Media: zero searches, two fixed opens, one optional head supplement. Community: two single-query searches, two eligible positions per query, one optional head supplement. Remaining capacity stays unused."
+
+[media]
+directory = "data/research/dated-outlook-followup/media"
+source_window = ["2025-06-09", "2025-06-13"]
+discovery = "data/research/june-cross-platform-discovery/media-web/search-review-supplement.json"
+urls = ["https://finance.sina.com.cn/roll/2025-06-10/doc-inezraiw5460796.shtml", "https://finance.sina.com.cn/money/fund/jjh/2025-06-10/doc-inezqruh0233832.shtml"]
+original_query = 1
+original_source_indexes = [3, 5]
+
+[community]
+directory = "data/research/dated-outlook-followup/community"
+source_window = ["2025-01-01", "2025-12-31"]
+queries = ["site:douban.com/group/topic/ 2025 沪深300 定投", "2025 沪深300 投资记录 心态"]
+selection = "Read saved sources in their returned order until two eligible URL positions are identified per query, or the saved return ends. A position is eligible when its fragment plausibly contains a personal investment experience or authored outlook about China-equity funds or their securities, with an explicit full-date or date-shaped URL clue in 2025. Retain positive, negative, neutral and unresolved directions."
+audit = "Before each open, freeze the selected indexes, all preceding skipped reasons and the actually reviewed source-index range. Obtain the total source count from the existing source inspector. Preserve the complete raw return; mark later unread fragments as pending review. Repeated URLs and expressions remain separate returned positions."
+
+[review]
+messages = "Read each selected visible page return through its end using existing pagination. Preserve the first three native author/reply messages in page order, then assess each message date. Treat a media article as one authored message and retain its attributed speakers."
+fields = "URL, author and actor type, exact date text and role, discussed object, outlook direction and horizon with exact quotes, stated actions and their reasons, actual-versus-planned status, source date eligibility, relation basis and unknowns."
+supplement = "Each worker may use one separately captured head supplement for the first readable selected page whose missing beginning prevents first-message identification."
+interpretation = "Keep original quotes, entity distinctions, stated horizons and conditional language. Preserve unknown fields explicitly. A source-date clue becomes a dated message only after the relevant page text is checked."
+
+[execution]
+capture = "Use existing Codex browsing and project web_capture/web_response helpers. Save actual parameters, start/end times and full tool returns before inspection. Validate Unicode and newlines with a synthetic transfer sample before network calls."
+files = "Freeze this protocol in the worker directory before network activity. Create new artifacts exclusively; append separately named amendments that reference originals. Use the existing .venv/bin/fund-research or .venv/bin/python entry."
+runtime = "Codex native gpt-6.1-terra, medium. Preserve raw captures and existing records. Additional LLM APIs and nested Agent CLIs remain disabled."
+reads = "Project instructions, relevant source helpers, fund identity documents, assigned source discovery and public page returns. Keep historical price text in the returned pages and record incidental later-outcome exposure."
+protected_state = "Existing NAV datasets, model results, formal ledgers, paper accounts and paused schedules retain their state. This collection performs zero financial-label reads, model fits or new forecasts."
+report = "Return actual call counts, total source blocks, inspected ranges, selected positions, readable messages by date status, all failures and artifact hashes. Report actual returned domains and authored-message types."

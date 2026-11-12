@@ -1,0 +1,38 @@
+# 用新发现的周末回复检验沪深300加仓自述，直接复用已验证的案例入口。
+[selection]
+source = "data/research/douban-cached-replies/2025-03-01-excerpt.json"
+review = "data/research/douban-cached-replies/review.json"
+fund_code = "000051"
+base_date = "2025-02-28"
+cutoff_date = "2025-03-01"
+target_date = "2025-03-03"
+source_time = "2025-03-01 21:21:31"
+action = "buy"
+action_scope = "tracked_index_proxy"
+action_target = "沪深300敞口，具体产品未知"
+support = "在中间加了一些沪深300和香港证券还有标普500"
+timestamp_policy = "displayed_time_archive_assumption"
+meaning = "The author reports increasing CSI300 exposure alongside two other assets. Execution date, time and exact product remain unknown. The signal is the availability of that reported increase. Planned future overall equity allocation remains a separate statement."
+relation = "The saved 2024-11-22 000051 product document states its CSI300 target index. Treat the named CSI300 exposure as an index proxy, with historical document-version completeness pending."
+relation_pdf = "data/research/index-buy-case/preparation/000051-20241122.pdf"
+selection_history = "Reply discovered during full reading of a saved page, then selected in the separate cached-replies protocol. The original first-three-message selection remains preserved. Financial dates are fixed before this case parses NAV."
+
+[evaluation]
+output = "data/research/douban-index-action-case/"
+nav_path = "data/research/initial-cohort/nav.csv"
+entrypoint = "autoresearch/classic-261028-2237/run_action_case_research.py"
+signal_kind = "self_reported_action"
+max_compute_seconds = 120
+probability_step = 0.1
+candidates = ["price_only", "price_plus_directional", "price_plus_contrarian", "training_up_frequency", "constant_half"]
+training = "Original price model. Train on 000051 targets strictly earlier than 2025-02-28. Require March 3 to be the adjacent NAV after February 28."
+controls = "For this buy, directional equals clipped price + 0.1, contrarian equals clipped price - 0.1. Independently verify both constant controls and all five Brier scores."
+execution = "Freeze Evidence, ActionCase, protocol, method identity and all input/code hashes. Run existing preflight CLI, then one existing run CLI fit with the 120-second budget. Save all command times, outputs and failures."
+
+[interpretation]
+status = "development_reuse"
+blindness = "Adaptive retrospective source selection; previous historical project work may have exposed these dates, and the source contains historical price context."
+source_scope = "A single personal reply reporting a CSI300 purchase; other assets and future allocation plans retain their own identities."
+availability = "Displayed time remains unspecified. Current page version is used under an explicit archive assumption; original execution and edit history remain unknown."
+decision = "Add one dated source case and its failures or successes. Method adoption awaits broader comparisons."
+protected_state = "Existing captures, predictions, ledgers, paper accounts and paused schedules retain their state."
