@@ -769,6 +769,8 @@ result = count_lexicon_texts(
 
 V2EX当前页面使用 `discussion_html.extract_v2ex_page(raw_html, source_url=...)`。它沿用正文、引用、图片与重复保留方式，校验主题URL与页面 `topic_<id>_votes` 标记，返回主帖及回复DOM ID。作者取各帖自己的元数据位置；`source_times` 同时保留可见的相对日期和 `title` 中的完整时间文字，不把相邻回复时间或当前时钟当作发帖时间。附言暂保存在 `unparsed_supplement_html` 并使状态为 `partial`，不混入较早的主帖正文。缺失、空白正文或元数据异常也返回诊断，不能把缺失解释为中性。两份当前真实页面的核验见 `data/research/current-discussion-pilot/verification.json`；此入口不访问网络、不补历史版本、不自动入库或标注。
 
+V2EX 回复支持正文同级元数据和双层 `flex-one-row` 头部。作者与时间从同一候选容器读取；多个候选或重复字段返回结构错误并保留正文。2026-11-13 保存页面的19条回复已通过本地复解析恢复作者和时间，原内容及顺序保持一致，记录位于 `data/research/current-community-context/gold/reparse/`。
+
 其后按[独立抽样协议](../config/market-risk-cross-source-annotation.toml)完成42条源文本标注，保存在 `data/research/market-risk-cross-source/annotation/`。每行绑定来源页、原块序号、帖子ID、显示日期与正文哈希，包含风险渠道、资产说明、时态和退出方向；旧标签不覆盖。它们是开发语义材料，未成为历史快照或基金特征。`transfer-feasibility.json` 只记录跨社区分类的数量和复用方案，尚不是可执行训练协议。
 
 ### 检验风险表达分类的跨社区迁移

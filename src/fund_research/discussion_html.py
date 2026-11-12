@@ -12,6 +12,8 @@ _one 要求结构唯一；_post 保存每个 DOM 片段、正文、引用区域�
 历史版本；本模块不自动采纳文本、生成舆情分数或接入预测。
 extract_v2ex_page 校验URL与topic votes标记，_v2ex_post从各帖自身的元数据容器
 读取作者和时间，保留可见相对时间及title属性的完整时间，不自动换算发布时间。
+_v2ex_reply_metadata 支持正文同级及双层flex-one-row两种已核验结构，要求作者与
+时间位于同一候选容器；多个候选返回结构错误，原正文与片段继续保存。
 V2EX附言暂不解析，保留原片段并返回partial；缺失正文、身份或时间也明确报错，
 不从相邻帖子、回复计数或当前时钟补齐。两种入口共用BeautifulSoup和原文适配。
 """
@@ -136,6 +138,19 @@ def extract_jisilu_page(raw_html: str, *, source_url: str) -> dict:
     }
 
 
+def _v2ex_reply_metadata(body):
+    """在当前回复的已知元数据位置中选择唯一容器。"""
+    candidates = [body.parent, *body.parent.select(":scope > .flex-one-row > .flex-one-row")]
+    metadata = [
+        node
+        for node in candidates
+        if node.select(':scope > strong > a[href^="/member/"], :scope > span.ago')
+    ]
+    if len(metadata) != 1:
+        raise ValueError(f"expected one reply metadata container, found {len(metadata)}")
+    return metadata[0]
+
+
 def _v2ex_post(node, *, kind, post_id):
     fragment = str(node)
     result = {
@@ -164,7 +179,7 @@ def _v2ex_post(node, *, kind, post_id):
             author = _one(metadata, ':scope > a[href^="/member/"]')
             time_selector = ":scope > span[title]"
         else:
-            metadata = body.parent
+            metadata = _v2ex_reply_metadata(body)
             author = _one(metadata, ':scope > strong > a[href^="/member/"]')
             time_selector = ":scope > span.ago[title]"
         result["author"] = {

@@ -1,0 +1,40 @@
+# 按投资对象分配小批次，保留作者观点、来源表示和时间证据。
+[scope]
+fund_codes = ["003096", "022653", "023520"]
+preferred_window = ["2026-11-09", "2026-11-13"]
+output = "data/research/current-community-context/"
+purpose = "Discover authored short discussions through question, community and video-description entry points; assess source usability and exact investment object before proposing sentiment features."
+
+[budget]
+search_calls = 6
+open_positions = 6
+ordinary_http_requests = 3
+http_timeout_seconds = 15
+max_body_bytes = 1048576
+
+[[workers]]
+name = "medical"
+fund_code = "003096"
+queries = ["医疗基金 最近 怎么看 site:zhihu.com", "医疗 投资 site:jisilu.cn/question"]
+
+[[workers]]
+name = "gold"
+fund_code = "022653"
+queries = ["黄金 基金 site:v2ex.com/t", "黄金 持仓 site:jisilu.cn/question"]
+
+[[workers]]
+name = "ai"
+fund_code = "023520"
+queries = ["科创人工智能 ETF 怎么看 site:zhihu.com", "科创人工智能 ETF site:bilibili.com"]
+
+[selection]
+search = "Two separate queries per worker. Read saved fragments in original order through the first plausible authored discussion per query or the end. Freeze source position, exact stable URL and reason before opening. Retain every returned fragment and reviewed index range."
+page = "One open position per query, up to two per worker. Prefer stable authored discussion URLs. For a list, use a stable link explicitly present in the saved fragment. Read the full returned scope and retain the main authored text and first two visible replies separately. Video descriptions may provide creator statements; state their scope."
+http = "At most one ordinary requests read per worker, of the first selected URL when useful. trust_env=False, stream=True, allow_redirects=False, caller retries=0. Save bytes/status/decoding. Authentication, CAPTCHA or WAF ends that path."
+semantics = "Record declared author, exact displayed time, actual fetch time, quoted speaker, investment object, action/outlook, conditions and horizon. Classify direct share/family/index/sector proxy/unknown. Classify current-window eligibility using source time evidence; retain older and undated sources for availability analysis."
+interpretation = "Search snippets, rewritten summaries, list metadata, original text and visible replies retain separate representation labels. Preserve repeated expressions and query selection effects. The collected set describes observed sources and declared accounts."
+
+[execution]
+runtime = "Three Codex native gpt-6.1-terra medium workers with exclusive output directories"
+capture = "Freeze protocol and reused helper hashes before calls. Save exact provider, parameters, started_at, completed_at and full returns immediately. Reuse prepare_web_capture, read_web_source, extract_web_excerpt and existing forum adapters as applicable."
+state = "Writes confined to each worker directory. Financial APIs, fitting, scoring, formal ledgers, predictions, orders, accounts, schedules, external LLM and nested agent CLI calls have allowance zero."
