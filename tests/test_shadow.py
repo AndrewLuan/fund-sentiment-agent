@@ -1,7 +1,7 @@
 """使用临时 SQLite 和合成数据检查影子账户的身份、时间及主账户隔离。"""
 
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 import pytest
 
@@ -44,8 +44,6 @@ def test_buy_retries_and_separate_database(tmp_path):
         shadow.create_buy("s2", **dict(args, cutoff="2026-11-03T11:00:00+00:00"))
     with pytest.raises(ValueError):
         shadow.create_buy("s2", **dict(args, cutoff="2026-11-03T13:00:00"))
-    with pytest.raises(NotImplementedError):
-        shadow.create_sell()
     now[0] = datetime(2026, 11, 4, 13, tzinfo=timezone.utc)
     rows = [dict(fund_code="f", nav_date="2026-11-04", nav="1", observed_at=now[0].isoformat())]
     shadow.advance(iter(rows))
@@ -101,3 +99,148 @@ def test_deadline_and_recovery(tmp_path, monkeypatch):
     assert shadow.create_buy("done", **args)["order_id"] == order["order_id"]
     with pytest.raises(ValueError):
         shadow.create_buy("late", **args)
+
+
+def test_sell_initial_holding_and_dividend_reconstruction(tmp_path):
+    now = [datetime(2026, 11, 3, 6, tzinfo=timezone.utc)]
+    store = ShadowStore(tmp_path / "shadow.db", lambda: now[0])
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate="0",
+        redemption_fee_bands=[dict(fee_rate="0.01")],
+        confirmation_sessions=1,
+        redemption_payment_sessions=1,
+    )
+    args = dict(
+        advice_id="sell-advice",
+        fund_code="f",
+        execution_date="2026-11-04",
+        cutoff="2026-11-03T13:00:00+00:00",
+        units="10",
+        cost="9",
+        confirm_date="2026-10-01",
+        available_date="2026-10-02",
+        nav_observation=dict(
+            fund_code="f", nav_date="2026-11-02", nav="1", observed_at="2026-11-02T10:00:00+00:00"
+        ),
+        nav_source="synthetic-source",
+        rules=rules,
+        probability=0.4,
+        distribution_mode="cash",
+    )
+    order = store.create_sell("sell", **args)
+    assert store.create_sell("sell", **args)["order_id"] == order["order_id"]
+    with pytest.raises(ValueError, match="assumptions"):
+        store.create_sell("sell", **dict(args, cost="10"))
+    now[0] = datetime(2026, 11, 3, 8, tzinfo=timezone.utc)
+    assert store.paper.confirmed_units_at("sell", "f", "2026-11-03")["units_exact"] == "10"
+    event = dict(
+        event_id="synthetic",
+        fund_code="f",
+        source_url="https://example.org/dividend",
+        source_sha256="a" * 64,
+        observed_at=now[0].isoformat(),
+        record_date="2026-11-03",
+        ex_date="2026-11-04",
+        payment_date="2026-11-05",
+        amount_per_unit="0.1",
+        entitlement_basis="confirmation_date_no_share_conversions",
+        payment_basis="simulated_payment_date_close",
+        rounding_basis="exact_decimal_no_channel_rounding",
+    )
+    dividend = store.paper.register_cash_dividend("sell", event)
+    assert dividend["lot_entitlement"]["lots"] == [
+        {"source_type": "initial_holding", "initial_holding_id": "sell", "units_exact": "10"}
+    ]
+    with pytest.raises(ValueError, match="earlier dividend"):
+        store.paper.confirmed_units_at("sell", "f", "2026-11-02")
+    now[0] = datetime(2026, 11, 4, 13, tzinfo=timezone.utc)
+    rows = [dict(fund_code="f", nav_date="2026-11-04", nav="2", observed_at=now[0].isoformat())]
+    with localcontext() as context:
+        context.prec = 3
+        store.advance(rows)
+    executed = store.report("sell", rows)["orders"][0]
+    assert Decimal(executed["proceeds"]) == Decimal("19.8")
+    allocation = executed["allocations"][0]
+    assert allocation["buy_order_id"] is None and allocation["initial_holding_id"] == "sell"
+    assert Decimal(allocation["allocated_cost_exact"]) == Decimal("9")
+    assert Decimal(allocation["price_pnl_before_distributions_exact"]) == Decimal("10.8")
+    now[0] = datetime(2026, 11, 5, 13, tzinfo=timezone.utc)
+    store.advance(rows)
+    assert store.report("sell", rows)["orders"][0]["status"] == "paid"
+    assert store.create_sell("sell", **args)["order_id"] == order["order_id"]
+
+
+def test_sell_rejects_future_nav_and_late_submission(tmp_path, monkeypatch):
+    now = [datetime(2026, 11, 3, 6, tzinfo=timezone.utc)]
+    store = ShadowStore(tmp_path / "shadow.db", lambda: now[0])
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate="0",
+        redemption_fee_bands=[dict(fee_rate="0")],
+        confirmation_sessions=1,
+        redemption_payment_sessions=1,
+    )
+    args = dict(
+        advice_id="a",
+        fund_code="f",
+        execution_date="2026-11-04",
+        cutoff="2026-11-03T07:00:00+00:00",
+        units="10",
+        cost="9",
+        confirm_date="2026-10-01",
+        available_date="2026-10-02",
+        nav_observation=dict(
+            fund_code="f", nav_date="2026-11-03", nav="1", observed_at="2026-11-03T06:30:00+00:00"
+        ),
+        nav_source="synthetic",
+        rules=rules,
+        probability=0.4,
+    )
+    with pytest.raises(ValueError, match="observation"):
+        store.create_sell("future", **args)
+    args["nav_observation"]["observed_at"] = "2026-11-03T05:00:00+00:00"
+    original = store.paper.submit_order
+
+    def delayed(*pos, **kw):
+        now[0] = datetime(2026, 11, 3, 8, tzinfo=timezone.utc)
+        return original(*pos, **kw)
+
+    monkeypatch.setattr(store.paper, "submit_order", delayed)
+    with pytest.raises(ValueError, match="deadline"):
+        store.create_sell("late", **args)
+    assert store.paper.find_order_by_request("late", "late") is None
+
+
+def test_initial_holding_entitlement_uses_fixed_precision(tmp_path):
+    now = [datetime(2026, 11, 3, 6, tzinfo=timezone.utc)]
+    store = ShadowStore(tmp_path / "shadow.db", lambda: now[0])
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate="0",
+        redemption_fee_bands=[dict(fee_rate="0")],
+        confirmation_sessions=1,
+        redemption_payment_sessions=1,
+    )
+    store.create_sell(
+        "sell",
+        advice_id="a",
+        fund_code="f",
+        execution_date="2026-11-04",
+        cutoff="2026-11-03T13:00:00+00:00",
+        units="1.2345",
+        cost="2",
+        confirm_date="2026-10-01",
+        available_date="2026-10-02",
+        nav_observation=dict(
+            fund_code="f", nav_date="2026-11-02", nav="1", observed_at="2026-11-02T10:00:00+00:00"
+        ),
+        nav_source="synthetic",
+        rules=rules,
+        probability=0.4,
+    )
+    now[0] = datetime(2026, 11, 3, 8, tzinfo=timezone.utc)
+    with localcontext() as context:
+        context.prec = 3
+        entitlement = store.paper.confirmed_units_at("sell", "f", "2026-11-03")
+    assert Decimal(entitlement["units_exact"]) == Decimal("1.2345")

@@ -1,9 +1,9 @@
 """独立影子场景的买入基础，复用 paper.PaperStore 的模拟订单计算。
 
 ShadowStore 要求专属 SQLite 路径并验证数据库标记；create_buy 冻结建议身份、
-截止时间和完整假设，分步创建账户及订单，使用 PaperStore 幂等接口支持中断恢复。
+截止时间和完整假设；卖出场景在一个事务中建立假设持仓与场景记录，订单支持幂等恢复。
 advance 和 report 接受调用方提供的净值，不访问网络；时间必须带时区且不能晚于
-调用时钟。卖出假设持仓尚无安全初始化入口，create_sell 明确返回待支持。
+调用时钟。create_sell 保存显式初始持仓与净值来源，复用原有卖出结算。
 本模块尚未接入生产调度、胜率统计或主账户；不得将场景结果视作真实交易。
 """
 
@@ -131,8 +131,141 @@ class ShadowStore:
             prediction_id=advice_id,
         )
 
-    def create_sell(self, *args, **kwargs):
-        raise NotImplementedError("shadow sell initial holdings are not supported")
+    def create_sell(
+        self,
+        scenario_id,
+        *,
+        advice_id,
+        fund_code,
+        execution_date,
+        cutoff,
+        units,
+        cost,
+        confirm_date,
+        available_date,
+        nav_observation,
+        nav_source,
+        rules,
+        probability,
+        distribution_mode=None,
+    ):
+        if distribution_mode not in (None, "cash"):
+            raise ValueError("unsupported distribution mode")
+        if not all(
+            isinstance(x, str) and x.strip()
+            for x in (scenario_id, advice_id, fund_code, nav_source)
+        ):
+            raise ValueError("nonempty identities and NAV source required")
+        deadline = _instant(cutoff)
+        execution, confirmed, available = map(_day, (execution_date, confirm_date, available_date))
+        quantity, basis = Decimal(str(units)), Decimal(str(cost))
+        if any(not x.is_finite() or x <= 0 for x in (quantity, basis)):
+            raise ValueError("positive finite units and cost required")
+        if confirmed > available:
+            raise ValueError("availability precedes confirmation")
+        rule = FundRules.model_validate(rules)
+        intent = AdviceIntent(
+            request_id=scenario_id,
+            fund_code=fund_code,
+            prediction_id=advice_id,
+            execution_date=execution,
+            deadline=deadline,
+            probability=probability,
+            action="sell",
+        )
+        observed = _instant(nav_observation["observed_at"])
+        nav_date = _day(nav_observation["nav_date"])
+        nav = Decimal(str(nav_observation["nav"]))
+        if (
+            nav_observation["fund_code"] != fund_code
+            or observed > deadline
+            or not nav.is_finite()
+            or nav <= 0
+            or nav_date > observed.astimezone(timezone(timedelta(hours=8))).date()
+        ):
+            raise ValueError("invalid initial NAV observation")
+        initial = dict(
+            initial_holding_id=scenario_id,
+            fund_code=fund_code,
+            units=str(quantity),
+            cost=str(basis),
+            confirm_date=confirmed.isoformat(),
+            available_date=available.isoformat(),
+            nav_date=nav_date.isoformat(),
+            nav=str(nav),
+            observed_at=observed.isoformat(),
+            nav_source=nav_source,
+        )
+        payload = json.dumps(
+            dict(
+                action="sell",
+                advice_id=advice_id,
+                fund_code=fund_code,
+                execution_date=execution.isoformat(),
+                cutoff=deadline.isoformat(),
+                initial=initial,
+                rules=rule.model_dump(mode="json"),
+                probability=probability,
+                distribution_mode=distribution_mode,
+            ),
+            sort_keys=True,
+        )
+        with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = _instant(self.clock())
+            prior = db.execute(
+                "SELECT payload FROM scenarios WHERE id=?", (scenario_id,)
+            ).fetchone()
+            if prior and prior[0] != payload:
+                raise ValueError("scenario identity reused with different assumptions")
+            if not prior:
+                local_day = now.astimezone(timezone(timedelta(hours=8))).date()
+                if now > deadline or observed > now:
+                    raise ValueError(
+                        "scenario cutoff or NAV observation is in the future or expired"
+                    )
+                if execution != _offset(local_day, 1, rule):
+                    raise ValueError("execution date must be a future open session")
+                if available > local_day:
+                    raise ValueError("initial units are not available")
+                initial["created_at"] = now.isoformat()
+                state = dict(
+                    account_id=scenario_id,
+                    name=scenario_id,
+                    initial_cash=str(basis),
+                    cash="0",
+                    policy={"kind": "shadow", "distribution_mode": distribution_mode},
+                    orders=[],
+                    lots=[
+                        dict(
+                            fund_code=fund_code,
+                            units=str(quantity),
+                            confirm_date=confirmed.isoformat(),
+                            available_date=available.isoformat(),
+                            initial_holding_id=scenario_id,
+                            initial_units_exact=str(quantity),
+                            initial_cost_exact=str(basis),
+                            cost_remaining_exact=str(basis),
+                        )
+                    ],
+                    initial_holding=initial,
+                    fees_paid="0",
+                    equity_curve=[],
+                )
+                db.execute("INSERT INTO scenarios VALUES (?, ?)", (scenario_id, payload))
+                db.execute("INSERT INTO accounts VALUES (?, ?)", (scenario_id, json.dumps(state)))
+            db.commit()
+        self.paper.record_advice_batch(scenario_id, [intent])
+        return self.paper.submit_order(
+            scenario_id,
+            scenario_id,
+            fund_code,
+            "sell",
+            execution,
+            rule,
+            units=quantity,
+            prediction_id=advice_id,
+        )
 
     def advance(self, history):
         self.paper.advance(_checked_history(history, _instant(self.clock())))

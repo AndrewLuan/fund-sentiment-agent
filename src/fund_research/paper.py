@@ -6,6 +6,7 @@ submit_order 冻结资金或份额；advance 仅以提交后取得的指定日�
 report 是只读估值。金额使用 Decimal，时间必须带时区。
 confirmed_units_at 按已保存订单重建指定收盘日的确认份额，供分红资格核验使用；
 拒绝未收盘日期和该日前尚未定价的应确认订单，不使用已被后续交易改变的当前lots。
+影子账户的显式初始持仓按场景创建时点纳入重建；更早登记日拒绝推断。
 它不认证产品分红规则、不处理折算或派息，不改变账户或历史收益。
 register_cash_dividend 为显式启用现金分红的账户冻结事件和登记日份额；
 advance 在除息和模拟到账日推进应收与现金，SQLite 事务保证重复刷新不重复入账。
@@ -693,7 +694,10 @@ class PaperStore:
                                     raise ValueError("invalid lot units")
                                 if units_before == 0:
                                     continue
-                                if ("cost_remaining_exact" in lot) != ("buy_order_id" in lot):
+                                if ("cost_remaining_exact" in lot) != (
+                                    bool(lot.get("buy_order_id"))
+                                    ^ bool(lot.get("initial_holding_id"))
+                                ):
                                     raise ValueError("incomplete lot cost identity")
                                 take = min(units_before, remaining)
                                 days = (_day(o["confirm_date"]) - _day(lot["confirm_date"])).days
@@ -724,6 +728,7 @@ class PaperStore:
                                     allocations.append(
                                         {
                                             "buy_order_id": lot.get("buy_order_id"),
+                                            "initial_holding_id": lot.get("initial_holding_id"),
                                             "units_exact": str(take),
                                             "allocated_cost_exact": str(cost)
                                             if cost is not None
@@ -875,9 +880,14 @@ class PaperStore:
         units = {}
         with localcontext(ALLOCATION_CONTEXT):
             for contribution in entitlement["contributions"]:
+                if contribution.get("initial_holding_id"):
+                    units[("initial_holding", contribution["initial_holding_id"])] = D(
+                        contribution["units_change"]
+                    )
+                    continue
                 order = orders[contribution["order_id"]]
                 if order["side"] == "buy":
-                    units[order["order_id"]] = D(order["units"])
+                    units[("buy_order", order["order_id"])] = D(order["units"])
                     continue
                 allocations = order.get("allocations")
                 if not allocations:
@@ -885,6 +895,10 @@ class PaperStore:
                 allocated = D(0)
                 for allocation in allocations:
                     buy_id = allocation.get("buy_order_id")
+                    initial_id = allocation.get("initial_holding_id")
+                    if bool(buy_id) == bool(initial_id):
+                        return {"status": "unknown", "reason": "invalid_sale_allocation"}
+                    buy_id = ("buy_order", buy_id) if buy_id else ("initial_holding", initial_id)
                     quantity = D(allocation["units_exact"])
                     if buy_id not in units or not quantity.is_finite() or quantity < 0:
                         return {"status": "unknown", "reason": "invalid_sale_allocation"}
@@ -900,8 +914,16 @@ class PaperStore:
             "status": "known",
             "basis": "confirmation_date_fifo_allocations_v1",
             "lots": [
-                {"buy_order_id": buy_id, "units_exact": str(quantity)}
-                for buy_id, quantity in units.items()
+                (
+                    {"buy_order_id": source_id, "units_exact": str(quantity)}
+                    if kind == "buy_order"
+                    else {
+                        "source_type": kind,
+                        "initial_holding_id": source_id,
+                        "units_exact": str(quantity),
+                    }
+                )
+                for (kind, source_id), quantity in units.items()
                 if quantity > 0
             ],
         }
@@ -911,6 +933,19 @@ class PaperStore:
         if now < _close(day):
             raise ValueError("record date has not closed")
         units, contributions = D(0), []
+        initial = state.get("initial_holding")
+        if initial and initial["fund_code"] == fund_code:
+            if _close(day) < _instant(initial["created_at"]):
+                raise ValueError("initial holding cannot establish earlier dividend entitlement")
+            if _day(initial["confirm_date"]) <= day:
+                with localcontext(ALLOCATION_CONTEXT):
+                    units += D(initial["units"])
+                contributions.append(
+                    {
+                        "initial_holding_id": initial["initial_holding_id"],
+                        "units_change": initial["units"],
+                    }
+                )
         for order in state["orders"]:
             if order["fund_code"] != fund_code:
                 continue
