@@ -148,6 +148,7 @@ def test_research_cli_does_not_recreate_database_after_precheck(
 
 @pytest.mark.parametrize("stage", ["before_constructor", "before_ledger_lock"])
 def test_research_cli_rejects_removed_ledger_after_precheck(rig, tmp_path, monkeypatch, stage):
+    import os
     import shutil
     import threading
     from pathlib import Path
@@ -166,6 +167,16 @@ def test_research_cli_rejects_removed_ledger_after_precheck(rig, tmp_path, monke
     failures = []
     original_init = live_module.LiveSession.__init__
     original_research = research.research_live_trade_cases
+    original_open = os.open
+    anchor = []
+
+    def tracked_open(path, flags, mode=0o777, *, dir_fd=None):
+        fd = original_open(path, flags, mode, dir_fd=dir_fd)
+        if threading.current_thread() is threading.main_thread() and str(path) == str(ledger_root):
+            anchor.append(fd)
+        return fd
+
+    monkeypatch.setattr(os, "open", tracked_open)
 
     def pause():
         entered.set()
@@ -184,7 +195,14 @@ def test_research_cli_rejects_removed_ledger_after_precheck(rig, tmp_path, monke
     def remover():
         try:
             assert entered.wait(5)
+            assert len(anchor) == 1
+            pinned = os.fstat(anchor[0])
             shutil.rmtree(ledger_root)
+            if stage == "before_ledger_lock":
+                ledger_root.mkdir()
+                replacement = ledger_root.stat()
+                assert (pinned.st_dev, pinned.st_ino) != (replacement.st_dev, replacement.st_ino)
+                assert os.fstat(anchor[0]).st_ino == pinned.st_ino
         except BaseException as exc:
             failures.append(exc)
         finally:

@@ -272,8 +272,10 @@ def forward_trade_research(
     min_train_samples: Annotated[int, typer.Option(min=2)] = 4,
 ):
     """对既有可信案例运行离线开发评价，不取数或生成订单。"""
+    import os
     import sqlite3
-    from contextlib import closing
+    import stat
+    from contextlib import ExitStack, closing
 
     from .live import LiveSession, load_live
     from .paper import PaperStore
@@ -291,94 +293,101 @@ def forward_trade_research(
     database = root / "paper.sqlite3"
     PaperStore.require_existing_accounts(database, account)
     ledger_root = root / "ledger"
+    if not hasattr(os, "O_DIRECTORY"):
+        raise ValueError("directory identity handle unsupported on this platform")
     try:
-        ledger_stat = ledger_root.stat()
-        if not ledger_root.is_dir():
-            raise ValueError("existing forward ledger required")
+        ledger_fd = os.open(ledger_root, os.O_RDONLY | os.O_DIRECTORY)
     except OSError as exc:
         raise ValueError("existing forward ledger required") from exc
-    ledger_identity = (ledger_stat.st_dev, ledger_stat.st_ino)
-    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        if (
-            db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='requests'"
-            ).fetchone()
-            is None
-        ):
-            raise ValueError("existing request table required")
+    with ExitStack() as resources:
+        resources.callback(os.close, ledger_fd)
+        ledger_stat = os.fstat(ledger_fd)
+        if not stat.S_ISDIR(ledger_stat.st_mode):
+            raise ValueError("existing forward ledger required")
+        ledger_identity = (ledger_stat.st_dev, ledger_stat.st_ino)
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            if (
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='requests'"
+                ).fetchone()
+                is None
+            ):
+                raise ValueError("existing request table required")
 
-    class ExistingReadOnlyPaperStore(PaperStore):
-        """研究入口只打开既有账户库，任何重新打开均禁止创建或写入。"""
+        class ExistingReadOnlyPaperStore(PaperStore):
+            """研究入口只打开既有账户库，任何重新打开均禁止创建或写入。"""
 
-        def __init__(self, path, clock=None):
-            self.path = str(Path(path))
-            self.clock = clock
-            try:
-                with closing(self._connect()) as db:
-                    db.execute("SELECT id, state FROM accounts LIMIT 0")
-                    db.execute("SELECT account, request, payload, order_id FROM requests LIMIT 0")
-            except (sqlite3.Error, OSError) as exc:
-                raise ValueError("existing paper account database required") from exc
+            def __init__(self, path, clock=None):
+                self.path = str(Path(path))
+                self.clock = clock
+                try:
+                    with closing(self._connect()) as db:
+                        db.execute("SELECT id, state FROM accounts LIMIT 0")
+                        db.execute(
+                            "SELECT account, request, payload, order_id FROM requests LIMIT 0"
+                        )
+                except (sqlite3.Error, OSError) as exc:
+                    raise ValueError("existing paper account database required") from exc
 
-        def _connect(self):
-            uri = Path(self.path).resolve(strict=False).as_uri() + "?mode=ro"
-            return sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
+            def _connect(self):
+                uri = Path(self.path).resolve(strict=False).as_uri() + "?mode=ro"
+                return sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
 
-    class ExistingDirectoryLock:
-        """复用原账本文件锁，获得锁后校验目录仍为预检时的 inode。"""
+        class ExistingDirectoryLock:
+            """复用原账本文件锁，获得锁后校验目录仍为预检时的 inode。"""
 
-        def __init__(self, path, expected):
-            from filelock import FileLock
+            def __init__(self, path, expected):
+                from filelock import FileLock
 
-            self.path, self.expected = Path(path), expected
-            self.inner = FileLock(str(self.path / ".ledger.lock"), timeout=10)
+                self.path, self.expected = Path(path), expected
+                self.inner = FileLock(str(self.path / ".ledger.lock"), timeout=10)
 
-        def check(self):
-            try:
-                current = self.path.stat()
-                if not self.path.is_dir() or (current.st_dev, current.st_ino) != self.expected:
-                    raise ValueError("existing forward ledger identity changed")
-            except OSError as exc:
-                raise ValueError("existing forward ledger unavailable") from exc
+            def check(self):
+                try:
+                    current = self.path.stat()
+                    if not self.path.is_dir() or (current.st_dev, current.st_ino) != self.expected:
+                        raise ValueError("existing forward ledger identity changed")
+                except OSError as exc:
+                    raise ValueError("existing forward ledger unavailable") from exc
 
-        def __enter__(self):
-            self.inner.acquire()
-            try:
-                self.check()
-            except BaseException:
+            def __enter__(self):
+                self.inner.acquire()
+                try:
+                    self.check()
+                except BaseException:
+                    self.inner.release()
+                    raise
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
                 self.inner.release()
-                raise
-            return self
 
-        def __exit__(self, exc_type, exc_value, traceback):
-            self.inner.release()
+        class ExistingLedger(Ledger):
+            """研究入口的 Ledger 使用预检身份，禁止构造时创建目录。"""
 
-    class ExistingLedger(Ledger):
-        """研究入口的 Ledger 使用预检身份，禁止构造时创建目录。"""
+            def __init__(self, path, clock=None):
+                self.root = Path(path)
+                self.clock = clock
+                self.lock = ExistingDirectoryLock(self.root, ledger_identity)
+                self.lock.check()
 
-        def __init__(self, path, clock=None):
-            self.root = Path(path)
-            self.clock = clock
-            self.lock = ExistingDirectoryLock(self.root, ledger_identity)
-            self.lock.check()
+            def _read(self, name):
+                self.lock.check()
+                return super()._read(name)
 
-        def _read(self, name):
-            self.lock.check()
-            return super()._read(name)
+            def _append(self, name, item):
+                self.lock.check()
+                return super()._append(name, item)
 
-        def _append(self, name, item):
-            self.lock.check()
-            return super()._append(name, item)
-
-    session = LiveSession(
-        settings,
-        ctx.obj["root"],
-        paper_factory=ExistingReadOnlyPaperStore,
-        ledger_factory=ExistingLedger,
-    )
-    result = research_live_trade_cases(
-        session, account, n_splits=n_splits, min_train_samples=min_train_samples
-    )
+        session = LiveSession(
+            settings,
+            ctx.obj["root"],
+            paper_factory=ExistingReadOnlyPaperStore,
+            ledger_factory=ExistingLedger,
+        )
+        result = research_live_trade_cases(
+            session, account, n_splits=n_splits, min_train_samples=min_train_samples
+        )
     output(result)
     if result["status"] in {"failed", "partial", "stale"}:
         raise typer.Exit(code=1)

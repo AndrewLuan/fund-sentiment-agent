@@ -1041,6 +1041,6 @@ PYTHONPATH=src .venv/bin/python autoresearch/classic-261028-2237/run_current_coh
 uv run fund-research forward-trade-research --account frequency --account sentiment --n-splits 2 --min-train-samples 4
 ```
 
-研究入口在取得账本锁后及读写前检查目录设备号与 inode，以检测目录身份变化。文件锁协调遵守项目锁约定的进程；其他进程绕过该锁并同时替换目录时，文件锁不提供原子防替换保证。
+研究入口在执行期间持有原目录句柄，并在取得账本锁后及读写前检查目录设备号与 inode，以检测目录身份变化；平台不支持打开目录句柄时该入口明确报错。文件锁协调遵守项目锁约定的进程；其他进程绕过该锁并同时替换目录时，文件锁不提供原子防替换保证。
 
 输出包含案例版本、输入和源码指纹、开发折结果及状态。`insufficient_data` 表示数据不足；`failed`、`partial` 和 `stale` 以非零退出码保留原因。命令追加案例与研究归档，不获取行情、不生成订单；开发分数用于候选研究，未来日期验证单独执行。实际运行按项目约定交给 Codex 原生子会话。
