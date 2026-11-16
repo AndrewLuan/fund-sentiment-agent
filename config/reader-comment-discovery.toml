@@ -1,0 +1,31 @@
+# 文章读者与基金讨论分开采集；搜索及正文、评论分别留存。
+[scope]
+fund_codes = ["003096", "022653", "023520"]
+output = "data/research/reader-comment-discovery/"
+purpose = "Discover small batches of attributed investor expressions and distinguish readers, authors and quoted speakers."
+
+[budget]
+search_queries = 2
+search_calls = 2
+open_positions = 2
+ordinary_http_requests = 2
+per_worker = "Exactly at most one query in one call, one page position and one ordinary HTTP request. Preserve unused positions."
+http = "requests trust_env=False, allow_redirects=False, stream=True, retries=0, timeout=15, maximum 1MiB; stop on WAF, authentication or CAPTCHA."
+
+[[workers]]
+name = "sina"
+query = "新浪 财经 黄金 医疗 基金 投资者 讨论"
+role = "Select one relevant recent article with visible comment API identity; inspect only its existing publicly available comment response using the existing sina_evidence parser when endpoint binding is explicit."
+
+[[workers]]
+name = "forum"
+query = "基金 黄金 医疗 人工智能 投资者 讨论 持有"
+role = "Select one readable direct discussion containing individual statements; use existing parser for applicable returned HTML."
+
+[method]
+search = "One system2_search_query containing one q per worker, recency=30, response_length=long, unrestricted domains. Save complete response and actual parameters."
+selection = "Read source fragments in original order until first relevant source satisfying each worker role; if no candidate read all and retain empty selection. No replacement after failed selection."
+attribution = "Read all returned page text. Save original or quoted speaker, author, asset, operation tense, condition, date, modification and text scope separately. API comment lists retain repeated entries and reported counts without claiming unique people."
+transfer = "Before network freeze protocol and helper hashes and verify Unicode/quotes/newline round-trip. Immediately store full returned envelope under worker-specific key before disk conversion. Save failure without silent retry."
+exposure = "Retain incidental NAV, price and outcome fragments with stated dates and ranges. No dedicated NAV API, scoring or historical inference."
+state = "Only exclusive research directories; no formal ledger, prediction, order, account, schedule, model fit, extra LLM or nested agent CLI."
