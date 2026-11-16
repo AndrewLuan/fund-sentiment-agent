@@ -87,6 +87,15 @@ PDF的 `L10@P0:` 表示工具全局行号10及零基页号0。摘录保持全局
 
 页面来源头支持两种已观察到的引用标记：原有特殊字符引用，以及 `【turn数字类型数字】`；已支持的类型为 `view`、`search`、`news`、`reddit`、`youtube`、`academia`。两类格式共用标题、URL、分隔符和原字符区间检查，分页及摘录直接沿用该结果。方括号工具引用限定在来源引用行开头，普通的 `【0†链接文字†域名】` 继续作为正文保留。旧失败返回可交给当前入口重解析，另存检查结果并引用原记录。搜索参数中的 `recency` 原样留存，材料的实际发表日期继续依据原页核对。
 
+已将页面打开调用登记为 `search-run` 后，可用 `prepare-web-evidence` 从同一四字段封装生成证据草稿：
+
+```bash
+uv run fund-research --data-dir data/forward/ledger prepare-web-evidence data/page-capture.json \
+  --search-run-id PAGE_RUN_ID --source-index 0 --start-line 10 --end-line 20 --fund 003096
+```
+
+来源序号属于页面返回，行区间包含起点、不含终点。输出包含 `evidence` 草稿、原摘录及来源映射；保存完整输出后，将审阅过的 `evidence` 对象交给现有 `evidence` 命令登记。入口复核登记调用的原串、参数、时间、状态和结果，重复来源继续保留。发布时间和基金关联由调用者核实；工具明确声明的 `rewritten_summary` 及原URL随来源字段登记，摘录范围和哈希保存在完整输出。该入口不证明网页全文、来源真实性或语义归属。
+
 完整四字段调用封装可直接用 `read-web-source` 分段阅读某个来源，避免整批显示截断：
 
 ```bash

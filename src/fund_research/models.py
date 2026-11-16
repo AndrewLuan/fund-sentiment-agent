@@ -13,6 +13,7 @@ ContextAdjustment 显式保存有界候选的基线预测、概率调整和方�
 Evidence、Forecast、Method、Outcome 增加由账本生成的时间和身份，调用者不能回写历史。
 EvidenceProvenance通过可选字段保存SourceAuthor、SourceTime、源帖子ID、正文范围、
 引用文字和来源指纹，旧证据缺字段时为None。SourceTime仅保留源端日期文字及角色，
+SourceRepresentation保留工具明确声明的重写摘要及其原URL，不将摘要认证为原页正文。
 不转为published_at或observed_at；引用文字必须在content中出现，但不认证其作者或
 每次出现的位置。指纹由调用者提供，不表示账本自行下载或核验了原文件。
 method_content_id 统一计算方法内容身份，供登记、事前计划和前向来源校验复用。
@@ -186,11 +187,17 @@ class SourceTime(Record):
     title: StrictStr | None = None
 
 
+class SourceRepresentation(Record):
+    kind: Literal["rewritten_summary"]
+    original_url: HttpUrl
+
+
 class EvidenceProvenance(Record):
     source_record_id: StrictStr | None = None
     author: SourceAuthor | None = None
     source_times: list[SourceTime] = Field(default_factory=list)
     content_scope: Literal["body", "excerpt", "search_snippet", "metadata", "unknown"] = "unknown"
+    source_representation: SourceRepresentation | None = None
     quoted_texts: list[Annotated[StrictStr, Field(min_length=1)]] = Field(default_factory=list)
     source_bytes_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
     serialized_fragment_sha256: Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")] | None = None

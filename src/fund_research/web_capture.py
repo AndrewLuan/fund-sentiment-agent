@@ -14,6 +14,8 @@ URL取明确的来源链接，原始返回和摘要表示的真实性仍由调�
 正文仍在原串。
 调用方必须声明 outcome/error，混合操作、未知格式及不一致状态拒绝，不猜测可读性。
 CLI prepare-web-capture 使用此函数；输出 search_run 可交给既有 search-run 登记。
+prepare_web_evidence_draft 读取已登记 SearchRun，逐字段核验 capture 后复用摘录，
+返回 EvidenceInput 草稿及完整摘录元数据；不写账本，人工提供基金、发布日期和来源类型。
 extract_web_excerpt 复用同一检查器，从单个页面来源按显式半开行区间提取文字。
 拒绝缺行、重复或倒序行号与不明续行；保留重复内容和空行，仅去行号并统一为LF。
 摘录附原返回和来源片段哈希，不推断作者、日期、正文完整性或材料是否属于评论。
@@ -37,7 +39,7 @@ from hashlib import sha256
 
 from pydantic import AwareDatetime, JsonValue, StrictStr
 
-from .models import Record, SearchRunInput
+from .models import EvidenceInput, Record, SearchRun, SearchRunInput
 from .web_response import inspect_web_response
 
 
@@ -299,4 +301,79 @@ def extract_web_excerpt(
             if any("page_interval" in span for span in page_spans)
             else {}
         ),
+    }
+
+
+def prepare_web_evidence_draft(
+    capture: dict,
+    ledger,
+    search_run_id: str,
+    *,
+    source_index: int,
+    start_line: int,
+    end_line: int,
+    related_funds: list[str],
+    published_at=None,
+    source_kind: str = "web",
+    body_text_citation_offsets: list[int] | None = None,
+) -> dict:
+    """核验已登记调用并生成证据草稿；不修改账本或输入。"""
+    records = [SearchRun.model_validate(row) for row in ledger.records("search_runs")]
+    matches = [row for row in records if str(row.search_run_id) == str(search_run_id)]
+    if len(matches) != 1:
+        raise ValueError("检索调用 ID 必须唯一存在于账本")
+    run = matches[0]
+    report = prepare_web_capture(
+        capture,
+        provider=run.provider,
+        outcome=run.outcome,
+        error=run.error,
+        method_id=run.method_id,
+        body_text_citation_offsets=body_text_citation_offsets,
+    )
+    if report["response_kind"] != "page":
+        raise ValueError("仅支持页面调用")
+    registered = SearchRunInput.model_validate(
+        run.model_dump(include=set(SearchRunInput.model_fields))
+    )
+    prepared = SearchRunInput.model_validate(report["search_run"])
+    if registered != prepared:
+        raise ValueError("capture 与已登记检索调用不一致")
+    excerpt = extract_web_excerpt(
+        capture,
+        source_index=source_index,
+        start_line=start_line,
+        end_line=end_line,
+        outcome=run.outcome,
+        error=run.error,
+        body_text_citation_offsets=body_text_citation_offsets,
+    )
+    index = excerpt["search_result_index"]
+    if report["source_map"][source_index]["search_result_index"] != index:
+        raise ValueError("来源映射不一致")
+    if index >= len(run.results) or str(run.results[index].url) != excerpt["url"]:
+        raise ValueError("摘录 URL 与检索结果不一致")
+    evidence = EvidenceInput(
+        url=excerpt["url"],
+        title=excerpt["title"],
+        content=excerpt["content"],
+        observed_at=excerpt["observed_at"],
+        published_at=published_at,
+        query=run.query,
+        related_funds=related_funds,
+        source_kind=source_kind,
+        search_run_id=run.search_run_id,
+        search_result_index=index,
+        provenance={
+            "content_scope": "excerpt",
+            "serialized_fragment_sha256": excerpt["source_fragment_sha256"],
+            "source_representation": excerpt.get("source_representation"),
+        },
+    )
+    if evidence.observed_at < run.completed_at:
+        raise ValueError("证据获取时间早于检索完成时间")
+    return {
+        "evidence": evidence.model_dump(mode="json"),
+        "excerpt": excerpt,
+        "source_map": report["source_map"],
     }
