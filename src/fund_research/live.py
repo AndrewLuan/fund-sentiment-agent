@@ -3,6 +3,7 @@
 LiveSettings 固定本轮基金、资金与策略阈值；load_live 从显式JSON读取配置。
 LiveSession 复用 market/forward/Ledger/PaperStore：refresh 取得真实净值并结算，
 cycle 登记频率基线及模拟指令，apply_sentiment 消费当前Codex已登记的预测。
+paper_factory 和 ledger_factory 可供研究入口注入既有存储访问器，默认保持原有类型。
 _orders 先为整轮策略预测保存买入、卖出或持有意图，再记录提交或受阻结果；订单与
 结果记录之间发生中断时使用原请求键恢复，不补造未发生的订单。买入持有账户保留原流程。
 refresh 先在本地恢复建议关联，再请求行情，因此取数失败也能报告已提交或过期状态。
@@ -194,14 +195,23 @@ def valuation_dates(settings, now):
 
 
 class LiveSession:
-    def __init__(self, settings, project_root, *, clock=None, fetcher=fetch_nav_history):
+    def __init__(
+        self,
+        settings,
+        project_root,
+        *,
+        clock=None,
+        fetcher=fetch_nav_history,
+        paper_factory=PaperStore,
+        ledger_factory=Ledger,
+    ):
         self.settings = settings
         self.root = Path(project_root) / settings.root
         self.root.mkdir(parents=True, exist_ok=True)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.fetcher = fetcher
-        self.ledger = Ledger(self.root / "ledger", clock=self.clock)
-        self.paper = PaperStore(self.root / "paper.sqlite3", clock=self.clock)
+        self.ledger = ledger_factory(self.root / "ledger", clock=self.clock)
+        self.paper = paper_factory(self.root / "paper.sqlite3", clock=self.clock)
         self.lock = FileLock(str(self.root / "cycle.lock"), timeout=0)
         self.funds = {f.code: f for f in settings.fund_codes}
 

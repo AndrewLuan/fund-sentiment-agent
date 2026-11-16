@@ -4,6 +4,9 @@ callback 读取 config/project.toml；status/schema 展示状态与 Pydantic 输
 fund-risk-coverage只读逐消息基金关系，复用fund_risk检查引用与范围，不写特征或账本。
 forward-cycle/refresh/apply 通过 LiveSession 读显式前向配置，分别登记基线与模拟申请、
 更新真实净值和结算、应用当前Codex已登记舆情预测；独立前向账本不混入历史研究。
+forward-trade-research 在现有前向账本中冻结可信交易案例并运行离线开发折，
+该入口注入只读账户访问器，禁止在预检后创建或改写账户库。
+只写案例和研究归档，不取数或提交订单；数据不足保留状态。
 forward-distribution-status/elect-cash/register-dividend 读取已有三账户的政策指纹、
 显式选择现金分红及登记已核验公告，构造会话前先只读检查已有数据库及三账户，
 沿用运行锁与SQLite事务，不取数或自动建账户。
@@ -257,6 +260,128 @@ def forward_trade_success(
     path = ctx.obj["root"] / settings.root / "paper.sqlite3"
     view = read_account_snapshots(path, account)
     output(summarize(account, view["snapshots"], view["state"]))
+
+
+@app.command("forward-trade-research")
+@friendly_errors
+def forward_trade_research(
+    ctx: typer.Context,
+    account: Annotated[list[str], typer.Option("--account", help="策略账户，可重复指定")] = ...,
+    live_config: Path = Path("config/forward.json"),
+    n_splits: Annotated[int, typer.Option(min=2)] = 2,
+    min_train_samples: Annotated[int, typer.Option(min=2)] = 4,
+):
+    """对既有可信案例运行离线开发评价，不取数或生成订单。"""
+    import sqlite3
+    from contextlib import closing
+
+    from .live import LiveSession, load_live
+    from .paper import PaperStore
+    from .trade_research import research_live_trade_cases
+
+    if (
+        not account
+        or len(set(account)) != len(account)
+        or any(a not in {"frequency", "sentiment"} for a in account)
+    ):
+        raise ValueError("账户须为唯一的 frequency 或 sentiment")
+    selected = live_config if live_config.is_absolute() else ctx.obj["root"] / live_config
+    settings = load_live(selected)
+    root = ctx.obj["root"] / settings.root
+    database = root / "paper.sqlite3"
+    PaperStore.require_existing_accounts(database, account)
+    ledger_root = root / "ledger"
+    try:
+        ledger_stat = ledger_root.stat()
+        if not ledger_root.is_dir():
+            raise ValueError("existing forward ledger required")
+    except OSError as exc:
+        raise ValueError("existing forward ledger required") from exc
+    ledger_identity = (ledger_stat.st_dev, ledger_stat.st_ino)
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='requests'"
+            ).fetchone()
+            is None
+        ):
+            raise ValueError("existing request table required")
+
+    class ExistingReadOnlyPaperStore(PaperStore):
+        """研究入口只打开既有账户库，任何重新打开均禁止创建或写入。"""
+
+        def __init__(self, path, clock=None):
+            self.path = str(Path(path))
+            self.clock = clock
+            try:
+                with closing(self._connect()) as db:
+                    db.execute("SELECT id, state FROM accounts LIMIT 0")
+                    db.execute("SELECT account, request, payload, order_id FROM requests LIMIT 0")
+            except (sqlite3.Error, OSError) as exc:
+                raise ValueError("existing paper account database required") from exc
+
+        def _connect(self):
+            uri = Path(self.path).resolve(strict=False).as_uri() + "?mode=ro"
+            return sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
+
+    class ExistingDirectoryLock:
+        """复用原账本文件锁，获得锁后校验目录仍为预检时的 inode。"""
+
+        def __init__(self, path, expected):
+            from filelock import FileLock
+
+            self.path, self.expected = Path(path), expected
+            self.inner = FileLock(str(self.path / ".ledger.lock"), timeout=10)
+
+        def check(self):
+            try:
+                current = self.path.stat()
+                if not self.path.is_dir() or (current.st_dev, current.st_ino) != self.expected:
+                    raise ValueError("existing forward ledger identity changed")
+            except OSError as exc:
+                raise ValueError("existing forward ledger unavailable") from exc
+
+        def __enter__(self):
+            self.inner.acquire()
+            try:
+                self.check()
+            except BaseException:
+                self.inner.release()
+                raise
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            self.inner.release()
+
+    class ExistingLedger(Ledger):
+        """研究入口的 Ledger 使用预检身份，禁止构造时创建目录。"""
+
+        def __init__(self, path, clock=None):
+            self.root = Path(path)
+            self.clock = clock
+            self.lock = ExistingDirectoryLock(self.root, ledger_identity)
+            self.lock.check()
+
+        def _read(self, name):
+            self.lock.check()
+            return super()._read(name)
+
+        def _append(self, name, item):
+            self.lock.check()
+            return super()._append(name, item)
+
+    session = LiveSession(
+        settings,
+        ctx.obj["root"],
+        paper_factory=ExistingReadOnlyPaperStore,
+        ledger_factory=ExistingLedger,
+    )
+    result = research_live_trade_cases(
+        session, account, n_splits=n_splits, min_train_samples=min_train_samples
+    )
+    output(result)
+    if result["status"] in {"failed", "partial", "stale"}:
+        raise typer.Exit(code=1)
 
 
 @app.command("forward-elect-cash")
