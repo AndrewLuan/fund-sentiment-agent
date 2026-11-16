@@ -74,7 +74,9 @@ def authenticate_paired_protocol(live_session, group, policy, expected_accounts)
                 for code in content["funds"]
             ):
                 raise ValueError("fund rule configuration mismatch")
-            model = trade_model_load.load_live_candidate(live_session, policy)["registry"]
+            loaded_model = trade_model_load.load_live_candidate(live_session, policy)
+            model = loaded_model["registry"]
+            model_receipt = loaded_model["durability_receipt"]
             declared = content["candidate_model"]
             if (
                 declared["identity"] != model["model_id"]
@@ -102,10 +104,12 @@ def authenticate_paired_protocol(live_session, group, policy, expected_accounts)
                 or baseline["identity"]["model_sha256"] != model["model_sha256"]
                 or baseline["identity"]["training_manifest_sha256"] != model["manifest_sha256"]
                 or _instant(model["recorded_at"]) > _instant(event["recorded_at"])
+                or _instant(model_receipt["observed_at"]) >= _instant(event["recorded_at"])
                 or _instant(baseline["recorded_at"]) > _instant(event["recorded_at"])
             ):
                 raise ValueError("baseline binding or timing mismatch")
-            checked_model = trade_model_load.load_live_candidate(live_session, policy)["registry"]
+            checked_loaded = trade_model_load.load_live_candidate(live_session, policy)
+            checked_model = checked_loaded["registry"]
             recheck_at = _instant(live_session.clock())
             _, checked_latest = paired_portfolio_protocol._read(live_session.ledger, recheck_at)
             checked_baselines = trade_baseline_registry._read_validated(
@@ -126,6 +130,7 @@ def authenticate_paired_protocol(live_session, group, policy, expected_accounts)
                 or finished < recheck_at
                 or finished >= _instant(content["start_at"])
                 or checked_model != model
+                or checked_loaded["durability_receipt"] != model_receipt
                 or checked_latest.get(group) != event
                 or not any(b == baseline for b in checked_baselines)
                 or not account_hashes_match

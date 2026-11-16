@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import joblib
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -13,6 +14,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 from . import (
+    paired_portfolio_protocol,
     trade_candidate_fit_live,
     trade_candidate_live,
     trade_candidate_selection,
@@ -35,7 +37,13 @@ def load_live_candidate(live_session, policy):
     """核验最新登记与当前研究证据后加载同一份字节，返回开发模型。"""
     policy = json.loads(trade_research._canonical(policy))
     with live_session.lock:
-        with live_session.ledger.lock:
+        with (
+            live_session.ledger.lock,
+            paired_portfolio_protocol._pinned_root(live_session.ledger) as check_ledger,
+            paired_portfolio_protocol._pinned_root(
+                SimpleNamespace(root=live_session.root / "trade-models")
+            ) as check_model,
+        ):
             now = _instant(live_session.clock())
             records = live_session.ledger._read(publication._NAME)
             if not records:
@@ -48,6 +56,11 @@ def load_live_candidate(live_session, policy):
                 ids.add(item["model_id"])
                 events.add(item["event_id"])
             item = records[-1]
+            receipt = publication._read_receipts(live_session.ledger, records, now).get(
+                item["event_id"]
+            )
+            if receipt is None:
+                raise ValueError("model persistence timing unverified")
             ident, manifest = item["identity"], item["manifest"]
             root = Path(publication.__file__).resolve().parents[2]
             if (
@@ -110,9 +123,54 @@ def load_live_candidate(live_session, policy):
                 or _instant(manifest["cutoff"]) < _instant(payload["generated_at"])
             ):
                 raise ValueError("training manifest mismatch")
+            frozen_digest = trade_research._digest(dict(run=run, events=events, payload=payload))
+
+            def revalidate_dependencies():
+                check_ledger()
+                check_model()
+                current_records = live_session.ledger._read(publication._NAME)
+                current_at = _instant(live_session.clock())
+                if current_at < checked or current_records != records:
+                    raise ValueError("model registry or clock changed")
+                current_receipt = publication._read_receipts(
+                    live_session.ledger, current_records, current_at
+                ).get(item["event_id"])
+                if current_receipt != receipt:
+                    raise ValueError("model receipt changed")
+                if (
+                    _source_hash() != _LOADED_SOURCE
+                    or publication._publisher_hash() != publication._LOADED_PUBLISHER_SHA256
+                    or trade_candidate_fit_live._fit_source_hash()
+                    != trade_candidate_fit_live._LOADED_FIT_SHA256
+                    or ident["environment"] != publication._environment()
+                    or ident["dependency_lock_sha256"]
+                    != hashlib.sha256((root / "uv.lock").read_bytes()).hexdigest()
+                ):
+                    raise ValueError("model source or environment changed")
+                current_run, current_events, current_payload, current_checked = (
+                    trade_candidate_live._freeze(live_session, ident["research_run_id"])
+                )
+                if (
+                    current_checked < current_at
+                    or trade_research._digest(
+                        dict(run=current_run, events=current_events, payload=current_payload)
+                    )
+                    != frozen_digest
+                ):
+                    raise ValueError("model research dependencies changed")
+                current_plan = trade_candidate_selection.plan_candidate(
+                    current_run, policy, current_payload, current_events
+                )
+                if current_plan != plan:
+                    raise ValueError("model selection changed")
+                check_ledger()
+                check_model()
+                return current_checked
+
             data = trusted_model_bytes.read_bytes(
                 live_session.root / "trade-models", item["model_sha256"]
             )
+            checked = revalidate_dependencies()
             # joblib 可执行代码；仅接收受调用方控制并经账本认证的字节。
             model = joblib.load(io.BytesIO(data))
             expected_steps = (
@@ -134,10 +192,21 @@ def load_live_candidate(live_session, policy):
                 or list(model.classes_) != [0, 1]
             ):
                 raise ValueError("invalid model structure")
+            check_ledger()
+            check_model()
+            if (
+                trusted_model_bytes.read_bytes(
+                    live_session.root / "trade-models", item["model_sha256"]
+                )
+                != data
+            ):
+                raise ValueError("model bytes changed during loading")
+            checked = revalidate_dependencies()
             return dict(
                 status="provisional",
                 evaluation_mode="development_only",
                 model=model,
                 registry=item,
+                durability_receipt=receipt,
                 checked_at=checked.isoformat(),
             )

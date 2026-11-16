@@ -5,6 +5,8 @@ publish_live_candidate 自行调用 fit_live_candidate；拟合和 joblib 字节
 trusted_model_bytes 发布，随后追加 committed Ledger 事件；中断时孤儿保留。
 同一冻结训练身份重复提交复用注册。模块不加载外来模型、不反序列化或执行推理，
 本地工作区及 Ledger 必须由调用者控制；开发模型不代表未来评价或策略采用。
+回执记录模型文件及登记同步返回后的时钟上界，不认证来源或回执自身持久化时间。
+登记缺回执时保留原事件并拒绝可信加载；本入口不补造回执或为同身份创建新版本。
 """
 
 import hashlib
@@ -15,11 +17,13 @@ import re
 import uuid
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 
 import joblib
 from sklearn.pipeline import Pipeline
 
 from . import (
+    paired_portfolio_protocol,
     trade_candidate_fit_live,
     trade_candidate_live,
     trade_candidate_selection,
@@ -30,6 +34,38 @@ from . import (
 from .paper import _instant
 
 _NAME = "trade_model_registry"
+_RECEIPTS = "trade_model_registry_receipts"
+
+
+def _read_receipts(ledger, records, now):
+    """核验模型持久化上界；旧登记缺回执保持可读。"""
+    targets = {item["event_id"]: item for item in records}
+    found, ids = {}, set()
+    for receipt in ledger._read(_RECEIPTS):
+        try:
+            target = targets[receipt["model_event_id"]]
+            observed = _instant(receipt["observed_at"])
+            if (
+                receipt["receipt_id"] in ids
+                or receipt["model_event_id"] in found
+                or receipt["model_id"] != target["model_id"]
+                or receipt["event_sha256"] != trade_research._digest(target)
+                or receipt["model_sha256"] != target["model_sha256"]
+                or receipt["manifest_sha256"] != target["manifest_sha256"]
+                or receipt["durability"] != "model_and_registry_fsync_pinned_v1"
+                or receipt["receipt_sha256"]
+                != trade_research._digest(
+                    {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+                )
+                or not _instant(target["recorded_at"]) <= observed <= now
+            ):
+                raise ValueError("invalid model durability receipt")
+            uuid.UUID(receipt["receipt_id"])
+            ids.add(receipt["receipt_id"])
+            found[receipt["model_event_id"]] = receipt
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError("invalid model durability receipt") from exc
+    return found
 
 
 def _publisher_hash():
@@ -38,6 +74,7 @@ def _publisher_hash():
     for path in (
         Path(__file__),
         Path(trusted_model_bytes.__file__),
+        Path(paired_portfolio_protocol.__file__),
         project_root / "uv.lock",
         project_root / "pyproject.toml",
     ):
@@ -236,32 +273,110 @@ def publish_live_candidate(live_session, run_id, policy):
                     matching["manifest"]["cutoff"]
                 ) < _instant(payload["generated_at"]):
                     raise ValueError("registered training manifest mismatch")
-                if (
-                    matching["model_sha256"] != model_sha
-                    or trusted_model_bytes.read_bytes(live_session.root / "trade-models", model_sha)
-                    != data
+                model_dir = SimpleNamespace(root=live_session.root / "trade-models")
+                with (
+                    paired_portfolio_protocol._pinned_root(live_session.ledger) as check_ledger,
+                    paired_portfolio_protocol._pinned_root(model_dir) as check_model,
                 ):
-                    raise ValueError("registered model bytes mismatch")
-                return dict(matching, created=False)
+                    if (
+                        matching["model_sha256"] != model_sha
+                        or trusted_model_bytes.read_bytes(model_dir.root, model_sha) != data
+                    ):
+                        raise ValueError("registered model bytes mismatch")
+                    receipts = _read_receipts(live_session.ledger, records, checked)
+                    check_ledger()
+                    check_model()
+                    now_retry = _instant(live_session.clock())
+                    current_records = live_session.ledger._read(_NAME)
+                    current_receipts = _read_receipts(
+                        live_session.ledger, current_records, now_retry
+                    )
+                    if (
+                        now_retry < checked
+                        or current_records != records
+                        or current_receipts != receipts
+                        or _publisher_hash() != publisher
+                        or _environment() != environment
+                    ):
+                        raise ValueError("registered model changed during retry")
+                    check_ledger()
+                    check_model()
+                    return dict(
+                        matching,
+                        durability_receipt=receipts.get(matching["event_id"]),
+                        timing_status=(
+                            "verified" if matching["event_id"] in receipts else "timing_unverified"
+                        ),
+                        created=False,
+                    )
             if _environment() != environment or _publisher_hash() != publisher:
                 raise ValueError("publication environment or source changed")
             root = live_session.root / "trade-models"
             root.mkdir(mode=0o700, exist_ok=True)
-            published = trusted_model_bytes.put_bytes(root, data)
-            if published != model_sha:
-                raise ValueError("published model hash mismatch")
-            recorded = _instant(live_session.clock())
-            if recorded < checked:
-                raise ValueError("publication clock moved backwards")
-            item = dict(
-                model_id=model_id,
-                event_id=uuid.uuid4().hex,
-                status="committed",
-                identity=identity,
-                model_sha256=model_sha,
-                manifest=manifest,
-                manifest_sha256=trade_research._digest(manifest),
-                recorded_at=recorded.isoformat(),
-            )
-            live_session.ledger._append(_NAME, item)
-            return dict(item, created=True)
+            model_dir = SimpleNamespace(root=root)
+            with (
+                paired_portfolio_protocol._pinned_root(live_session.ledger) as check_ledger,
+                paired_portfolio_protocol._pinned_root(model_dir) as check_model,
+            ):
+                published = trusted_model_bytes.put_bytes(root, data)
+                check_model()
+                if (
+                    published != model_sha
+                    or trusted_model_bytes.read_bytes(root, model_sha) != data
+                ):
+                    raise ValueError("published model hash mismatch")
+                paired_portfolio_protocol._sync_ledger_directory(model_dir)
+                check_model()
+                recorded = _instant(live_session.clock())
+                if recorded < checked:
+                    raise ValueError("publication clock moved backwards")
+                item = dict(
+                    model_id=model_id,
+                    event_id=uuid.uuid4().hex,
+                    status="committed",
+                    identity=identity,
+                    model_sha256=model_sha,
+                    manifest=manifest,
+                    manifest_sha256=trade_research._digest(manifest),
+                    recorded_at=recorded.isoformat(),
+                )
+                check_ledger()
+                live_session.ledger._append(_NAME, item)
+                check_ledger()
+                paired_portfolio_protocol._sync_ledger_directory(live_session.ledger)
+                check_ledger()
+                check_model()
+                observed = _instant(live_session.clock())
+                if observed < recorded:
+                    raise ValueError("publication clock moved backwards after persistence")
+                receipt = dict(
+                    receipt_id=uuid.uuid4().hex,
+                    model_event_id=item["event_id"],
+                    model_id=model_id,
+                    event_sha256=trade_research._digest(item),
+                    model_sha256=model_sha,
+                    manifest_sha256=item["manifest_sha256"],
+                    observed_at=observed.isoformat(),
+                    durability="model_and_registry_fsync_pinned_v1",
+                )
+                receipt["receipt_sha256"] = trade_research._digest(receipt)
+                live_session.ledger._append(_RECEIPTS, receipt)
+                check_ledger()
+                final = _instant(live_session.clock())
+                if final < observed:
+                    raise ValueError("publication clock moved backwards after receipt")
+                current_records = live_session.ledger._read(_NAME)
+                verified = _read_receipts(live_session.ledger, current_records, final)
+                check_ledger()
+                check_model()
+                if (
+                    item not in current_records
+                    or verified.get(item["event_id"]) != receipt
+                    or trusted_model_bytes.read_bytes(root, model_sha) != data
+                ):
+                    raise ValueError("model publication changed")
+                if _instant(live_session.clock()) < final:
+                    raise ValueError("publication clock moved backwards after verification")
+                check_ledger()
+                check_model()
+                return dict(item, durability_receipt=receipt, created=True)

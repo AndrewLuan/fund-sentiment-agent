@@ -86,8 +86,10 @@ def _freeze(live_session, prediction_id, policy):
     if run["event_id"] != registry["identity"]["research_event_id"]:
         raise ValueError("research changed")
     cutoff = _instant(features["information_cutoff"])
-    if cutoff <= _instant(registry["recorded_at"]) or cutoff <= _instant(
-        registry["manifest"]["cutoff"]
+    if (
+        cutoff <= _instant(registry["recorded_at"])
+        or cutoff <= _instant(registry["manifest"]["cutoff"])
+        or cutoff <= _instant(loaded["durability_receipt"]["observed_at"])
     ):
         raise ValueError("forecast precedes model registration")
     training = {(r["account_id"], r["buy_order_id"]) for r in registry["manifest"]["cases"]}

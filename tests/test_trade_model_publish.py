@@ -147,3 +147,58 @@ def test_environment_change_during_serialization_rejected(rig, monkeypatch):
         module.publish_live_candidate(live, run["run_id"], POLICY)
     assert live.ledger._read("trade_model_registry") == []
     assert not (live.root / "trade-models").exists()
+
+
+def test_registry_persisted_without_receipt_never_backfilled(rig, monkeypatch):
+    live, clock, _ = rig
+    run, _, _ = setup_run(live, clock, monkeypatch)
+    original = live.ledger._append
+
+    def stop(name, item):
+        if name == module._RECEIPTS:
+            raise OSError("receipt unavailable")
+        return original(name, item)
+
+    monkeypatch.setattr(live.ledger, "_append", stop)
+    with pytest.raises(OSError, match="receipt unavailable"):
+        module.publish_live_candidate(live, run["run_id"], POLICY)
+    monkeypatch.setattr(live.ledger, "_append", original)
+    result = module.publish_live_candidate(live, run["run_id"], POLICY)
+    assert not result["created"] and result["durability_receipt"] is None
+    assert not (live.ledger.root / "trade_model_registry_receipts.jsonl").exists()
+
+
+def test_receipt_persisted_then_interrupted_is_reused(rig, monkeypatch):
+    live, clock, _ = rig
+    run, _, _ = setup_run(live, clock, monkeypatch)
+    original = live.ledger._append
+
+    def stop(name, item):
+        result = original(name, item)
+        if name == module._RECEIPTS:
+            raise OSError("after receipt")
+        return result
+
+    monkeypatch.setattr(live.ledger, "_append", stop)
+    with pytest.raises(OSError, match="after receipt"):
+        module.publish_live_candidate(live, run["run_id"], POLICY)
+    path = live.ledger.root / "trade_model_registry_receipts.jsonl"
+    before = path.read_bytes()
+    monkeypatch.setattr(live.ledger, "_append", original)
+    result = module.publish_live_candidate(live, run["run_id"], POLICY)
+    assert not result["created"] and result["durability_receipt"] is not None
+    assert path.read_bytes() == before
+
+
+def test_directory_sync_failure_preserves_no_authenticated_model(rig, monkeypatch):
+    live, clock, _ = rig
+    run, _, _ = setup_run(live, clock, monkeypatch)
+
+    def fail(_):
+        raise OSError("directory sync failure")
+
+    monkeypatch.setattr(module.paired_portfolio_protocol, "_sync_ledger_directory", fail)
+    with pytest.raises(OSError, match="directory sync failure"):
+        module.publish_live_candidate(live, run["run_id"], POLICY)
+    assert live.ledger._read("trade_model_registry") == []
+    assert live.ledger._read(module._RECEIPTS) == []

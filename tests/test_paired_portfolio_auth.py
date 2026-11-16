@@ -15,6 +15,8 @@ rig = test_live.rig
 
 
 def setup_auth(rig, monkeypatch):
+    from datetime import timedelta
+
     live, clock, _ = rig
     first = next(iter(live.funds.values()))
     live.funds = {
@@ -33,6 +35,7 @@ def setup_auth(rig, monkeypatch):
     )
     for code in content["funds"]:
         content["funds"][code]["rules"] = live.funds[code].rules.model_dump(mode="json")
+    clock[0] += timedelta(microseconds=1)
     paired_portfolio_protocol.register(live.ledger, content)
     return live, clock, model, baseline, content
 
@@ -141,4 +144,21 @@ def test_historical_protocol_timing_is_unverified(rig, monkeypatch):
         == "timing_unverified"
     )
     with pytest.raises(ValueError, match="timing unverified"):
+        auth.authenticate_paired_protocol(live, content["group"], POLICY, ["frequency"])
+
+
+def test_model_persistence_upper_bound_must_precede_protocol(rig, monkeypatch):
+    import json
+
+    from fund_research import trade_research
+
+    live, clock, _, _, content = setup_auth(rig, monkeypatch)
+    path = live.ledger.root / "trade_model_registry_receipts.jsonl"
+    receipt = json.loads(path.read_text())
+    receipt["observed_at"] = clock[0].isoformat()
+    receipt["receipt_sha256"] = trade_research._digest(
+        {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+    )
+    path.write_text(json.dumps(receipt) + "\n")
+    with pytest.raises(ValueError, match="timing mismatch"):
         auth.authenticate_paired_protocol(live, content["group"], POLICY, ["frequency"])
