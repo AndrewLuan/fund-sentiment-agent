@@ -238,6 +238,27 @@ def forward_distribution_status(
     output(_live_session(ctx, live_config, require_existing=True).distribution_status())
 
 
+@app.command("forward-trade-success")
+@friendly_errors
+def forward_trade_success(
+    ctx: typer.Context,
+    account: str = "sentiment",
+    live_config: Path = Path("config/forward.json"),
+):
+    """只读统计已核验的模拟交易；20 笔且净盈利比例超过 50% 满足阈值。"""
+    from .daily_supervision import read_account_snapshots
+    from .live import load_live
+    from .trade_success import summarize
+
+    if account not in {"sentiment", "frequency"}:
+        raise ValueError("账户须为 sentiment 或 frequency")
+    selected = live_config if live_config.is_absolute() else ctx.obj["root"] / live_config
+    settings = load_live(selected)
+    path = ctx.obj["root"] / settings.root / "paper.sqlite3"
+    view = read_account_snapshots(path, account)
+    output(summarize(account, view["snapshots"], view["state"]))
+
+
 @app.command("forward-elect-cash")
 @friendly_errors
 def forward_elect_cash(
