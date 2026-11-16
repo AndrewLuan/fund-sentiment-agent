@@ -1,0 +1,104 @@
+"""离线保存逐买入订单的不可变日度反馈快照。
+
+refresh 在 PaperStore 的 SQLite 写事务内读取时钟和账户状态，调用 lot_feedback，
+按账户、买入订单和估值日追加版本；相同输入和计算结果复用既有版本。输入、结果、
+真实采集时刻及三个模块导入时的磁盘文件联合 SHA256 都保存在同一事务中。
+运行期文件变化会拒绝写入；部署时应在源码稳定后启动进程并加载依赖。
+调用方提供净值和事件覆盖声明，负责其真实性；本模块也提供当前账本的快照记录。
+"""
+
+import hashlib
+import json
+from contextlib import closing
+from pathlib import Path
+
+from . import lot_feedback as feedback_module
+from . import paper as paper_module
+from .paper import _day, _instant
+
+
+def _json(value):
+    return json.dumps(
+        value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    )
+
+
+def _method_hash():
+    digest = hashlib.sha256()
+    for path in (Path(__file__), Path(feedback_module.__file__), Path(paper_module.__file__)):
+        data = path.read_bytes()
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return digest.hexdigest()
+
+
+_LOADED_METHOD_SHA256 = _method_hash()
+
+
+def refresh(store, account_id, buy_order_id, valuation_date, nav, coverage):
+    """在写锁内读取当前账本和时钟，返回已有或新增的版本记录。"""
+    day = _day(valuation_date).isoformat()
+    # 固定调用方输入，避免等待写锁期间对象发生变化。
+    nav, coverage = json.loads(_json([nav, coverage]))
+    with closing(store._connect()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        captured_at = _instant(store.clock()).isoformat()
+        state = store._load(db, account_id)
+        method = _method_hash()
+        if method != _LOADED_METHOD_SHA256:
+            raise RuntimeError("calculation source changed; reload modules before refresh")
+        output = feedback_module.lot_feedback(state, buy_order_id, captured_at, day, nav, coverage)
+        comparable = dict(output)
+        comparable.pop("snapshot_at", None)
+        content = dict(
+            state=state, nav=nav, coverage=coverage, method_sha256=method, result=comparable
+        )
+        fingerprint = hashlib.sha256(_json(content).encode("utf-8")).hexdigest()
+        db.execute("""CREATE TABLE IF NOT EXISTS daily_supervision (
+            account_id TEXT NOT NULL, buy_order_id TEXT NOT NULL, valuation_date TEXT NOT NULL,
+            version INTEGER NOT NULL, fingerprint TEXT NOT NULL, captured_at TEXT NOT NULL,
+            method_sha256 TEXT NOT NULL, input_json TEXT NOT NULL, result_json TEXT NOT NULL,
+            PRIMARY KEY(account_id, buy_order_id, valuation_date, version))""")
+        row = db.execute(
+            """SELECT version, fingerprint, captured_at, method_sha256, input_json, result_json
+            FROM daily_supervision WHERE account_id=? AND buy_order_id=? AND valuation_date=?
+            ORDER BY version DESC LIMIT 1""",
+            (account_id, buy_order_id, day),
+        ).fetchone()
+        if row and row[1] == fingerprint:
+            db.commit()
+            return dict(
+                version=row[0],
+                fingerprint=row[1],
+                captured_at=row[2],
+                method_sha256=row[3],
+                inputs=json.loads(row[4]),
+                result=json.loads(row[5]),
+                created=False,
+            )
+        version = row[0] + 1 if row else 1
+        inputs = dict(state=state, nav=nav, coverage=coverage)
+        db.execute(
+            "INSERT INTO daily_supervision VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                account_id,
+                buy_order_id,
+                day,
+                version,
+                fingerprint,
+                captured_at,
+                method,
+                _json(inputs),
+                _json(output),
+            ),
+        )
+        db.commit()
+        return dict(
+            version=version,
+            fingerprint=fingerprint,
+            captured_at=captured_at,
+            method_sha256=method,
+            inputs=inputs,
+            result=output,
+            created=True,
+        )
