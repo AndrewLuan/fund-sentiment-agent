@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import trade_future_inference, trade_model_publish, trade_research
+from . import trade_future_inference, trade_model_publish, trade_paired_baseline, trade_research
 from .paper import _instant
 
 
@@ -24,7 +24,12 @@ def _records(ledger, now):
     records = ledger._read(_NAME)
     registry = ledger._read(trade_model_publish._NAME)
     predictions = ledger.records("predictions")
-    ids, events = set(), set()
+    ids, events, logical_ids = set(), set(), set()
+    verified_records = []
+    try:
+        current_baseline_method = trade_paired_baseline._method_hash()
+    except OSError:
+        current_baseline_method = None
     for row in records:
         if (
             row.get("status") != "committed"
@@ -42,6 +47,10 @@ def _records(ledger, now):
             raise ValueError("invalid or duplicate signal record")
         uuid.UUID(row["event_id"])
         result = row["result"]
+        logical_id = (row["identity"]["prediction_id"], row["identity"]["policy_sha256"])
+        if logical_id in logical_ids:
+            raise ValueError("duplicate prediction and policy signal")
+        logical_ids.add(logical_id)
         models = [m for m in registry if m.get("event_id") == result.get("model_event_id")]
         forecasts = [
             p for p in predictions if p.get("prediction_id") == result.get("prediction_id")
@@ -50,6 +59,43 @@ def _records(ledger, now):
             raise ValueError("signal model or forecast unavailable")
         model, forecast = models[0], forecasts[0]
         trade_model_publish._validate_registry_item(model, now)
+        protocol = row["identity"].get("protocol")
+        if protocol not in ("development_signal_v1", "development_signal_v2"):
+            raise ValueError("invalid signal protocol")
+        baseline_verification = "legacy_unpaired"
+        if protocol == "development_signal_v2":
+            baseline = row.get("baseline") or {}
+            baseline_identity = baseline.get("identity") or {}
+            if (
+                baseline.get("baseline_id") != trade_research._digest(baseline_identity)
+                or baseline_identity.get("protocol") != "training_date_equal_frequency_v1"
+                or baseline_identity.get("model_id") != model["model_id"]
+                or baseline_identity.get("model_event_id") != model["event_id"]
+                or baseline_identity.get("model_sha256") != model["model_sha256"]
+                or baseline_identity.get("training_manifest_sha256") != model["manifest_sha256"]
+                or not isinstance(baseline_identity.get("method_sha256"), str)
+                or re.fullmatch(r"[0-9a-f]{64}", baseline_identity["method_sha256"]) is None
+                or type(baseline_identity.get("probability")) not in (int, float)
+                or not math.isfinite(baseline_identity["probability"])
+                or not 0 <= baseline_identity["probability"] <= 1
+                or not _instant(model["recorded_at"])
+                <= _instant(baseline["checked_at"])
+                <= _instant(row["recorded_at"])
+            ):
+                raise ValueError("invalid paired baseline")
+            if (
+                current_baseline_method is not None
+                and current_baseline_method == trade_paired_baseline._LOADED_METHOD
+                and baseline_identity["method_sha256"] == current_baseline_method
+            ):
+                calculated = trade_paired_baseline.trade_forward_evaluation._baseline(
+                    model, {"result": result, "recorded_at": row["recorded_at"]}
+                )
+                if calculated != baseline_identity["probability"]:
+                    raise ValueError("invalid paired baseline")
+                baseline_verification = "verified"
+            else:
+                baseline_verification = "baseline_method_unavailable"
         if (
             model["model_id"] != result.get("model_id")
             or model["model_sha256"] != row["model_sha256"]
@@ -93,7 +139,8 @@ def _records(ledger, now):
             raise ValueError("invalid frozen signal semantics")
         ids.add(row["signal_id"])
         events.add(row["event_id"])
-    return records
+        verified_records.append(dict(row, baseline_verification=baseline_verification))
+    return verified_records
 
 
 def _check_model_accounts(ledger, model, expected_accounts):
@@ -133,13 +180,21 @@ def freeze_live_signal(live_session, prediction_id, policy, *, mode, expected_ac
         prediction_id=prediction_id,
         policy_sha256=trade_research._digest(policy),
         mode=mode,
-        protocol="development_signal_v1",
+        protocol="development_signal_v2",
     )
     signal_id = trade_research._digest(identity)
     with live_session.lock:
         with live_session.ledger.lock:
             rows = _records(live_session.ledger, _instant(live_session.clock()))
-            matching = next((r for r in rows if r["signal_id"] == signal_id), None)
+            matching = next(
+                (
+                    r
+                    for r in rows
+                    if r["identity"].get("prediction_id") == prediction_id
+                    and r["identity"].get("policy_sha256") == identity["policy_sha256"]
+                ),
+                None,
+            )
             if matching:
                 _check_history_accounts(live_session.ledger, matching, expected_accounts)
                 return dict(matching, created=False, verification="frozen_history")
@@ -149,13 +204,24 @@ def freeze_live_signal(live_session, prediction_id, policy, *, mode, expected_ac
                 live_session, prediction_id, policy
             )
             _check_model_accounts(live_session.ledger, registry, expected_accounts)
+            baseline = trade_paired_baseline.derive_live_baseline(live_session, policy)
+            if baseline["identity"]["model_id"] != registry["model_id"]:
+                raise ValueError("baseline model changed")
     result = trade_future_inference.predict_live_development(live_session, prediction_id, policy)
     if result.get("status") != "provisional":
         raise ValueError("inference unavailable: " + "; ".join(result.get("reasons", [])))
     with live_session.lock:
         with live_session.ledger.lock:
             rows = _records(live_session.ledger, _instant(live_session.clock()))
-            matching = next((r for r in rows if r["signal_id"] == signal_id), None)
+            matching = next(
+                (
+                    r
+                    for r in rows
+                    if r["identity"].get("prediction_id") == prediction_id
+                    and r["identity"].get("policy_sha256") == identity["policy_sha256"]
+                ),
+                None,
+            )
             if matching:
                 _check_history_accounts(live_session.ledger, matching, expected_accounts)
                 if {k: v for k, v in matching["result"].items() if k != "checked_at"} != {
@@ -169,6 +235,11 @@ def freeze_live_signal(live_session, prediction_id, policy, *, mode, expected_ac
                 trade_future_inference._freeze(live_session, prediction_id, policy)
             )
             _check_model_accounts(live_session.ledger, current_registry, expected_accounts)
+            current_baseline = trade_paired_baseline.derive_live_baseline(live_session, policy)
+            final_now = _instant(live_session.clock())
+            if final_now < now or final_now < _instant(current_baseline["checked_at"]):
+                raise ValueError("signal clock moved backwards")
+            now = final_now
 
             def stable(data):
                 return {k: v for k, v in data.items() if k != "generated_at"}
@@ -178,6 +249,8 @@ def freeze_live_signal(live_session, prediction_id, policy, *, mode, expected_ac
                 or registry != current_registry
                 or deps != current_deps
                 or independence != current_independence
+                or baseline["baseline_id"] != current_baseline["baseline_id"]
+                or baseline["identity"] != current_baseline["identity"]
                 or now < checked
                 or _instant(result["checked_at"]) > now
                 or result["model_id"] != registry["model_id"]
@@ -209,6 +282,7 @@ def freeze_live_signal(live_session, prediction_id, policy, *, mode, expected_ac
                 dependency_sha256=deps,
                 signal_source_sha256=_LOADED_SOURCE,
                 inference_method_sha256=result["method_sha256"],
+                baseline=current_baseline,
                 result=result,
                 result_sha256=trade_research._digest(result),
             )

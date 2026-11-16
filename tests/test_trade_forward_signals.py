@@ -36,8 +36,38 @@ def test_synthetic_idempotent_after_deadline(rig, monkeypatch, tmp_path):
     )
     assert first["created"] and not second["created"] and first["event_id"] == second["event_id"]
     assert first["clock_provenance"] == "local_system_crosscheck"
+    assert first["identity"]["protocol"] == "development_signal_v2"
+    assert first["baseline"]["identity"]["model_id"] == first["result"]["model_id"]
     assert second["verification"] == "frozen_history"
     assert Path(live.paper.path).read_bytes() == before
+
+
+def test_existing_v1_remains_unpaired_history(rig, monkeypatch, tmp_path):
+    import json
+
+    from fund_research import trade_research
+
+    live, clock, _ = rig
+    _, forecast = fixture_forecast(live, clock, monkeypatch, tmp_path)
+    patch_clock(monkeypatch, clock)
+    signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    path = live.ledger.root / "trade_forward_signals.jsonl"
+    item = json.loads(path.read_text())
+    item["identity"]["protocol"] = "development_signal_v1"
+    item["signal_id"] = trade_research._digest(item["identity"])
+    item.pop("baseline")
+    item["event_sha256"] = trade_research._digest(
+        {k: v for k, v in item.items() if k != "event_sha256"}
+    )
+    path.write_text(json.dumps(item) + "\n")
+    restored = signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    assert restored["verification"] == "frozen_history" and "baseline" not in restored
+    assert restored["baseline_verification"] == "legacy_unpaired"
+    assert len(live.ledger._read("trade_forward_signals")) == 1
 
 
 def test_missed_deadline_and_synthetic_as_forward_rejected(rig, monkeypatch, tmp_path):
@@ -106,7 +136,7 @@ def test_tampered_model_even_with_rehashed_record_rejected(rig, monkeypatch, tmp
         {k: v for k, v in row.items() if k != "event_sha256"}
     )
     path.write_text(json.dumps(row) + "\n")
-    with pytest.raises(ValueError, match="semantics"):
+    with pytest.raises(ValueError, match="semantics|paired baseline"):
         signals.freeze_live_signal(
             live,
             forecast.prediction_id,
@@ -313,3 +343,57 @@ def test_model_registry_change_during_inference_prevents_commit(rig, monkeypatch
         thread.join(5)
     assert not thread.is_alive() and errors
     assert live.ledger._read("trade_forward_signals") == []
+
+
+def test_tampered_paired_probability_rejected_even_when_rehashed(rig, monkeypatch, tmp_path):
+    import json
+
+    from fund_research import trade_research
+
+    live, clock, _ = rig
+    _, forecast = fixture_forecast(live, clock, monkeypatch, tmp_path)
+    patch_clock(monkeypatch, clock)
+    signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    path = live.ledger.root / "trade_forward_signals.jsonl"
+    row = json.loads(path.read_text())
+    row["baseline"]["identity"]["probability"] = 0.999
+    row["baseline"]["baseline_id"] = trade_research._digest(row["baseline"]["identity"])
+    row["event_sha256"] = trade_research._digest(
+        {k: v for k, v in row.items() if k != "event_sha256"}
+    )
+    path.write_text(json.dumps(row) + "\n")
+    with pytest.raises(ValueError, match="paired baseline"):
+        signals.freeze_live_signal(
+            live,
+            forecast.prediction_id,
+            POLICY,
+            mode="local_forward",
+            expected_accounts=["frequency"],
+        )
+
+
+def test_old_baseline_method_remains_readable_without_recalculation(rig, monkeypatch, tmp_path):
+    live, clock, _ = rig
+    _, forecast = fixture_forecast(live, clock, monkeypatch, tmp_path)
+    patch_clock(monkeypatch, clock)
+    first = signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    path = live.ledger.root / "trade_forward_signals.jsonl"
+    before = path.read_bytes()
+    monkeypatch.setattr(signals.trade_paired_baseline, "_method_hash", lambda: "a" * 64)
+
+    def forbidden(*args):
+        raise AssertionError("historical baseline must not be recomputed")
+
+    monkeypatch.setattr(
+        signals.trade_paired_baseline.trade_forward_evaluation, "_baseline", forbidden
+    )
+    recovered = signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    assert recovered["event_id"] == first["event_id"]
+    assert recovered["baseline_verification"] == "baseline_method_unavailable"
+    assert path.read_bytes() == before

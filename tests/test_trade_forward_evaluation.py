@@ -44,6 +44,8 @@ def row(i, day, label, p):
 
 
 def test_equal_date_metrics_and_training_baseline():
+    from fund_research.trade_research import _digest
+
     triples = [
         row(1, "2026-01-03", "positive", 0.8),
         row(2, "2026-01-03", "negative", 0.6),
@@ -73,6 +75,21 @@ def test_equal_date_metrics_and_training_baseline():
     result = evaluate(signals, cases, links, models=[model])
     assert result["metrics"]["n"] == 3 and result["metrics"]["n_target_dates"] == 2
     assert result["metrics"]["brier_score"] == pytest.approx(0.12)
+    assert result["baseline"]["status"] == "unavailable"
+    model["manifest_sha256"] = _digest(model["manifest"])
+    baseline_identity = dict(
+        model_id="m",
+        model_event_id="e",
+        training_manifest_sha256=model["manifest_sha256"],
+        probability=0.5,
+    )
+    for signal in signals:
+        signal["identity"]["protocol"] = "development_signal_v2"
+        signal["baseline_verification"] = "verified"
+        signal["baseline"] = dict(
+            identity=baseline_identity, baseline_id=_digest(baseline_identity)
+        )
+    result = evaluate(signals, cases, links, models=[model])
     assert result["baseline"]["status"] == "available" and all(
         x["baseline_probability"] == 0.5 for x in result["eligible"]
     )
@@ -141,3 +158,21 @@ def test_training_baseline_rejects_noncanonical_or_early_label():
         target_nav_date="20250103", label_available_at="2025-01-04T00:00:00+00:00"
     )
     assert evaluate([signal], [case], [link], models=[model])["baseline"]["status"] == "unavailable"
+
+
+def test_unavailable_baseline_excluded_from_paired_metrics(monkeypatch):
+    from fund_research import trade_forward_evaluation as evaluation
+
+    signal, case, link = row(1, "2026-01-03", "positive", 0.8)
+    signal["identity"]["protocol"] = "development_signal_v2"
+    signal["baseline_verification"] = "baseline_method_unavailable"
+    model = {"model_id": "m"}
+
+    def forbidden(*args):
+        raise AssertionError("unavailable baseline must not be recomputed")
+
+    monkeypatch.setattr(evaluation, "_baseline", forbidden)
+    output = evaluate([signal], [case], [link], models=[model])
+    assert output["metrics"]["n"] == 1
+    assert output["baseline"]["status"] == "unavailable"
+    assert output["eligible"][0]["baseline_probability"] is None

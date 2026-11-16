@@ -15,6 +15,7 @@ import pandas as pd
 
 from .experiment import _metrics
 from .paper import _instant
+from .trade_research import _digest
 
 _TARGET = "positive_final_net_profit_among_completed_nonzero_cases"
 
@@ -151,7 +152,24 @@ def evaluate(signals, cases, associations, *, models=()):
             ):
                 raise ValueError("invalid probability")
             model = model_map.get(result["model_id"])
-            base = _baseline(model, signal) if model else None
+            base = None
+            if (
+                model
+                and signal["identity"].get("protocol") == "development_signal_v2"
+                and signal.get("baseline_verification") == "verified"
+            ):
+                paired = signal.get("baseline") or {}
+                identity = paired.get("identity") or {}
+                calculated = _baseline(model, signal)
+                if (
+                    paired.get("baseline_id") == _digest(identity)
+                    and identity.get("model_id") == model["model_id"]
+                    and identity.get("model_event_id") == model["event_id"]
+                    and identity.get("training_manifest_sha256") == model.get("manifest_sha256")
+                    and calculated is not None
+                    and identity.get("probability") == calculated
+                ):
+                    base = calculated
             eligible.append(
                 dict(
                     account_id=key[0],
