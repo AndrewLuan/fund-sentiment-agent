@@ -2,22 +2,25 @@
 
 使用 Ledger 临时账本、注入时钟和独立基金日期，覆盖重复搜索结果、未知发布时间、
 不完整审阅、证据及关系时间、过期登记及预测共同截止；CLI 使用相同账本接口。
+快照测试检查实际所选标注、未选标注及损坏快照的拒绝，使用临时账本与合成净值。
 """
 
 import json
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from pathlib import Path
 
 import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
+import fund_research.sentiment as sentiment_module
 from fund_research.cli import app
 from fund_research.collection_review import CollectionPlanInput, CollectionReviewInput
 from fund_research.evaluation_plan import EvaluationPlanInput
 from fund_research.ledger import Ledger
 from fund_research.models import EvidenceInput, ForecastInput, SearchRunInput
-from fund_research.sentiment import AnnotationInput
+from fund_research.sentiment import AnnotationInput, SnapshotInput
 
 BASE = datetime(2026, 1, 5, 10, tzinfo=timezone.utc)
 
@@ -261,6 +264,9 @@ def test_forecast_alignment(context, offset, aligned):
     assert result["aligned"] is aligned
     assert result["checks"]["information_cutoff"] is aligned
     assert "不证明标注" in result["scope"]
+    assert result["annotation_snapshots"]["forecast_snapshot_ids"] == []
+    assert result["annotation_snapshots"]["missing_annotation_ids"] == [view["annotation_id"]]
+    assert result["annotation_snapshots"]["status"] == "none_referenced"
     runner = CliRunner()
     result = runner.invoke(
         app,
@@ -274,3 +280,102 @@ def test_forecast_alignment(context, offset, aligned):
     )
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["aligned"] is aligned
+
+
+@pytest.mark.parametrize("include_second", [False, True])
+def test_snapshot_annotation_membership_and_integrity(context, include_second):
+    store, clock, plan, parent, candidate, runs, make_view, tmp_path = context
+    view1, source1 = make_view(0)
+    view2, source2 = make_view(1)
+    review = store.add_collection_review(request(plan, runs, views=[view1, view2]))
+    annotation = next(
+        item
+        for item in store.records("annotations")
+        if item["annotation_id"] == view1["annotation_id"]
+    )
+    feature_method = store.add_method(
+        name="features",
+        hypothesis="合成特征",
+        files={"sentiment.py": Path(sentiment_module.__file__).read_text()},
+    )
+    clock[0] = plan.information_cutoff
+    sentiment_snapshot = store.build_sentiment(
+        SnapshotInput(
+            annotation_ids=[view1["annotation_id"]],
+            fund_code=plan.fund_code,
+            base_nav_date=parent.expected_panel[0].base_nav_date,
+            cutoff_at=plan.information_cutoff,
+            annotation_method_id=annotation["method_id"],
+            feature_method_id=feature_method.method_id,
+        )
+    )
+    snapshot_ids = [sentiment_snapshot["snapshot_id"]]
+    if include_second:
+        second_snapshot = store.build_sentiment(
+            SnapshotInput(
+                annotation_ids=[view2["annotation_id"]],
+                fund_code=plan.fund_code,
+                base_nav_date=parent.expected_panel[0].base_nav_date,
+                cutoff_at=plan.information_cutoff,
+                annotation_method_id=annotation["method_id"],
+                feature_method_id=feature_method.method_id,
+            )
+        )
+        snapshot_ids.append(second_snapshot["snapshot_id"])
+    path = tmp_path / "history.csv"
+    pd.DataFrame(
+        [
+            {
+                "fund_code": "003096",
+                "nav_date": "2026-01-05",
+                "unit_nav": 1.0,
+                "observed_at": BASE.isoformat(),
+                "source": "synthetic",
+            }
+        ]
+    ).to_csv(path, index=False)
+    prediction = store.add_forecast(
+        ForecastInput(
+            **parent.expected_panel[0].model_dump(),
+            information_cutoff=plan.information_cutoff,
+            method_id=candidate.method_id,
+            evidence_ids=[source1.evidence_id, source2.evidence_id],
+            sentiment_snapshot_ids=snapshot_ids,
+            p_up=0.5,
+            data_snapshot_sha256=sha256(path.read_bytes()).hexdigest(),
+            rationale="合成",
+            mode="forward",
+        ),
+        snapshot=path,
+    )
+    result = store.compare_collection_forecast(review.review_id, prediction.prediction_id)
+    membership = result["annotation_snapshots"]
+    assert membership["references"][view1["annotation_id"]] == [sentiment_snapshot["snapshot_id"]]
+    assert membership["missing_annotation_ids"] == (
+        [] if include_second else [view2["annotation_id"]]
+    )
+    assert membership["status"] == ("all_referenced" if include_second else "partially_referenced")
+    assert "不证明" in membership["scope"]
+    empty_review = store.add_collection_review(request(plan, runs))
+    empty_result = store.compare_collection_forecast(
+        empty_review.review_id, prediction.prediction_id
+    )
+    assert empty_result["annotation_snapshots"]["status"] == "no_reviewed_views"
+    assert set(empty_result["annotation_snapshots"]["other_annotation_ids"]) == (
+        {view1["annotation_id"], view2["annotation_id"]}
+        if include_second
+        else {view1["annotation_id"]}
+    )
+    ledger_file = store.root / "sentiment_snapshots.jsonl"
+    records = [json.loads(line) for line in ledger_file.read_text().splitlines()]
+    record = records[0]
+    clock[0] += timedelta(minutes=1)
+    record["recorded_at"] = clock[0].isoformat()
+    ledger_file.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records))
+    with pytest.raises(ValueError, match="晚于预测登记时间"):
+        store.compare_collection_forecast(review.review_id, prediction.prediction_id)
+    record["recorded_at"] = sentiment_snapshot["recorded_at"]
+    record["result"]["csv"] += "损坏"
+    ledger_file.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records))
+    with pytest.raises(ValueError, match="哈希"):
+        store.compare_collection_forecast(review.review_id, prediction.prediction_id)

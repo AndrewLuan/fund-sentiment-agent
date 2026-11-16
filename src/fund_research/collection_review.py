@@ -7,7 +7,8 @@ CollectionReviewInput 显式声明已审阅的搜索结果位置、缺口及观�
 register_collection_review 检查来源、引用和时序并追加不可变记录。状态分为有观点、
 规定范围完成无观点、范围不完整；coverage_complete 独立标示有观点时的缺口。
 compare_collection_forecast 只读检查指定前向预测与计划、审阅及截止的记录关系；
-证据 ID 的包含关系不证明标注或快照进入了预测计算。
+复用 Ledger.validate_forecast_dependencies 和 SnapshotInput 核对预测显式引用的快照，
+逐标注列出其所在快照及缺失项；快照引用不证明算法实际读取了该特征。
 复用 Ledger 的 FileLock、jsonlines、SearchRun、Evidence、Annotation 与评价计划；
 CLI 调用本模块。不联网、不训练、不预测、不断言网页真实或人工审阅确实完成。
 调用者声明的查询覆盖、关系与语义是研究判断；内容哈希只保证本地身份一致。
@@ -21,11 +22,11 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, Field, StrictBool, StrictInt, model_validator
+from pydantic import AwareDatetime, Field, StrictBool, StrictInt, TypeAdapter, model_validator
 
 from .evaluation_plan import EvaluationPlan, _index, _verify_method_identity
 from .models import Evidence, Forecast, FundCode, Method, Nonempty, Record, SearchRun
-from .sentiment import Annotation
+from .sentiment import Annotation, SnapshotInput
 
 if TYPE_CHECKING:
     from .ledger import Ledger
@@ -299,6 +300,34 @@ def compare_collection_forecast(store: Ledger, review_id: UUID, prediction_id: s
         forecast = forecasts[prediction_id]
         annotations = _index(store._read("annotations"), Annotation, "annotation_id")
         expected = {annotations[v.annotation_id].evidence_id for v in review.views}
+        selected_ids = {view.annotation_id for view in review.views}
+        snapshot_references = {identity: [] for identity in sorted(selected_ids)}
+        other_annotations = set()
+        if forecast.sentiment_snapshot_ids:
+            store.validate_forecast_dependencies([forecast])
+            for snapshot_id in forecast.sentiment_snapshot_ids:
+                snapshot = store.sentiment_snapshot(snapshot_id)
+                recorded_at = TypeAdapter(AwareDatetime).validate_python(snapshot["recorded_at"])
+                if recorded_at > forecast.issued_at:
+                    raise ValueError("预测引用的舆情快照晚于预测登记时间")
+                manifest = snapshot["result"]["manifest"]
+                selection = SnapshotInput.model_validate(
+                    {key: manifest[key] for key in SnapshotInput.model_fields if key in manifest}
+                )
+                for annotation_id in selection.annotation_ids:
+                    if annotation_id in snapshot_references:
+                        snapshot_references[annotation_id].append(snapshot_id)
+                    else:
+                        other_annotations.add(annotation_id)
+        missing_annotations = [key for key, ids in snapshot_references.items() if not ids]
+        if not selected_ids:
+            membership_status = "no_reviewed_views"
+        elif len(missing_annotations) == len(selected_ids):
+            membership_status = "none_referenced"
+        elif missing_annotations:
+            membership_status = "partially_referenced"
+        else:
+            membership_status = "all_referenced"
         checks = {
             "forward_on_time": forecast.mode == "forward" and not forecast.late,
             "candidate_method": forecast.method_id == parent.candidate_method_id,
@@ -314,8 +343,18 @@ def compare_collection_forecast(store: Ledger, review_id: UUID, prediction_id: s
             "review_id": str(review_id),
             "prediction_id": prediction_id,
             "aligned": all(checks.values()),
+            "aligned_scope": "仅指下列 checks 中的预测字段与证据身份对齐",
             "checks": checks,
             "coverage_complete": review.coverage_complete,
             "status": review.status,
             "scope": "字段与证据身份对齐；不证明标注或快照实际进入预测计算",
+            "annotation_snapshots": {
+                "status": membership_status,
+                "reviewed_annotation_count": len(selected_ids),
+                "forecast_snapshot_ids": forecast.sentiment_snapshot_ids,
+                "references": snapshot_references,
+                "missing_annotation_ids": missing_annotations,
+                "other_annotation_ids": sorted(other_annotations),
+                "scope": "预测声明快照的标注引用；不证明算法实际读取特征",
+            },
         }
