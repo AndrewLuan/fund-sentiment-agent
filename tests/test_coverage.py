@@ -4,6 +4,7 @@ item 生成跨域、重复来源及缺失账号的合成证据；测试检查统
 时间案例区分原帖发布、实际获取及登记，基金筛选不从正文猜测相关性。
 显式小批ID与既有筛选取交集，遗漏、重复或空清单拒绝，不能绕过时间边界。
 CLI 验证带时区参数、错误返回与账本字节不变；不访问网络或训练模型。
+来源表示按声明的重写摘要和未声明分别统计，保留重复、来源范围及未知发布时间。
 """
 
 import copy
@@ -56,6 +57,7 @@ def test_repeated_material_retained_and_identities_scoped_by_host():
     assert result["summary"] == {
         "evidence_records": 5,
         "content_scopes": {"body": 4, "excerpt": 1},
+        "source_representation_counts": {"not_declared": 5},
         "source_kinds": {"web": 5},
         "declared_account_keys": 3,
         "records_without_account_id": 1,
@@ -75,6 +77,31 @@ def test_repeated_material_retained_and_identities_scoped_by_host():
     assert (
         summarize_evidence_coverage(records, as_of=AS_OF)["input_records_sha256"]
         != result["input_records_sha256"]
+    )
+
+
+def test_representation_counts_preserve_unknown_and_duplicate_sources():
+    records = [item("a"), item("b"), item("c", host="two.example")]
+    records[0]["provenance"]["source_representation"] = {
+        "kind": "rewritten_summary",
+        "original_url": "https://one.example/original",
+    }
+    records[1]["provenance"]["source_representation"] = {
+        "kind": "rewritten_summary",
+        "original_url": "https://one.example/original",
+    }
+    records[2]["provenance"] = None
+    report = summarize_evidence_coverage(records, as_of=AS_OF)
+    assert report["summary"]["source_representation_counts"] == {
+        "not_declared": 1,
+        "rewritten_summary": 2,
+    }
+    assert report["by_source_host"][0]["source_representation_counts"] == {"rewritten_summary": 2}
+    assert report["by_source_host"][1]["source_representation_counts"] == {"not_declared": 1}
+    assert report["summary"]["unknown_published_at_records"] == 3
+    assert (
+        summarize_evidence_coverage([], as_of=AS_OF)["summary"]["source_representation_counts"]
+        == {}
     )
 
 

@@ -453,6 +453,8 @@ uv run fund-research --data-dir data/research/ledger evidence-coverage \
 
 `published_at` 未填就计为未知，不从 `source_times` 猜日期。`published_before_observed_since_records` 仅描述已明确发布时间的旧材料；没有采集起点时为null。输入哈希绑定全部规范化Evidence记录及其顺序，区别于原账本文件字节哈希。此命令不采集、不标注、不训练、不改写账本；按需使用，不能将补齐字段设为下一轮广域采集的前置条件。
 
+`source_representation_counts` 按实际选择的证据分别统计 `rewritten_summary` 和 `not_declared`；后者表示来源表示字段未声明。整体及各域名分别计数，重复记录继续保留。`sentiment-report` 的来源覆盖使用相同统计，具体原URL及声明仍可在逐例 provenance 查看。
+
 ## 从证据生成舆情特征
 
 先登记实际使用的标注说明；项目提供可修改的[标注起点](../.agents/skills/fund-research/references/annotation.md)。再登记当前聚合代码：

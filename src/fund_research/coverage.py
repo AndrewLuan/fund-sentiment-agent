@@ -6,6 +6,7 @@ summarize_evidence_coverage 复用 Evidence/Pydantic 校验，按获取与登记
 用 pandas 分组及计数展示来源、材料层级、已声明账号和来源ID；不删除重复证据。
 账号及来源ID按 URL host 分域，仅统计调用者已提供字段，名字不作为账号身份。
 原始 source_times 不提升为 published_at；采集窗口不等于帖子发布时间窗口。
+source_representation_counts 单独展示工具声明的重写摘要及未声明项；未声明不证明原文。
 输入列表的规范化 JSON 哈希和选中证据ID随结果保留。重复 evidence_id 拒绝，
 但不同 evidence_id 的相同正文、来源ID或URL全部保留，不认证独立人群或完整性。
 本模块无网络、账本写入、训练与语义推断；cli 的 evidence-coverage 使用此入口。
@@ -166,6 +167,9 @@ def _summary(frame: pd.DataFrame, observed_since: datetime | None) -> dict:
         "content_scopes": {
             str(k): int(v) for k, v in frame.groupby("content_scope").size().items()
         },
+        "source_representation_counts": {
+            str(k): int(v) for k, v in frame.groupby("source_representation").size().items()
+        },
         "source_kinds": {str(k): int(v) for k, v in frame.groupby("source_kind").size().items()},
         "declared_account_keys": len(authors.drop_duplicates()),
         "records_without_account_id": len(frame) - len(authors),
@@ -219,6 +223,11 @@ def summarize_evidence_coverage(
                 "author_id": author_id if author_id and author_id.strip() else None,
                 "source_record_id": source_id if source_id and source_id.strip() else None,
                 "content_scope": provenance.content_scope if provenance else "unknown",
+                "source_representation": (
+                    provenance.source_representation.kind
+                    if provenance and provenance.source_representation
+                    else "not_declared"
+                ),
                 "source_kind": e.source_kind,
                 "published_at": e.published_at,
             }
@@ -230,6 +239,7 @@ def summarize_evidence_coverage(
             "author_id",
             "source_record_id",
             "content_scope",
+            "source_representation",
             "source_kind",
             "published_at",
         ],
@@ -254,6 +264,7 @@ def summarize_evidence_coverage(
             "Account and source keys are declared IDs scoped by exact URL host; names do not merge identities.",
             "Repeated evidence is retained; a repeated source key does not prove identical text.",
             "The observation window is not a publication window; raw source_times remain uninterpreted.",
+            "Representation counts describe tool declarations; not_declared does not certify original text.",
             "Fund selection uses explicit related_funds only; omitted tags do not establish irrelevance.",
             "Explicit evidence IDs intersect time and fund filters; selected IDs retain input order.",
         ],

@@ -1,5 +1,7 @@
 # 复用与适配决策
 
+证据概览增加来源表示计数，直接复用已有 `Evidence.provenance.source_representation` 与 pandas 分组。`sentiment-report` 原有覆盖汇总自动继承同一统计，逐例来源字段保持原样；未声明的记录单列，重复不合并。独立合成账本复核了基础及离散度两种快照的报告和CLI只读行为。
+
 网页摘录到证据的交接复用 `prepare_web_capture`、`extract_web_excerpt`、`SearchRunInput` 和 `EvidenceInput`：新增只读草稿入口核对已登记页面调用的完整内容，保留页面来源序号到结果序号的映射，输出原摘录区间和哈希。原账本 `evidence` 入口负责最终登记；来源声明的重写摘要及原URL由可选 provenance 字段持久化。没有新增搜索、解析或存储框架。[操作说明](usage.md#检查网页工具返回的来源边界)
 
 Terra／medium用11月4日已保存的页面封装及其已登记调用验证草稿，原摘录、来源映射及哈希一致，正式账本JSONL前后哈希一致。该次CLI输出为有效JSON且stderr为空；shell后续赋值使用了只读变量 `status`，故确切退出码未被保存。命令、输出和哈希保存在 `data/research/source-handoff-review-20261116/validation/`。158项相关离线测试通过，另有独立合成CLI核验。
