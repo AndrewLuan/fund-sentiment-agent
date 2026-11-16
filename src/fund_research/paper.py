@@ -24,6 +24,9 @@ AdviceIntent 与 record_advice_batch 将策略意图保存在对应账户状态�
 find_order_by_request 支持提交订单后、记录结果前中断的恢复；旧账户缺字段按空列表读取。
 reconcile_advices 不依赖行情，在本地事务中恢复订单关联和已过截止的意图；advance
 同样执行该校验，重复调用不生成订单或改写已完成结果。
+新确认买入批次保存来源订单和含申购费的剩余成本；卖出按已有FIFO逐批保存份额、
+成本、赎回费和净额，使用固定28位半偶Decimal计算。旧批次缺成本时分配成本为空。
+订单分别留存净值获取和状态推进的实际时间；这些字段为模拟记录，不自动归因分红。
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ import sqlite3
 import uuid
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Literal
@@ -43,6 +46,7 @@ import pandas as pd
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictFloat, model_validator
 
 D = Decimal
+ALLOCATION_CONTEXT = Context(prec=28, rounding=ROUND_HALF_EVEN)
 
 
 class FeeBand(BaseModel):
@@ -652,6 +656,8 @@ class PaperStore:
                         matches.sort(key=lambda r: r["observed_at"])
                         nav = matches[0]["nav"]
                         o["nav"] = str(nav)
+                        o["nav_observed_at"] = matches[0]["observed_at"].isoformat()
+                        o["executed_recorded_at"] = now.isoformat()
                         o["confirm_date"] = _offset(
                             execution, rules.confirmation_sessions, rules
                         ).isoformat()
@@ -663,11 +669,13 @@ class PaperStore:
                         ).isoformat()
                         if o["side"] == "buy":
                             amount = D(o["amount"])
-                            net = amount / (1 + rules.purchase_fee_rate)
-                            o["fee"] = str(amount - net)
-                            o["units"] = str(net / nav)
+                            with localcontext(ALLOCATION_CONTEXT):
+                                net = amount / (1 + rules.purchase_fee_rate)
+                                o["fee"] = str(amount - net)
+                                o["units"] = str(net / nav)
                         else:
                             remaining, proceeds, fee = D(o["units"]), D(0), D(0)
+                            allocations = []
                             for lot in state["lots"]:
                                 if (
                                     lot["fund_code"] != o["fund_code"]
@@ -678,21 +686,61 @@ class PaperStore:
                                     .date()
                                 ):
                                     continue
-                                take = min(D(lot["units"]), remaining)
+                                units_before = D(lot["units"])
+                                if not units_before.is_finite() or units_before < 0:
+                                    raise ValueError("invalid lot units")
+                                if units_before == 0:
+                                    continue
+                                if ("cost_remaining_exact" in lot) != ("buy_order_id" in lot):
+                                    raise ValueError("incomplete lot cost identity")
+                                take = min(units_before, remaining)
                                 days = (_day(o["confirm_date"]) - _day(lot["confirm_date"])).days
                                 band = next(
                                     b
                                     for b in rules.redemption_fee_bands
                                     if b.max_days is None or days < b.max_days
                                 )
-                                gross = take * nav
-                                fee += gross * band.fee_rate
-                                proceeds += gross * (1 - band.fee_rate)
-                                lot["units"] = str(D(lot["units"]) - take)
-                                remaining -= take
+                                with localcontext(ALLOCATION_CONTEXT):
+                                    gross = take * nav
+                                    lot_fee = gross * band.fee_rate
+                                    net = gross - lot_fee
+                                    fee += lot_fee
+                                    proceeds += net
+                                    cost = None
+                                    if "cost_remaining_exact" in lot:
+                                        prior_cost = D(lot["cost_remaining_exact"])
+                                        if not prior_cost.is_finite() or prior_cost < 0:
+                                            raise ValueError("invalid lot remaining cost")
+                                        cost = (
+                                            prior_cost
+                                            if take == units_before
+                                            else prior_cost * take / units_before
+                                        )
+                                        lot["cost_remaining_exact"] = str(prior_cost - cost)
+                                    lot["units"] = str(units_before - take)
+                                    remaining -= take
+                                    allocations.append(
+                                        {
+                                            "buy_order_id": lot.get("buy_order_id"),
+                                            "units_exact": str(take),
+                                            "allocated_cost_exact": str(cost)
+                                            if cost is not None
+                                            else None,
+                                            "gross_exact": str(gross),
+                                            "fee_exact": str(lot_fee),
+                                            "net_exact": str(net),
+                                            "fee_rate": str(band.fee_rate),
+                                            "holding_days": days,
+                                            "price_pnl_before_distributions_exact": str(net - cost)
+                                            if cost is not None
+                                            else None,
+                                        }
+                                    )
                             if remaining:
                                 raise ValueError("insufficient units at execution")
                             o["fee"], o["proceeds"] = str(fee), str(proceeds)
+                            o["allocations"] = allocations
+                            o["allocation_policy"] = "fifo_decimal28_half_even_v1"
                         state["fees_paid"] = str(D(state["fees_paid"]) + D(o["fee"]))
                         o["status"] = "executed"
                     if o["status"] == "executed" and now.astimezone(
@@ -705,16 +753,22 @@ class PaperStore:
                                     units=o["units"],
                                     confirm_date=o["confirm_date"],
                                     available_date=o["available_date"],
+                                    buy_order_id=o["order_id"],
+                                    initial_units_exact=o["units"],
+                                    initial_cost_exact=o["amount"],
+                                    cost_remaining_exact=o["amount"],
                                 )
                             )
                             o["status"] = "confirmed"
                         else:
                             o["status"] = "awaiting_payment"
+                        o["confirmed_recorded_at"] = now.isoformat()
                     if o["status"] == "awaiting_payment" and now.astimezone(
                         timezone(timedelta(hours=8))
                     ).date() >= _day(o["payment_date"]):
                         state["cash"] = str(D(state["cash"]) + D(o["proceeds"]))
                         o["status"] = "paid"
+                        o["paid_recorded_at"] = now.isoformat()
                 for dividend in state.get("cash_dividends", []):
                     event = dividend["event"]
                     if dividend["status"] == "registered" and now >= _close(_day(event["ex_date"])):
