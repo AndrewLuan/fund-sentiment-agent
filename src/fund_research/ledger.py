@@ -18,6 +18,7 @@ add_evidence 在同一锁内核对检索 UUID、结果序号、URL、原查询�
 证据保持兼容；内容仍由调用者显式提供，检索结果存在不能证明其正文已阅读。
 add_method 复用models.method_content_id固化方法文本身份；add_forecast 固化行情与显式舆情快照 ID，要求舆情所用证据
 已列入请求，_validate_forecast_sentiment 核对账本关联、CSV 与有效时间，不自动改写请求。
+消费快照时复核引用原文与标注/特征方法内容身份；历史预测的幂等返回保持原记录。
 直接引用证据的非空基金标签须包含预测基金；空列表保留为调用者未声明关联。
 add_forecast 可选 reject_late 在持锁追加前复核当前时钟，供有严格截止的批次使用。
 显式有界候选在追加前调用context_adjustment核验基线引用、步长与概率；通用旧方法沿用原输入。
@@ -447,7 +448,14 @@ class Ledger:
             method_ids = (selection.annotation_method_id, selection.feature_method_id)
             if any(key not in methods for key in method_ids):
                 raise ValueError("舆情快照引用的标注或特征方法未登记")
+            for key in method_ids:
+                definition = methods[key].model_dump(
+                    include={"name", "hypothesis", "files", "parent_method_id"}
+                )
+                if method_content_id(**definition) != key:
+                    raise ValueError("舆情快照方法内容与身份哈希不一致")
             for annotation, source in zip(selected, sources, strict=True):
+                annotation.validate_contexts(source.content)
                 if annotation.recorded_at < max(
                     source.observed_at,
                     source.recorded_at,

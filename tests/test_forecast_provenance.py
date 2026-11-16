@@ -4,6 +4,7 @@
 # 隔离、可选离散度及旧清单缺省兼容、引用和哈希一致性、显式证据子集、旧记录默认值及跨日幂等重试。
 # 代码库关系：组合 models.ForecastInput、sentiment.SnapshotInput 与真实 Ledger；
 # 不训练或加载模型。故障注入只修改 tmp_path 内账本，检验写入失败不产生正式预测。
+# 快照消费重新核验标注逐字引用及方法内容身份，保护损坏记录的失败边界。
 # 输入输出与副作用：使用固定日期和合成文本；所有文件限于临时目录，不读取 data、
 # 不联网、不调用 LLM，不修改已有测试文件或真实研究记录。
 
@@ -155,6 +156,26 @@ def test_forward_allows_late_aggregation_and_keeps_explicit_snapshot_and_revisio
         reopened.add_forecast(
             request.model_copy(update={"sentiment_snapshot_ids": []}), snapshot=case["nav"]
         )
+
+
+@pytest.mark.parametrize("mode", ["forward", "replay"])
+@pytest.mark.parametrize("damage", ["quote", "annotation_method", "feature_method"])
+def test_snapshot_dependency_corruption_rejected_before_forecast_write(case, mode, damage):
+    store = case["store"]
+    if damage == "quote":
+        path = store.root / "annotations.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows[0]["contexts"] = [{"quote": "不在证据中的文字"}]
+    else:
+        path = store.root / "methods.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        target = next(row for row in rows if row["method_id"] == case[damage].method_id)
+        target["files"][next(iter(target["files"]))] += "损坏"
+    path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+    with pytest.raises(ValueError, match="quote|方法内容与身份"):
+        store.add_forecast(case["request"].model_copy(update={"mode": mode}), snapshot=case["nav"])
+    assert store.records("predictions") == []
+    assert not (store.root / "snapshots").exists()
 
 
 def test_legacy_forecast_without_snapshot_field_loads_and_retries_without_rewrite(case):
