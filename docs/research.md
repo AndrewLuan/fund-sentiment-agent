@@ -3066,6 +3066,8 @@ Terra／medium于11月13日06:47:18—06:47:20调用现有 `action-case-review` 
 
 随后在同一隔离发现任务中核验中欧动态公告接口。产品页内的 Nuxt 数据将003096的 `productId` 绑定为391，页面配置的 `businessServer` 为 `/ws-business-server`；公告组件使用 GET 请求 [productAnn](https://www.zofund.com/ws-business-server/fund/productAnn)。2026年11月17日02:17（北京时间）分别请求 `productId=391`、`type=2`、`pageNum=1/2`、`pageSize=10`、`isPreview=0`、`siteno=main`、`merchantId=0`，日期与关键词参数留空。两页均返回 HTTP 200、`code=0`，各含10条，响应声明共148条、15页；首页前5条标题与产品页预览一致。返回行的 `productId` 为176，391与176的产品／份额映射仍待核验。产品页、组件脚本及两页原始响应、请求参数、实际观察时间和 SHA256 保存在 `data/research/zofund-directory-discovery-20261117/`；全部分页与批量公告的覆盖状态为 `unknown`。
 
+随后补充核对中欧官方原件：003096 C类产品页的数据将其 `productId` 标为391，并将相关的003095 A类标为176；[003095 A类产品页](https://www.zofund.com/fundDetail/003095/index.html)也将该份额的 `productId` 标为176。分别以391和176请求 `type=2` 的第1页，两个原始响应 SHA256 均为 `1724cd0d36a10271cf84bc80982909afe8d740c6423ab06baa600be0565a4e83`。[2021年分红公告](https://www.zofund.com/tempdir/minisite/20210113/2ab15ef9-21a3-42d0-b10c-c5ffb98b7b07_1610538347540.pdf)列明003095为基金主代码、003095和003096分别为A类和C类，且两类每10份分红金额分别为0.3561元和0.3531元。该次核验确认两份额身份及这次首页响应一致；不同份额的事件适用范围和金额继续逐公告正文核实。A类产品页、公告原件与接口响应保存在 `data/research/zofund-directory-discovery-20261117/`，目录覆盖状态保持 `unknown`。
+
 进一步检查博时页面后，发现其通过 `/column/infoList.json` 的 POST 请求加载公告。针对023520保存的前两页各含15条，响应声明共62条、5页；请求和响应原件、时间及哈希保存在 `data/research/bosera-discovery-20261117/`。页面级解析保留公告顺序和重复项，完整覆盖状态保持 `unknown`。
 
 三处入口当前均作为事件发现材料，覆盖状态保持 `unknown`。后续可复用项目的 `requests` 原字节采集、BeautifulSoup和pandas解析，以及 `nav_audit.parse_event_page` 的原件哈希和生命周期窗口核验思路；官方页面需按各自结构建立适配规则。
