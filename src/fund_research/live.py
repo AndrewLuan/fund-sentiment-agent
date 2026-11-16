@@ -7,6 +7,7 @@ cycle 登记频率基线及模拟指令，apply_sentiment 消费当前Codex已�
 显式绑定有界策略的新方法通过context_adjustment核验实际周期基线、调整和概率，
 校验完成后再创建应用记录；命名有界候选的新交接须绑定策略，其它方法保留通用入口。
 write_report 原子替换看板报告，错误和滞后数据保留；浏览器刷新不触发交易。
+预测明细保留账本原有理由和信息截止，供看板解释每一条预测的依据及时间范围。
 报告中的 prediction_scores 直接使用 Ledger.score 的日期等权分组，保留准时、迟到、
 回放及待结算边界；方法名称另附映射，不在看板重算或混入模拟交易收益。
 交易日历仅用于本次明确配置的境内基金，基金暂停日仍须配置。历史研究目录不改写。
@@ -790,6 +791,8 @@ class LiveSession:
                 "p_up": p["p_up"],
                 "method": names.get(p["method_id"], p["method_id"]),
                 "issued_at": p["issued_at"],
+                "information_cutoff": p.get("information_cutoff"),
+                "rationale": p.get("rationale"),
                 "status": outcomes.get(p["prediction_id"], {}).get("status", "pending"),
                 "actual_return": outcomes.get(p["prediction_id"], {}).get("actual_return"),
             }

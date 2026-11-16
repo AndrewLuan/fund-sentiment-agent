@@ -971,6 +971,8 @@ PYTHONPATH=src .venv/bin/python autoresearch/classic-261028-2237/run_current_coh
 
 本地只读看板可用 `.venv/bin/python -m streamlit run src/fund_research/dashboard.py --server.address 127.0.0.1 --server.port 8501 --server.headless true -- --report data/forward/report.json` 启动，每 30 秒读取报告，地址为 `http://127.0.0.1:8501`。它展示最新取得的官方日频净值，不是盘中实时报价；主机和 Codex 必须可运行才能执行计划任务。
 
+新生成报告的预测表包含账本原有预测理由和信息截止时间，便于结合概率理解当时依据。旧报告缺少这两个字段时显示“未记录”；下一次授权的正常报告更新会包含它们。
+
 模拟假设 T+1 交易日确认、T+2 可赎回、T+7 交易日到账；按配置的原费率、无渠道折扣计算，I 类申购费为零仍待核实。实际申赎限制须另行核对；现金分红已有显式选择和登记入口，再投资与拆分尚未实现。账户规则冻结，不能通过静默修改配置重置账户。
 
 前向报告的 `cycle_status` 描述最近保存周期，包含该周期的基准日、目标日、生成时间、固定截止、快照哈希、基线状态和舆情应用身份。`baseline_status=preparing/ready` 分别表示基线准备中／已完成；舆情状态从对应 `applications/目标日.json` 和账本预测绑定派生，使用 `baseline_preparing`、`awaiting_codex_forecasts`、`planned`、`applied` 或 `unknown`。`unknown` 附带具体错误。周期日期用于识别这份历史进度；`cycle-latest.json` 中旧的 `sentiment_status` 保留其创建时语义。

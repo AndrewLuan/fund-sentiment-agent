@@ -2,6 +2,7 @@
 # 主要职责：load_report 校验本地 JSON；render 展示账户、收益曲线和预测。
 # 账户资金分别展示现金、交易待结算资金和已登记现金分红的应收款；不据页面计算派息。
 # 预测验证展示报告内原账本评分，准时/迟到/回放分开，显示已结算日期与待验证数。
+# 每条预测展示报告内保存的理由与信息截止；旧报告缺字段时显示未记录。
 # 不从页面预测明细重算分数；旧报告未附评分与没有预测分别提示，金额和方向成绩不混合。
 # 报告生成时间超过24小时则提示陈旧；此阈值只判断文件更新，不推断基金净值发布日历。
 # 代码库关系：由 Streamlit 命令启动，--report 指向其他流程生成的报告。
@@ -323,6 +324,10 @@ def render(path):
                     "目标净值日期": f.get("target_nav_date") or "未知",
                     "上涨概率": percent(f.get("p_up")),
                     "方法": methods.get(f.get("method"), f.get("method") or "未知"),
+                    "信息截止": beijing(f.get("information_cutoff"))
+                    if f.get("information_cutoff")
+                    else "未记录",
+                    "预测依据": f.get("rationale") or "未记录",
                     "状态": {"pending": "待验证"}.get(f.get("status"), f.get("status") or "未知"),
                 }
                 for f in forecasts

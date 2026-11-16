@@ -2,6 +2,7 @@
 
 覆盖预测、订单与错误恢复，核对报告保留账本评分及共同日期、待结算边界；
 周期测试检查冻结快照、基线准备与舆情应用状态、失败恢复及固定截止。
+报告测试将每条预测的理由和信息截止与账本原记录逐项比较。
 有界候选核验真实周期基线引用、固定步长和支持声明；损坏预测在应用记录及订单前拒绝，
 合法候选经过两次应用保持相同订单，另一个已登记基线不能替代本周期基线。
 所有调用写入临时目录，不运行真实行情、账户或日程。
@@ -66,6 +67,10 @@ def test_cycle_refresh_and_error_recovery(rig):
     live, clock, state = rig
     report = live.cycle()
     assert len(report["forecasts"]) == 2
+    originals = live.ledger.records("predictions")
+    assert [(x["rationale"], x["information_cutoff"]) for x in report["forecasts"]] == [
+        (x["rationale"], x["information_cutoff"]) for x in originals
+    ]
     assert all(f["method"] == "pooled_recent_up_frequency" for f in report["forecasts"])
     first_score = next(iter(report["prediction_scores"]["groups"].values()))
     assert first_score["pending"] == 2 and first_score["settled"] == 0

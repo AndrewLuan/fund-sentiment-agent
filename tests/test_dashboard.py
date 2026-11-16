@@ -1,6 +1,7 @@
 # 功能概述：离线核验模拟收益看板的空报告、有效报告和损坏报告。
 # 主要职责：使用 Streamlit AppTest 执行页面并检查用户可见状态与只读行为。
 # 预测评分核对分组、已结算日期与待验证数；缺失旧格式不伪造零分，坏评分拒绝展示。
+# 预测表保留原理由和信息截止；旧报告缺字段明确显示未记录。
 # 代码库关系：对应 src/fund_research/dashboard.py，不启动网络或交易流程。
 # 输入输出与副作用：在临时目录创建报告，测试结束后由 pytest 清理。
 import json
@@ -71,6 +72,31 @@ def test_old_report_does_not_invent_prediction_scores(monkeypatch, tmp_path):
     assert not app.exception
     assert any("未附预测评分" in item.value for item in app.caption)
     assert not any("涨跌准确率" in item.value.columns for item in app.dataframe)
+    row = next(item.value for item in app.dataframe if "预测依据" in item.value.columns).iloc[0]
+    assert row["预测依据"] == "未记录" and row["信息截止"] == "未记录"
+
+
+def test_forecast_reason_and_cutoff_are_visible(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps(
+            {
+                "forecasts": [
+                    {
+                        "fund_code": "003096",
+                        "p_up": 0.45,
+                        "rationale": "近期频率基线；材料不足",
+                        "information_cutoff": "2026-11-16T12:30:00Z",
+                    }
+                ]
+            }
+        )
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    row = next(item.value for item in app.dataframe if "预测依据" in item.value.columns).iloc[0]
+    assert row["预测依据"] == "近期频率基线；材料不足"
+    assert "2026-11-16 20:30" in row["信息截止"]
 
 
 def test_old_timestamp_warns_without_changing_report_or_hiding_returns(monkeypatch, tmp_path):
