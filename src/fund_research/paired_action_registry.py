@@ -14,6 +14,7 @@ from .daily_supervision import read_account_snapshots
 from .paper import _instant
 
 _NAME = "paired_action_registry"
+_RECEIPTS = "paired_action_registry_receipts"
 
 
 def _source_hash():
@@ -80,17 +81,42 @@ def _read(ledger, now):
             event_ids.add(event["event_id"])
         except (KeyError, TypeError, AttributeError) as exc:
             raise ValueError("invalid rule registry") from exc
-    return events
+    by_id = {event["event_id"]: event for event in events}
+    receipts, seen_receipts, seen_targets = {}, set(), set()
+    for receipt in ledger._read(_RECEIPTS):
+        try:
+            target = by_id[receipt["event_id_ref"]]
+            observed = _instant(receipt["observed_at"])
+            if (
+                receipt["receipt_id"] in seen_receipts
+                or receipt["event_id_ref"] in seen_targets
+                or receipt["event_sha256_ref"] != target["event_sha256"]
+                or receipt["receipt_sha256"]
+                != trade_research._digest(
+                    {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+                )
+                or receipt["durability"] != "file_and_ancestor_fsync_pinned_v1"
+                or not _instant(target["recorded_at"]) <= observed <= now
+            ):
+                raise ValueError("invalid action rule receipt")
+            uuid.UUID(receipt["receipt_id"])
+            seen_receipts.add(receipt["receipt_id"])
+            seen_targets.add(receipt["event_id_ref"])
+            receipts[receipt["event_id_ref"]] = receipt
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError("invalid action rule receipt") from exc
+    return [dict(event, durability_receipt=receipts.get(event["event_id"])) for event in events]
 
 
 def register(ledger, *, role, buy_threshold, sell_threshold, min_net_profit_probability=None):
     """登记内置动作规则及参数；相同身份复用已有事件。"""
     params = _parameters(role, buy_threshold, sell_threshold, min_net_profit_probability)
-    with ledger.lock:
+    with ledger.lock, paired_portfolio_protocol._pinned_root(ledger) as check_root:
         now = _instant(ledger.clock())
         if _source_hash() != _LOADED_SOURCE:
             raise ValueError("rule source changed")
         rows = _read(ledger, now)
+        check_root()
         identity = dict(parameters=params, source_sha256=_LOADED_SOURCE)
         rule_id = trade_research._digest(identity)
         existing = next((r for r in rows if r["rule_id"] == rule_id), None)
@@ -98,6 +124,14 @@ def register(ledger, *, role, buy_threshold, sell_threshold, min_net_profit_prob
         if finished < now or _source_hash() != _LOADED_SOURCE:
             raise ValueError("rule source or clock changed")
         if existing:
+            check_root()
+            rechecked = _read(ledger, finished)
+            check_root()
+            if next((r for r in rechecked if r["rule_id"] == rule_id), None) != existing:
+                raise ValueError("rule or receipt changed during retry")
+            if _instant(ledger.clock()) < finished:
+                raise ValueError("rule clock moved backwards during retry")
+            check_root()
             return dict(existing, created=False)
         event = dict(
             event_id=uuid.uuid4().hex,
@@ -107,8 +141,40 @@ def register(ledger, *, role, buy_threshold, sell_threshold, min_net_profit_prob
             status="committed",
         )
         event["event_sha256"] = trade_research._digest(event)
+        check_root()
         ledger._append(_NAME, event)
-        return dict(event, created=True)
+        check_root()
+        paired_portfolio_protocol._sync_ledger_directory(ledger)
+        check_root()
+        observed = _instant(ledger.clock())
+        if observed < finished:
+            raise ValueError("rule clock moved backwards after persistence")
+        receipt = dict(
+            receipt_id=uuid.uuid4().hex,
+            event_id_ref=event["event_id"],
+            event_sha256_ref=event["event_sha256"],
+            observed_at=observed.isoformat(),
+            durability="file_and_ancestor_fsync_pinned_v1",
+        )
+        receipt["receipt_sha256"] = trade_research._digest(receipt)
+        check_root()
+        ledger._append(_RECEIPTS, receipt)
+        check_root()
+        final = _instant(ledger.clock())
+        if final < observed:
+            raise ValueError("rule clock moved backwards after receipt")
+        rechecked = _read(ledger, final)
+        check_root()
+        stored = next((r for r in rechecked if r["event_id"] == event["event_id"]), None)
+        if (
+            stored is None
+            or stored.get("durability_receipt") != receipt
+            or _source_hash() != _LOADED_SOURCE
+            or _instant(ledger.clock()) < final
+        ):
+            raise ValueError("rule or receipt changed after write")
+        check_root()
+        return dict(stored, created=True)
 
 
 def verify_protocol(live_session, group, policy, expected_accounts):
@@ -116,7 +182,10 @@ def verify_protocol(live_session, group, policy, expected_accounts):
     unavailable = dict(status="unavailable", execution_authorized=False)
     try:
         with live_session.lock:
-            with live_session.ledger.lock:
+            with (
+                live_session.ledger.lock,
+                paired_portfolio_protocol._pinned_root(live_session.ledger) as check_root,
+            ):
                 accounts_before = {
                     account: read_account_snapshots(
                         live_session.paper.path, account, include_requests=True
@@ -147,7 +216,9 @@ def verify_protocol(live_session, group, policy, expected_accounts):
                         declared["sha256"] != item["event_sha256"]
                         or item["identity"]["parameters"]["role"] != role
                         or item["identity"]["source_sha256"] != _LOADED_SOURCE
-                        or _instant(item["recorded_at"]) > _instant(protocol["recorded_at"])
+                        or not item.get("durability_receipt")
+                        or _instant(item["durability_receipt"]["observed_at"])
+                        >= _instant(protocol["recorded_at"])
                     ):
                         raise ValueError("rule identity, source or timing mismatch")
                     found[role] = item
@@ -169,6 +240,10 @@ def verify_protocol(live_session, group, policy, expected_accounts):
                     for account in expected_accounts
                 }
                 final = _instant(live_session.clock())
+                final_rules = _read(live_session.ledger, final)
+                check_root()
+                verified_at = _instant(live_session.clock())
+                check_root()
                 if (
                     _source_hash() != _LOADED_SOURCE
                     or {k: v for k, v in partial.items() if k != "checked_at"}
@@ -178,7 +253,9 @@ def verify_protocol(live_session, group, policy, expected_accounts):
                     or _instant(rechecked["checked_at"]) < now
                     or final < _instant(rechecked["checked_at"])
                     or final < now
-                    or final >= _instant(protocol["protocol"]["start_at"])
+                    or verified_at < final
+                    or verified_at >= _instant(protocol["protocol"]["start_at"])
+                    or any(item not in final_rules for item in found.values())
                 ):
                     raise ValueError("rule source or clock changed")
                 return dict(
@@ -189,7 +266,7 @@ def verify_protocol(live_session, group, policy, expected_accounts):
                     protocol_event_id=protocol["event_id"],
                     candidate_rule_id=found["candidate"]["rule_id"],
                     baseline_rule_id=found["baseline"]["rule_id"],
-                    checked_at=final.isoformat(),
+                    checked_at=verified_at.isoformat(),
                 )
     except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
         return dict(unavailable, reason=f"{type(exc).__name__}: {exc}")

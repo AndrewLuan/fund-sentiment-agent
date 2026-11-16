@@ -15,6 +15,8 @@ rig = test_live.rig
 
 
 def configure(rig, monkeypatch):
+    from datetime import timedelta
+
     live, clock, _, _, content = setup_auth(rig, monkeypatch)
     baseline = registry.register(
         live.ledger, role="baseline", buy_threshold=0.55, sell_threshold=0.45
@@ -28,6 +30,7 @@ def configure(rig, monkeypatch):
     )
     for role, item in (("candidate", candidate), ("baseline", baseline)):
         content[f"{role}_action_rule"] = dict(identity=item["rule_id"], sha256=item["event_sha256"])
+    clock[0] += timedelta(microseconds=1)
     paired_portfolio_protocol.register(live.ledger, content)
     return live, clock, content, candidate
 
@@ -137,4 +140,146 @@ def test_registration_timestamp_before_write(rig, monkeypatch):
         sell_threshold=0.45,
         min_net_profit_probability=0.777,
     )
-    assert result["recorded_at"] == clock[0].isoformat()
+    assert result["recorded_at"] == (clock[0] - timedelta(hours=1)).isoformat()
+    assert result["durability_receipt"]["observed_at"] == result["recorded_at"]
+
+
+def test_missing_rule_receipt_never_retroactively_certified(rig, monkeypatch):
+    live, _, content, _ = configure(rig, monkeypatch)
+    path = live.ledger.root / "paired_action_registry_receipts.jsonl"
+    path.unlink()
+    rows = registry._read(live.ledger, live.clock())
+    assert all(row["durability_receipt"] is None for row in rows)
+    assert (
+        registry.verify_protocol(live, content["group"], POLICY, ["frequency"])["status"]
+        == "unavailable"
+    )
+    again = registry.register(live.ledger, role="baseline", buy_threshold=0.55, sell_threshold=0.45)
+    assert not again["created"] and again["durability_receipt"] is None and not path.exists()
+
+
+def test_rule_receipt_must_strictly_precede_protocol_prepare(rig, monkeypatch):
+    import json
+
+    from fund_research import trade_research
+
+    live, clock, content, _ = configure(rig, monkeypatch)
+    path = live.ledger.root / "paired_action_registry_receipts.jsonl"
+    receipts = [json.loads(line) for line in path.read_text().splitlines()]
+    receipts[0]["observed_at"] = clock[0].isoformat()
+    receipts[0]["receipt_sha256"] = trade_research._digest(
+        {k: v for k, v in receipts[0].items() if k != "receipt_sha256"}
+    )
+    path.write_text("".join(json.dumps(row) + "\n" for row in receipts))
+    assert (
+        registry.verify_protocol(live, content["group"], POLICY, ["frequency"])["status"]
+        == "unavailable"
+    )
+
+
+def test_action_receipt_crash_and_directory_swap_fail_closed(rig, monkeypatch):
+    live, _, _, _ = configure(rig, monkeypatch)
+    original = live.ledger._append
+
+    def crash(name, item):
+        if name == registry._RECEIPTS:
+            raise OSError("receipt failure")
+        return original(name, item)
+
+    monkeypatch.setattr(live.ledger, "_append", crash)
+    with pytest.raises(OSError, match="receipt failure"):
+        registry.register(
+            live.ledger,
+            role="candidate",
+            buy_threshold=0.55,
+            sell_threshold=0.45,
+            min_net_profit_probability=0.7123,
+        )
+    monkeypatch.setattr(live.ledger, "_append", original)
+    old = registry.register(
+        live.ledger,
+        role="candidate",
+        buy_threshold=0.55,
+        sell_threshold=0.45,
+        min_net_profit_probability=0.7123,
+    )
+    assert not old["created"] and old["durability_receipt"] is None
+
+
+def test_rule_directory_replacement_during_sync_rejected(rig, monkeypatch, tmp_path):
+    live, _, _, _ = configure(rig, monkeypatch)
+    original = paired_portfolio_protocol._sync_ledger_directory
+
+    def swap(ledger):
+        ledger.root.rename(tmp_path / "old-ledger")
+        ledger.root.mkdir()
+        original(ledger)
+
+    monkeypatch.setattr(paired_portfolio_protocol, "_sync_ledger_directory", swap)
+    with pytest.raises(ValueError, match="directory identity"):
+        registry.register(
+            live.ledger,
+            role="candidate",
+            buy_threshold=0.55,
+            sell_threshold=0.45,
+            min_net_profit_probability=0.8765,
+        )
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "truncated"])
+def test_invalid_receipt_log_fails_closed_and_preserves_bytes(rig, monkeypatch, damage):
+    live, _, content, _ = configure(rig, monkeypatch)
+    path = live.ledger.root / "paired_action_registry_receipts.jsonl"
+    original = path.read_bytes()
+    path.write_bytes(
+        original
+        + (original.splitlines(keepends=True)[0] if damage == "duplicate" else b'{"partial":')
+    )
+    corrupted = path.read_bytes()
+    result = registry.verify_protocol(live, content["group"], POLICY, ["frequency"])
+    assert result["status"] == "unavailable" and not result["execution_authorized"]
+    with pytest.raises(ValueError):
+        registry.register(live.ledger, role="baseline", buy_threshold=0.55, sell_threshold=0.45)
+    assert path.read_bytes() == corrupted
+
+
+def test_directory_sync_failure_never_gets_receipt(rig, monkeypatch):
+    live, _, _, _ = configure(rig, monkeypatch)
+    before = (live.ledger.root / "paired_action_registry_receipts.jsonl").read_bytes()
+
+    def fail(_):
+        raise OSError("directory sync failed")
+
+    monkeypatch.setattr(paired_portfolio_protocol, "_sync_ledger_directory", fail)
+    args = dict(
+        role="candidate", buy_threshold=0.55, sell_threshold=0.45, min_net_profit_probability=0.9123
+    )
+    with pytest.raises(OSError, match="directory sync failed"):
+        registry.register(live.ledger, **args)
+    again = registry.register(live.ledger, **args)
+    assert not again["created"] and again["durability_receipt"] is None
+    assert (live.ledger.root / "paired_action_registry_receipts.jsonl").read_bytes() == before
+
+
+def test_receipt_fsynced_then_exception_reuses_exact_record(rig, monkeypatch):
+    live, _, _, _ = configure(rig, monkeypatch)
+    original = live.ledger._append
+
+    def interrupt(name, item):
+        result = original(name, item)
+        if name == registry._RECEIPTS:
+            raise OSError("interrupted after receipt")
+        return result
+
+    monkeypatch.setattr(live.ledger, "_append", interrupt)
+    args = dict(
+        role="candidate", buy_threshold=0.55, sell_threshold=0.45, min_net_profit_probability=0.9234
+    )
+    with pytest.raises(OSError, match="interrupted"):
+        registry.register(live.ledger, **args)
+    path = live.ledger.root / "paired_action_registry_receipts.jsonl"
+    before = path.read_bytes()
+    monkeypatch.setattr(live.ledger, "_append", original)
+    result = registry.register(live.ledger, **args)
+    assert not result["created"] and result["durability_receipt"] is not None
+    assert path.read_bytes() == before
