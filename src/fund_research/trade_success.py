@@ -313,12 +313,8 @@ def audit_batches(account_id, records, current_state):
         if source_status != "verified":
             cases[buy_id]["reasons"] = [f"source_{source_status}"]
             continue
-        cases[buy_id].update(
-            status="completed",
-            reasons=[],
-            verified_snapshot=record,
-            final_profit_exact=result["final_profit_exact"],
-        )
+        # 公司行为完整性目前没有可重验的可信证明；调用方声明不能认证覆盖。
+        cases[buy_id]["reasons"] = ["coverage_verification_unavailable"]
     completed = sum(case["status"] == "completed" for case in cases.values())
     wins = sum(
         case["status"] == "completed" and Decimal(str(case["final_profit_exact"])) > 0

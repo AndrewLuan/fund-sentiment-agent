@@ -143,7 +143,9 @@ def test_real_account_archive_source_changes_during_selection(rig, monkeypatch, 
         if not run_input:
             return original(run_input, policy, cases, events)
         assert any(
-            c["buy_order_id"] == buy["order_id"] and c["status"] == "completed"
+            c["buy_order_id"] == buy["order_id"]
+            and c["status"] == "unresolved"
+            and c["reasons"] == ["coverage_verification_unavailable"]
             for c in cases["cases"]
         )
         if damage == "change":

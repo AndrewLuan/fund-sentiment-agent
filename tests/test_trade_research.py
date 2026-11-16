@@ -407,11 +407,40 @@ def test_during_fit_case_sources_revalidated(rig, monkeypatch, damage):
     live, clock, market = rig
     path, archive, buy = _completed_fixture(live, clock, market)
 
+    if damage == "forecast_change":
+        # 仅供离线竞态测试：模拟未来可重验覆盖，令预测原件成为案例依赖。
+        from fund_research import trade_cases
+        from fund_research.daily_supervision import read_account_snapshots
+
+        original_audit = trade_cases.audit_batches
+
+        def synthetic_audit(account, records, state):
+            result = original_audit(account, records, state)
+            for batch in result["batches"]:
+                if batch["buy_order_id"] == buy["order_id"] and batch["reasons"] == [
+                    "coverage_verification_unavailable"
+                ]:
+                    snapshot = next(
+                        r for r in records if r["result"]["buy_order_id"] == buy["order_id"]
+                    )
+                    batch.update(
+                        status="completed",
+                        reasons=[],
+                        verified_snapshot=snapshot,
+                        final_profit_exact=snapshot["result"]["final_profit_exact"],
+                    )
+            return result
+
+        assert read_account_snapshots(live.paper.path, "frequency")["snapshots"]
+        monkeypatch.setattr(trade_cases, "audit_batches", synthetic_audit)
+
     def evaluate(data, **kwargs):
-        assert (
-            next(c for c in data["cases"] if c["buy_order_id"] == buy["order_id"])["status"]
-            == "completed"
-        )
+        case = next(c for c in data["cases"] if c["buy_order_id"] == buy["order_id"])
+        if damage == "forecast_change":
+            assert case["status"] == "completed" and case["prediction"] is not None
+        else:
+            assert case["status"] == "unresolved" and case["label"] == "unknown"
+            assert case["reasons"] == ["coverage_verification_unavailable"]
         if damage == "source_change":
             path.write_text("changed")
         elif damage == "source_delete":

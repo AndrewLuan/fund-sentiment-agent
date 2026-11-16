@@ -1047,6 +1047,8 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 
 `forward-signal-supervision` 只读展示已冻结研究信号与指定模拟策略账户的批次关联。显式指定 `--account frequency` 或 `--account sentiment`；账户参数可重复。输出区分来源重叠、模型概率与策略使用状态，未买入、持有及待到账保持未知标签。
 
+公司行为覆盖的可信核验仍在建设中。已清仓批次目前以 `coverage_verification_unavailable` 标为未解决；交易胜率提醒等待覆盖证据链接入后计算。
+
 ```bash
 uv run fund-research forward-signal-supervision --account frequency --account sentiment
 ```

@@ -66,11 +66,42 @@ def test_completed_case_and_pending(rig, sale_price, label, monkeypatch):
         f"fund_code,nav_date,unit_nav,observed_at,source\n000001,2025-03-10,{sale_price},{clock[0].isoformat()},synthetic\n"
     )
     source = dict(path=str(path), sha256=sha256(path.read_bytes()).hexdigest())
-    refresh(live.paper, "frequency", buy["order_id"], "2025-03-10", nav, coverage, source=source)
+    snapshot = refresh(
+        live.paper, "frequency", buy["order_id"], "2025-03-10", nav, coverage, source=source
+    )
     result = build_trade_cases(live.ledger, live.paper.path, ["frequency"])
     row = next(x for x in result["cases"] if x["buy_order_id"] == buy["order_id"])
-    assert row["status"] == "completed" and row["label"] == label, row["reasons"]
-    assert row["verified_snapshot"]["inputs"]["coverage"] == coverage
+    assert row["status"] == "unresolved" and row["label"] == "unknown"
+    assert row["reasons"] == ["coverage_verification_unavailable"]
+    assert row["verified_snapshot"] is None
+    assert snapshot["inputs"]["coverage"] == coverage
+    profit = float(snapshot["result"]["final_profit_exact"])
+    assert ("positive" if profit > 0 else "negative" if profit < 0 else "zero") == label
+    # 后续身份测试使用明确标注的离线合成审计结果，不代表可信覆盖。
+    from fund_research import trade_cases
+
+    original_audit = trade_cases.audit_batches
+
+    def synthetic_completed(*args):
+        audit = original_audit(*args)
+        for case in audit["batches"]:
+            if case["buy_order_id"] == buy["order_id"] and case["reasons"] == [
+                "coverage_verification_unavailable"
+            ]:
+                case.update(
+                    status="completed",
+                    reasons=[],
+                    verified_snapshot=snapshot,
+                    final_profit_exact=snapshot["result"]["final_profit_exact"],
+                )
+        return audit
+
+    monkeypatch.setattr(trade_cases, "audit_batches", synthetic_completed)
+    row = next(
+        x
+        for x in build_trade_cases(live.ledger, live.paper.path, ["frequency"])["cases"]
+        if x["buy_order_id"] == buy["order_id"]
+    )
     assert row["prediction"]["prediction_id"] == buy["prediction_id"]
     assert row["label_available_at"] <= result["generated_at"]
     with live.paper._connect() as db:
