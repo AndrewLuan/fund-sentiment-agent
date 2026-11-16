@@ -167,3 +167,123 @@ def test_source_change_requires_reload(tmp_path, monkeypatch):
             ).fetchone()[0]
             == 0
         )
+
+
+def test_read_snapshots_consistent_and_isolated(tmp_path):
+    import hashlib
+
+    from fund_research.daily_supervision import list_snapshots
+
+    store, now, nav, coverage = fixture(tmp_path)
+    store.create_account("other", "Other", 101)
+    assert list_snapshots(store.path, "a") == []
+    first = refresh(store, "a", "b", "2026-11-10", nav, coverage)
+    refresh(store, "a", "b", "2026-11-10", dict(nav, nav="1.3"), coverage)
+    with store._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        state = store._load(db, "a")
+        state["orders"].append(dict(state["orders"][0], order_id="c"))
+        state["lots"].append(dict(state["lots"][0], buy_order_id="c"))
+        store._save(db, state)
+        state = store._load(db, "other")
+        state["orders"] = [
+            dict(state_order, order_id="other-buy")
+            for state_order in store._load(db, "a")["orders"][:1]
+        ]
+        state["lots"] = [
+            dict(
+                buy_order_id="other-buy",
+                units="100",
+                initial_cost_exact="101",
+                cost_remaining_exact="101",
+            )
+        ]
+        store._save(db, state)
+        db.commit()
+    refresh(store, "a", "c", "2026-11-10", nav, coverage)
+    refresh(store, "other", "other-buy", "2026-11-10", nav, coverage)
+    before = hashlib.sha256(open(store.path, "rb").read()).hexdigest()
+    records = list_snapshots(store.path, "a")
+    after = hashlib.sha256(open(store.path, "rb").read()).hexdigest()
+    assert before == after
+    assert [(r["result"]["buy_order_id"], r["version"]) for r in records] == [
+        ("b", 1),
+        ("b", 2),
+        ("c", 1),
+    ]
+    assert records[0] == dict(first, created=False)
+    assert [r["result"]["buy_order_id"] for r in list_snapshots(store.path, "other")] == [
+        "other-buy"
+    ]
+
+
+def test_read_missing_or_invalid_database(tmp_path):
+    import pytest
+
+    from fund_research.daily_supervision import list_snapshots
+
+    missing = tmp_path / "absent.db"
+    with pytest.raises(ValueError, match="existing"):
+        list_snapshots(missing, "a")
+    assert not missing.exists()
+    invalid = tmp_path / "invalid.db"
+    invalid.write_text("invalid")
+    with pytest.raises(ValueError, match="invalid"):
+        list_snapshots(invalid, "a")
+
+
+def test_account_and_snapshots_share_read_view(tmp_path, monkeypatch):
+    import json
+
+    from fund_research.daily_supervision import read_account_snapshots
+
+    store, now, nav, coverage = fixture(tmp_path)
+    with sqlite3.connect(store.path) as setup:
+        setup.execute("PRAGMA journal_mode=WAL")
+    refresh(store, "a", "b", "2026-11-10", nav, coverage)
+    original_connect = sqlite3.connect
+    changed = []
+
+    def connect(*args, **kwargs):
+        db = original_connect(*args, **kwargs)
+
+        def trace(sql):
+            if "SELECT 1 FROM sqlite_master" not in sql or changed:
+                return
+            changed.append(True)
+            with original_connect(store.path) as writer:
+                state = json.loads(
+                    writer.execute("SELECT state FROM accounts WHERE id='a'").fetchone()[0]
+                )
+                state["name"] = "updated"
+                writer.execute("UPDATE accounts SET state=? WHERE id='a'", (json.dumps(state),))
+                writer.execute("""INSERT INTO daily_supervision SELECT account_id, buy_order_id, valuation_date,
+                    2, fingerprint, captured_at, method_sha256, input_json, result_json
+                    FROM daily_supervision WHERE account_id='a' AND version=1""")
+
+        db.set_trace_callback(trace)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    snapshot = read_account_snapshots(store.path, "a")
+    assert changed and snapshot["state"]["name"] == "A"
+    assert [row["version"] for row in snapshot["snapshots"]] == [1]
+    current = read_account_snapshots(store.path, "a")
+    assert current["state"]["name"] == "updated"
+    assert [row["version"] for row in current["snapshots"]] == [1, 2]
+
+
+def test_account_snapshot_missing_and_isolation(tmp_path):
+    import pytest
+
+    from fund_research.daily_supervision import read_account_snapshots
+
+    missing = tmp_path / "none.db"
+    with pytest.raises(ValueError, match="existing"):
+        read_account_snapshots(missing, "a")
+    assert not missing.exists()
+    store, now, nav, coverage = fixture(tmp_path)
+    store.create_account("other", "Other", 1)
+    refresh(store, "a", "b", "2026-11-10", nav, coverage)
+    other = read_account_snapshots(store.path, "other")
+    assert other["state"]["account_id"] == "other" and other["snapshots"] == []

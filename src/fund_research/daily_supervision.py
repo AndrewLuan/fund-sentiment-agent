@@ -102,3 +102,53 @@ def refresh(store, account_id, buy_order_id, valuation_date, nav, coverage):
             result=output,
             created=True,
         )
+
+
+def read_account_snapshots(path, account_id):
+    """在同一只读事务中返回账户状态和全部快照版本。"""
+    try:
+        uri = Path(path).resolve(strict=True).as_uri() + "?mode=ro"
+    except OSError as exc:
+        raise ValueError("existing paper account database required") from exc
+    import sqlite3
+
+    try:
+        with closing(sqlite3.connect(uri, uri=True, isolation_level=None)) as db:
+            db.execute("BEGIN")
+            account = db.execute("SELECT state FROM accounts WHERE id=?", (account_id,)).fetchone()
+            if account is None:
+                raise ValueError("unknown account")
+            state = json.loads(account[0])
+            exists = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_supervision'"
+            ).fetchone()
+            if not exists:
+                db.commit()
+                return {"state": state, "snapshots": []}
+            rows = db.execute(
+                """SELECT version, fingerprint, captured_at, method_sha256, input_json, result_json
+                FROM daily_supervision WHERE account_id=?
+                ORDER BY buy_order_id, valuation_date, version""",
+                (account_id,),
+            ).fetchall()
+            result = [
+                dict(
+                    version=row[0],
+                    fingerprint=row[1],
+                    captured_at=row[2],
+                    method_sha256=row[3],
+                    inputs=json.loads(row[4]),
+                    result=json.loads(row[5]),
+                    created=False,
+                )
+                for row in rows
+            ]
+            db.commit()
+            return {"state": state, "snapshots": result}
+    except sqlite3.Error as exc:
+        raise ValueError("invalid paper account database") from exc
+
+
+def list_snapshots(path, account_id):
+    """返回指定账户全部快照；沿用旧列表接口。"""
+    return read_account_snapshots(path, account_id)["snapshots"]
