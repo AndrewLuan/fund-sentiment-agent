@@ -1,14 +1,16 @@
 """独立影子场景的买入基础，复用 paper.PaperStore 的模拟订单计算。
 
 ShadowStore 要求专属 SQLite 路径并验证数据库标记；create_buy 冻结建议身份、
-截止时间和完整假设；卖出场景在一个事务中建立假设持仓与场景记录，订单支持幂等恢复。
+截止时间、建议身份、周期快照哈希声明和完整假设；卖出场景在一个事务中建立假设持仓与场景记录，订单支持幂等恢复。
 advance 和 report 接受调用方提供的净值，不访问网络；时间必须带时区且不能晚于
 调用时钟。create_sell 保存显式初始持仓与净值来源，复用原有卖出结算。
 本模块尚未接入生产调度、胜率统计或主账户；不得将场景结果视作真实交易。
 """
 
+import hashlib
 import json
 import os
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -16,6 +18,33 @@ from decimal import Decimal
 from pathlib import Path
 
 from .paper import AdviceIntent, FundRules, PaperStore, _day, _instant, _offset
+
+
+def scenario_identity(strategy_account, advice_request_id, scenario_version):
+    """由策略账户、原建议请求和显式版本派生稳定场景 ID。"""
+    fields = (strategy_account, advice_request_id, scenario_version)
+    if not all(isinstance(x, str) and x.strip() and x == x.strip() for x in fields):
+        raise ValueError("nonempty canonical scenario identity required")
+    payload = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+    return "shadow-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _identity(
+    scenario_id, strategy_account, advice_request_id, scenario_version, snapshot_sha256, method_id
+):
+    if scenario_id != scenario_identity(strategy_account, advice_request_id, scenario_version):
+        raise ValueError("scenario identity mismatch")
+    if not isinstance(snapshot_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", snapshot_sha256):
+        raise ValueError("invalid snapshot sha256")
+    if method_id is not None and (not isinstance(method_id, str) or not method_id.strip()):
+        raise ValueError("invalid method identity")
+    return dict(
+        strategy_account=strategy_account,
+        advice_request_id=advice_request_id,
+        scenario_version=scenario_version,
+        snapshot_sha256=snapshot_sha256,
+        method_id=method_id,
+    )
 
 
 def _checked_history(history, now):
@@ -64,6 +93,11 @@ class ShadowStore:
         scenario_id,
         *,
         advice_id,
+        strategy_account,
+        advice_request_id,
+        scenario_version,
+        snapshot_sha256,
+        method_id,
         fund_code,
         execution_date,
         cutoff,
@@ -73,6 +107,14 @@ class ShadowStore:
     ):
         if not all(isinstance(x, str) and x.strip() for x in (scenario_id, advice_id, fund_code)):
             raise ValueError("nonempty scenario, advice and fund identities required")
+        identity = _identity(
+            scenario_id,
+            strategy_account,
+            advice_request_id,
+            scenario_version,
+            snapshot_sha256,
+            method_id,
+        )
         deadline = _instant(cutoff)
         execution = datetime.fromisoformat(str(execution_date)).date()
         money = Decimal(str(amount))
@@ -91,6 +133,7 @@ class ShadowStore:
         payload = json.dumps(
             dict(
                 advice_id=advice_id,
+                identity=identity,
                 fund_code=fund_code,
                 execution_date=execution.isoformat(),
                 cutoff=deadline.isoformat(),
@@ -136,6 +179,11 @@ class ShadowStore:
         scenario_id,
         *,
         advice_id,
+        strategy_account,
+        advice_request_id,
+        scenario_version,
+        snapshot_sha256,
+        method_id,
         fund_code,
         execution_date,
         cutoff,
@@ -156,6 +204,14 @@ class ShadowStore:
             for x in (scenario_id, advice_id, fund_code, nav_source)
         ):
             raise ValueError("nonempty identities and NAV source required")
+        identity = _identity(
+            scenario_id,
+            strategy_account,
+            advice_request_id,
+            scenario_version,
+            snapshot_sha256,
+            method_id,
+        )
         deadline = _instant(cutoff)
         execution, confirmed, available = map(_day, (execution_date, confirm_date, available_date))
         quantity, basis = Decimal(str(units)), Decimal(str(cost))
@@ -200,6 +256,7 @@ class ShadowStore:
             dict(
                 action="sell",
                 advice_id=advice_id,
+                identity=identity,
                 fund_code=fund_code,
                 execution_date=execution.isoformat(),
                 cutoff=deadline.isoformat(),

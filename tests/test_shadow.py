@@ -6,7 +6,39 @@ from decimal import Decimal, localcontext
 import pytest
 
 from fund_research.paper import PaperStore
-from fund_research.shadow import ShadowStore
+from fund_research.shadow import ShadowStore as BaseShadowStore
+from fund_research.shadow import scenario_identity
+
+
+def sid(alias):
+    return scenario_identity("strategy", alias, "v1")
+
+
+class ShadowStore(BaseShadowStore):
+    def create_buy(self, scenario_id, **kwargs):
+        return super().create_buy(
+            sid(scenario_id),
+            strategy_account="strategy",
+            advice_request_id=scenario_id,
+            scenario_version="v1",
+            snapshot_sha256="a" * 64,
+            method_id=None,
+            **kwargs,
+        )
+
+    def create_sell(self, scenario_id, **kwargs):
+        return super().create_sell(
+            sid(scenario_id),
+            strategy_account="strategy",
+            advice_request_id=scenario_id,
+            scenario_version="v1",
+            snapshot_sha256="a" * 64,
+            method_id=None,
+            **kwargs,
+        )
+
+    def report(self, scenario_id, history):
+        return super().report(sid(scenario_id), history)
 
 
 def test_buy_retries_and_separate_database(tmp_path):
@@ -84,7 +116,10 @@ def test_deadline_and_recovery(tmp_path, monkeypatch):
     import sqlite3
 
     with sqlite3.connect(shadow.path) as db:
-        assert db.execute("SELECT count(*) FROM scenarios WHERE id='bad'").fetchone()[0] == 0
+        assert (
+            db.execute("SELECT count(*) FROM scenarios WHERE id=?", (sid("bad"),)).fetchone()[0]
+            == 0
+        )
     order = shadow.create_buy("done", **args)
     original = shadow.paper.submit_order
 
@@ -95,7 +130,7 @@ def test_deadline_and_recovery(tmp_path, monkeypatch):
     monkeypatch.setattr(shadow.paper, "submit_order", cross)
     with pytest.raises(ValueError, match="deadline"):
         shadow.create_buy("late", **args)
-    assert shadow.paper.find_order_by_request("late", "late") is None
+    assert shadow.paper.find_order_by_request(sid("late"), sid("late")) is None
     assert shadow.create_buy("done", **args)["order_id"] == order["order_id"]
     with pytest.raises(ValueError):
         shadow.create_buy("late", **args)
@@ -133,7 +168,7 @@ def test_sell_initial_holding_and_dividend_reconstruction(tmp_path):
     with pytest.raises(ValueError, match="assumptions"):
         store.create_sell("sell", **dict(args, cost="10"))
     now[0] = datetime(2026, 11, 3, 8, tzinfo=timezone.utc)
-    assert store.paper.confirmed_units_at("sell", "f", "2026-11-03")["units_exact"] == "10"
+    assert store.paper.confirmed_units_at(sid("sell"), "f", "2026-11-03")["units_exact"] == "10"
     event = dict(
         event_id="synthetic",
         fund_code="f",
@@ -148,12 +183,12 @@ def test_sell_initial_holding_and_dividend_reconstruction(tmp_path):
         payment_basis="simulated_payment_date_close",
         rounding_basis="exact_decimal_no_channel_rounding",
     )
-    dividend = store.paper.register_cash_dividend("sell", event)
+    dividend = store.paper.register_cash_dividend(sid("sell"), event)
     assert dividend["lot_entitlement"]["lots"] == [
-        {"source_type": "initial_holding", "initial_holding_id": "sell", "units_exact": "10"}
+        {"source_type": "initial_holding", "initial_holding_id": sid("sell"), "units_exact": "10"}
     ]
     with pytest.raises(ValueError, match="earlier dividend"):
-        store.paper.confirmed_units_at("sell", "f", "2026-11-02")
+        store.paper.confirmed_units_at(sid("sell"), "f", "2026-11-02")
     now[0] = datetime(2026, 11, 4, 13, tzinfo=timezone.utc)
     rows = [dict(fund_code="f", nav_date="2026-11-04", nav="2", observed_at=now[0].isoformat())]
     with localcontext() as context:
@@ -162,7 +197,7 @@ def test_sell_initial_holding_and_dividend_reconstruction(tmp_path):
     executed = store.report("sell", rows)["orders"][0]
     assert Decimal(executed["proceeds"]) == Decimal("19.8")
     allocation = executed["allocations"][0]
-    assert allocation["buy_order_id"] is None and allocation["initial_holding_id"] == "sell"
+    assert allocation["buy_order_id"] is None and allocation["initial_holding_id"] == sid("sell")
     assert Decimal(allocation["allocated_cost_exact"]) == Decimal("9")
     assert Decimal(allocation["price_pnl_before_distributions_exact"]) == Decimal("10.8")
     now[0] = datetime(2026, 11, 5, 13, tzinfo=timezone.utc)
@@ -209,7 +244,7 @@ def test_sell_rejects_future_nav_and_late_submission(tmp_path, monkeypatch):
     monkeypatch.setattr(store.paper, "submit_order", delayed)
     with pytest.raises(ValueError, match="deadline"):
         store.create_sell("late", **args)
-    assert store.paper.find_order_by_request("late", "late") is None
+    assert store.paper.find_order_by_request(sid("late"), sid("late")) is None
 
 
 def test_initial_holding_entitlement_uses_fixed_precision(tmp_path):
@@ -242,5 +277,50 @@ def test_initial_holding_entitlement_uses_fixed_precision(tmp_path):
     now[0] = datetime(2026, 11, 3, 8, tzinfo=timezone.utc)
     with localcontext() as context:
         context.prec = 3
-        entitlement = store.paper.confirmed_units_at("sell", "f", "2026-11-03")
+        entitlement = store.paper.confirmed_units_at(sid("sell"), "f", "2026-11-03")
     assert Decimal(entitlement["units_exact"]) == Decimal("1.2345")
+
+
+def test_frozen_advice_identity_and_snapshot(tmp_path):
+    now = datetime(2026, 11, 3, 12, tzinfo=timezone.utc)
+    store = BaseShadowStore(tmp_path / "shadow.db", lambda: now)
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate="0",
+        redemption_fee_bands=[dict(fee_rate="0")],
+        confirmation_sessions=1,
+        redemption_payment_sessions=1,
+    )
+    args = dict(
+        advice_id="prediction",
+        strategy_account="frequency",
+        advice_request_id="request",
+        scenario_version="v1",
+        snapshot_sha256="a" * 64,
+        method_id="method",
+        fund_code="f",
+        execution_date="2026-11-04",
+        cutoff="2026-11-03T13:00:00+00:00",
+        amount="100",
+        rules=rules,
+        probability=0.6,
+    )
+    scenario = scenario_identity("frequency", "request", "v1")
+    first = store.create_buy(scenario, **args)
+    assert store.create_buy(scenario, **args)["order_id"] == first["order_id"]
+    for changed in (
+        dict(snapshot_sha256="b" * 64),
+        dict(advice_id="other"),
+        dict(method_id="other"),
+        dict(rules=dict(rules, purchase_fee_rate="0.01")),
+    ):
+        with pytest.raises(ValueError, match="assumptions"):
+            store.create_buy(scenario, **dict(args, **changed))
+    with pytest.raises(ValueError, match="identity mismatch"):
+        store.create_buy(scenario, **dict(args, advice_request_id="other"))
+    with pytest.raises(ValueError, match="sha256"):
+        store.create_buy(scenario, **dict(args, snapshot_sha256="bad"))
+    other = scenario_identity("sentiment", "request", "v1")
+    second = store.create_buy(other, **dict(args, strategy_account="sentiment"))
+    assert second["order_id"] != first["order_id"]
+    assert set(store.paper.accounts()) == {scenario, other}
