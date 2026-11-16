@@ -16,11 +16,16 @@ from typer.testing import CliRunner
 
 import fund_research.sentiment as sentiment_module
 from fund_research.cli import app
-from fund_research.collection_review import CollectionPlanInput, CollectionReviewInput
+from fund_research.collection_review import (
+    CollectionPlanInput,
+    CollectionReviewInput,
+    _matches_query,
+)
 from fund_research.evaluation_plan import EvaluationPlanInput
 from fund_research.ledger import Ledger
 from fund_research.models import EvidenceInput, ForecastInput, SearchRunInput
 from fund_research.sentiment import AnnotationInput, SnapshotInput
+from fund_research.web_capture import prepare_web_capture, prepare_web_evidence_draft
 
 BASE = datetime(2026, 1, 5, 10, tzinfo=timezone.utc)
 
@@ -144,6 +149,8 @@ def test_complete_no_views_and_incomplete_are_distinct(context):
     store, _, plan, _, _, runs, _, _ = context
     complete = store.add_collection_review(request(plan, runs))
     assert complete.status == "reviewed_no_views" and complete.coverage_complete
+    assert complete.slot_saturated == {"a": True, "b": True}
+    assert complete.source_audits == {"a": "self_reported", "b": "self_reported"}
     incomplete = store.add_collection_review(request(plan, runs, complete=False))
     assert incomplete.status == "incomplete" and not incomplete.coverage_complete
     short = store.add_collection_review(request(plan, runs, indices=(0,)))
@@ -185,6 +192,223 @@ def test_rejects_search_with_unregistered_protocol(context):
     )
     with pytest.raises(ValueError, match="检索方法"):
         store.add_collection_review(request(plan, [wrong, runs[1]], indices=()))
+
+
+def test_real_capture_single_query_parameters_match_slot(context):
+    store, clock, plan, _, _, runs, _, _ = context
+    params = {"search_query": [{"q": "市场观点"}], "response_length": "long"}
+    wrapped = store.add_search_run(
+        SearchRunInput(
+            provider="test",
+            query=json.dumps(params, ensure_ascii=False, sort_keys=True),
+            parameters=params,
+            started_at=clock[0],
+            completed_at=clock[0],
+            outcome="completed",
+            results=[],
+            raw_response="Empty search results\nNo results were found for the provided queries",
+            method_id=plan.collection_method_id,
+        )
+    )
+    result = store.add_collection_review(request(plan, [wrapped, runs[1]], indices=()))
+    assert result.coverage_complete
+    assert result.source_audits["a"] == "matched"
+    assert not result.slot_saturated["a"]
+
+
+@pytest.mark.parametrize(
+    "raw, expected_audit",
+    [
+        ("未知格式", "unverifiable"),
+        (
+            "结果 (https://example.org/post)\n\ue200cite\ue202sample\ue201 [wordlim: 200]\n摘要",
+            "mismatched",
+        ),
+    ],
+)
+def test_search_capture_without_matching_result_list_is_incomplete(context, raw, expected_audit):
+    store, clock, plan, _, _, runs, _, _ = context
+    params = {"search_query": [{"q": "市场观点"}], "response_length": "long"}
+    run = store.add_search_run(
+        SearchRunInput(
+            provider="test",
+            query=json.dumps(params, ensure_ascii=False, sort_keys=True),
+            parameters=params,
+            started_at=clock[0],
+            completed_at=clock[0],
+            outcome="completed",
+            results=[],
+            raw_response=raw,
+            method_id=plan.collection_method_id,
+        )
+    )
+    result = store.add_collection_review(request(plan, [run, runs[1]], indices=()))
+    assert result.status == "incomplete" and not result.coverage_complete
+    assert result.source_audits["a"] == expected_audit
+
+
+def test_merged_queries_are_not_assigned_to_individual_slots(context):
+    store, clock, plan, _, _, runs, _, _ = context
+    params = {"search_query": [{"q": "市场观点"}, {"q": "另一查询"}]}
+    wrapped = store.add_search_run(
+        SearchRunInput(
+            provider="test",
+            query=json.dumps(params, ensure_ascii=False, sort_keys=True),
+            parameters=params,
+            started_at=clock[0],
+            completed_at=clock[0],
+            outcome="completed",
+            results=[],
+            raw_response="搜索返回",
+            method_id=plan.collection_method_id,
+        )
+    )
+    with pytest.raises(ValueError, match="检索查询"):
+        store.add_collection_review(request(plan, [wrapped, runs[1]], indices=()))
+    assert _matches_query(wrapped, json.dumps(params, ensure_ascii=False, sort_keys=True))
+
+
+def test_search_before_evaluation_starts_is_rejected(context):
+    store, _, plan, parent, _, runs, _, _ = context
+    early_time = parent.starts_at - timedelta(seconds=1)
+    early = store.add_search_run(
+        SearchRunInput(
+            provider="test",
+            query="市场观点",
+            started_at=early_time,
+            completed_at=early_time,
+            outcome="completed",
+            results=[],
+            raw_response="搜索返回",
+            method_id=plan.collection_method_id,
+        )
+    )
+    with pytest.raises(ValueError, match="评价开始"):
+        store.add_collection_review(request(plan, [early, runs[1]], indices=()))
+
+
+def test_opened_page_evidence_keeps_search_and_page_identities(context):
+    store, clock, plan, _, _, runs, _, _ = context
+    capture = {
+        "started_at": clock[0].isoformat(),
+        "completed_at": clock[0].isoformat(),
+        "parameters": {"open": [{"ref_id": "https://example.org/post"}], "response_length": "long"},
+        "result": "页面标题 (https://example.org/post)\n\ue200cite\ue202sample\ue201 [wordlim: 200]\nL0: 我考虑买入",
+    }
+    page_request = prepare_web_capture(
+        capture, outcome="completed", method_id=plan.collection_method_id
+    )["search_run"]
+    page = store.add_search_run(SearchRunInput.model_validate(page_request))
+    draft = prepare_web_evidence_draft(
+        capture,
+        store,
+        str(page.search_run_id),
+        source_index=0,
+        start_line=0,
+        end_line=1,
+        related_funds=["003096"],
+    )
+    source = store.add_evidence(EvidenceInput.model_validate(draft["evidence"]))
+    annotation_method = next(
+        x["method_id"] for x in store.records("methods") if x["name"] == "annotation"
+    )
+    label = store.add_annotation(
+        AnnotationInput(
+            evidence_id=source.evidence_id,
+            fund_code="003096",
+            method_id=annotation_method,
+            polarity=0.4,
+            panic_level=None,
+            relevance=0.5,
+            rationale="合成观点",
+        )
+    )
+    view = {
+        "annotation_id": label.annotation_id,
+        "relation_kind": "direct",
+        "relation_evidence_id": source.evidence_id,
+        "relation_reason": "合成关系",
+        "quote": "考虑买入",
+        "opened_page": {
+            "discovery_slot": "a",
+            "discovery_result_index": 0,
+            "source_index": 0,
+            "start_line": 0,
+            "end_line": 1,
+        },
+    }
+    review = store.add_collection_review(request(plan, runs, views=[view]))
+    assert review.status == "views_present" and review.coverage_complete
+    assert source.search_run_id == page.search_run_id != runs[0].search_run_id
+    wrong = dict(view, opened_page={**view["opened_page"], "discovery_slot": "missing"})
+    with pytest.raises(ValueError, match="发现槽位"):
+        store.add_collection_review(request(plan, runs, views=[wrong]))
+    wrong = dict(view, opened_page={**view["opened_page"], "start_line": 1, "end_line": 2})
+    with pytest.raises(ValueError, match="缺行"):
+        store.add_collection_review(request(plan, runs, views=[wrong]))
+
+    bad_capture = {**capture, "parameters": {"open": [{"ref_id": "https://other.example/"}]}}
+    bad_request = prepare_web_capture(
+        bad_capture, outcome="completed", method_id=plan.collection_method_id
+    )["search_run"]
+    bad_page = store.add_search_run(SearchRunInput.model_validate(bad_request))
+    bad_draft = prepare_web_evidence_draft(
+        bad_capture,
+        store,
+        str(bad_page.search_run_id),
+        source_index=0,
+        start_line=0,
+        end_line=1,
+        related_funds=["003096"],
+    )
+    bad_source = store.add_evidence(EvidenceInput.model_validate(bad_draft["evidence"]))
+    bad_label = store.add_annotation(
+        AnnotationInput(
+            evidence_id=bad_source.evidence_id,
+            fund_code="003096",
+            method_id=annotation_method,
+            polarity=0.4,
+            panic_level=None,
+            relevance=0.5,
+            rationale="合成观点",
+        )
+    )
+    wrong = dict(
+        view, annotation_id=bad_label.annotation_id, relation_evidence_id=bad_source.evidence_id
+    )
+    with pytest.raises(ValueError, match="相同 URL"):
+        store.add_collection_review(request(plan, runs, views=[wrong]))
+
+    no_method_request = prepare_web_capture(capture, outcome="completed")["search_run"]
+    no_method_page = store.add_search_run(SearchRunInput.model_validate(no_method_request))
+    no_method_draft = prepare_web_evidence_draft(
+        capture,
+        store,
+        str(no_method_page.search_run_id),
+        source_index=0,
+        start_line=0,
+        end_line=1,
+        related_funds=["003096"],
+    )
+    no_method_source = store.add_evidence(EvidenceInput.model_validate(no_method_draft["evidence"]))
+    no_method_label = store.add_annotation(
+        AnnotationInput(
+            evidence_id=no_method_source.evidence_id,
+            fund_code="003096",
+            method_id=annotation_method,
+            polarity=0.4,
+            panic_level=None,
+            relevance=0.5,
+            rationale="合成观点",
+        )
+    )
+    wrong = dict(
+        view,
+        annotation_id=no_method_label.annotation_id,
+        relation_evidence_id=no_method_source.evidence_id,
+    )
+    with pytest.raises(ValueError, match="页面调用方法"):
+        store.add_collection_review(request(plan, runs, views=[wrong]))
 
 
 def test_future_relation_evidence_is_rejected(context):
