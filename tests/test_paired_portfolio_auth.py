@@ -120,3 +120,25 @@ def test_recheck_crossing_start_rejected_and_final_clock_recorded(rig, monkeypat
     monkeypatch.setattr(auth, "read_account_snapshots", cross)
     with pytest.raises(ValueError, match="changed"):
         auth.authenticate_paired_protocol(live, content["group"], POLICY, ["frequency"])
+
+
+def test_historical_protocol_timing_is_unverified(rig, monkeypatch):
+    import json
+
+    live, _, _, _, content = setup_auth(rig, monkeypatch)
+    path = live.ledger.root / "paired_portfolio_protocols.jsonl"
+    event = json.loads(path.read_text())
+    event.pop("phase")
+    event["event_sha256"] = paired_portfolio_protocol._digest(
+        {k: v for k, v in event.items() if k != "event_sha256"}
+    )
+    path.write_text(json.dumps(event) + "\n")
+    (live.ledger.root / "paired_portfolio_protocol_proofs.jsonl").unlink()
+    assert (
+        paired_portfolio_protocol.replay(live.ledger)["latest"][content["group"]][
+            "timing_verification"
+        ]
+        == "timing_unverified"
+    )
+    with pytest.raises(ValueError, match="timing unverified"):
+        auth.authenticate_paired_protocol(live, content["group"], POLICY, ["frequency"])

@@ -129,6 +129,8 @@ def verify_protocol(live_session, group, policy, expected_accounts):
                 now = _instant(live_session.clock())
                 _, latest = paired_portfolio_protocol._read(live_session.ledger, now)
                 protocol = latest[group]
+                if protocol.get("timing_verification") != "prepare_fsync_observed_before_start":
+                    raise ValueError("paired protocol persistence timing unverified")
                 if protocol["event_id"] != partial["protocol_event_id"] or now >= _instant(
                     protocol["protocol"]["start_at"]
                 ):

@@ -46,6 +46,8 @@ def authenticate_paired_protocol(live_session, group, policy, expected_accounts)
             event = latest.get(group)
             if event is None:
                 raise ValueError("paired protocol unavailable")
+            if event.get("timing_verification") != "prepare_fsync_observed_before_start":
+                raise ValueError("paired protocol persistence timing unverified")
             content = event["protocol"]
             if _instant(content["start_at"]) <= started:
                 raise ValueError("protocol window already started")

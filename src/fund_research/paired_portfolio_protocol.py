@@ -5,6 +5,7 @@
 # 当前均是调用者声明，身份状态保持 unavailable，禁止将本协议当作已认证执行授权。
 # 输入输出与副作用：仅写指定 Ledger 的协议事件；不创建账户、订单或训练模型。
 # 损坏或半截 JSONL 报错并保留原文件；时间须来自调用者提供的 Ledger 可信时钟。
+# 时序回执记录 prepare 的 fsync 返回后观察时间；回执自身及前驱事件的持久化时序需另行核验。
 
 import hashlib
 import json
@@ -18,6 +19,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from .paper import FundRules, _instant
 
 _NAME = "paired_portfolio_protocols"
+_PROOFS = "paired_portfolio_protocol_proofs"
 _FUNDS = {"003096", "022653", "023520"}
 
 
@@ -106,6 +108,7 @@ def _read(ledger, now):
                 or event["version"] < 1
                 or event["version"] != (prior["version"] + 1 if prior else 1)
                 or event["identity_status"] != "unavailable"
+                or event.get("phase") not in (None, "prepare")
                 or not _instant(event["recorded_at"]) < _instant(content["start_at"])
                 or _instant(event["recorded_at"]) > now
                 or (prior and _instant(event["recorded_at"]) < _instant(prior["recorded_at"]))
@@ -116,6 +119,41 @@ def _read(ledger, now):
             latest[group] = event
         except (KeyError, TypeError, AttributeError) as exc:
             raise ValueError("invalid paired protocol chain") from exc
+    by_id = {item["event_id"]: item for item in events}
+    proofs, proof_ids, proven = ledger._read(_PROOFS), set(), set()
+    for proof in proofs:
+        try:
+            target = by_id[proof["prepare_event_id"]]
+            observed = _instant(proof["observed_at"])
+            if (
+                proof["event_id"] in proof_ids
+                or proof["prepare_event_id"] in proven
+                or target.get("phase") != "prepare"
+                or proof["prepare_sha256"] != target["event_sha256"]
+                or proof["event_sha256"]
+                != _digest({k: v for k, v in proof.items() if k != "event_sha256"})
+                or not _instant(target["recorded_at"])
+                <= observed
+                < _instant(target["protocol"]["start_at"])
+                or observed > now
+            ):
+                raise ValueError("invalid paired protocol timing proof")
+            uuid.UUID(proof["event_id"])
+            proof_ids.add(proof["event_id"])
+            proven.add(proof["prepare_event_id"])
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError("invalid paired protocol timing proof") from exc
+    latest = {
+        group: dict(
+            event,
+            timing_verification=(
+                "prepare_fsync_observed_before_start"
+                if event["event_id"] in proven
+                else "timing_unverified"
+            ),
+        )
+        for group, event in latest.items()
+    }
     return events, latest
 
 
@@ -127,22 +165,45 @@ def register(ledger, protocol):
         _, latest = _read(ledger, now)
         prior = latest.get(content["group"])
         digest = _digest(content)
+        finished = _instant(ledger.clock())
+        if finished < now:
+            raise ValueError("registration clock moved backwards")
         if prior and prior["protocol_sha256"] == digest:
             return dict(prior, created=False)
-        if _instant(content["start_at"]) <= now:
-            raise ValueError("registration must precede start")
-        event = dict(
+        else:
+            if _instant(content["start_at"]) <= finished:
+                raise ValueError("registration must precede start")
+            event = dict(
+                event_id=uuid.uuid4().hex,
+                protocol=content,
+                protocol_sha256=digest,
+                previous_event_id=prior["event_id"] if prior else None,
+                version=prior["version"] + 1 if prior else 1,
+                recorded_at=finished.isoformat(),
+                identity_status="unavailable",
+                phase="prepare",
+            )
+            event["event_sha256"] = _digest(event)
+            ledger._append(_NAME, event)
+            created = True
+        observed = _instant(ledger.clock())
+        if observed < finished:
+            raise ValueError("registration clock moved backwards after prepare")
+        if observed >= _instant(content["start_at"]):
+            raise ValueError("prepare persistence observation must precede start")
+        proof = dict(
             event_id=uuid.uuid4().hex,
-            protocol=content,
-            protocol_sha256=digest,
-            previous_event_id=prior["event_id"] if prior else None,
-            version=prior["version"] + 1 if prior else 1,
-            recorded_at=now.isoformat(),
-            identity_status="unavailable",
+            prepare_event_id=event["event_id"],
+            prepare_sha256=event["event_sha256"],
+            observed_at=observed.isoformat(),
         )
-        event["event_sha256"] = _digest(event)
-        ledger._append(_NAME, event)
-        return dict(event, created=True)
+        proof["event_sha256"] = _digest(proof)
+        ledger._append(_PROOFS, proof)
+        if _instant(ledger.clock()) < observed:
+            raise ValueError("registration clock moved backwards after proof")
+        return dict(
+            event, timing_verification="prepare_fsync_observed_before_start", created=created
+        )
 
 
 def replay(ledger):

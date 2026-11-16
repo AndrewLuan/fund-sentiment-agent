@@ -114,3 +114,165 @@ def test_version_bool_rejected_and_zero_opportunity_window(tmp_path):
     path.write_text(json.dumps(event) + "\n")
     with pytest.raises(ValueError, match="chain"):
         replay(ledger)
+
+
+def test_clock_crossing_and_rollback_during_read(tmp_path, monkeypatch):
+    from fund_research import paired_portfolio_protocol as module
+
+    now = [datetime(2027, 1, 1, tzinfo=timezone.utc)]
+    ledger = Ledger(tmp_path, clock=lambda: now[0])
+    original = module._read
+
+    def crossing(*args):
+        result = original(*args)
+        now[0] = datetime(2027, 1, 2, tzinfo=timezone.utc)
+        return result
+
+    monkeypatch.setattr(module, "_read", crossing)
+    with pytest.raises(ValueError, match="precede"):
+        register(ledger, protocol())
+    assert not (tmp_path / "paired_portfolio_protocols.jsonl").exists()
+
+    now[0] = datetime(2027, 1, 1, tzinfo=timezone.utc)
+
+    def backward(*args):
+        result = original(*args)
+        now[0] -= timedelta(seconds=1)
+        return result
+
+    monkeypatch.setattr(module, "_read", backward)
+    with pytest.raises(ValueError, match="clock"):
+        register(ledger, protocol())
+    assert not (tmp_path / "paired_portfolio_protocols.jsonl").exists()
+
+
+def test_recorded_time_and_retry_across_start(tmp_path, monkeypatch):
+    from fund_research import paired_portfolio_protocol as module
+
+    now = [datetime(2027, 1, 1, tzinfo=timezone.utc)]
+    ledger = Ledger(tmp_path, clock=lambda: now[0])
+    original = module._read
+
+    def forward(*args):
+        value = original(*args)
+        now[0] += timedelta(hours=1)
+        return value
+
+    monkeypatch.setattr(module, "_read", forward)
+    first = register(ledger, protocol())
+    assert first["recorded_at"] == now[0].isoformat()
+    now[0] = datetime(2027, 1, 1, 23, 30, tzinfo=timezone.utc)
+    again = register(ledger, protocol())
+    assert not again["created"] and again["event_id"] == first["event_id"]
+    assert now[0] > datetime(2027, 1, 2, tzinfo=timezone.utc)
+
+
+def test_prepare_fsync_crossing_or_crash_cannot_be_retroactively_proven(tmp_path, monkeypatch):
+    from fund_research import paired_portfolio_protocol as module
+
+    now = [datetime(2027, 1, 1, tzinfo=timezone.utc)]
+    ledger = Ledger(tmp_path, clock=lambda: now[0])
+    original = ledger._append
+
+    def cross(name, item):
+        result = original(name, item)
+        if name == module._NAME:
+            now[0] = datetime(2027, 1, 2, tzinfo=timezone.utc)
+        return result
+
+    monkeypatch.setattr(ledger, "_append", cross)
+    with pytest.raises(ValueError, match="observation must precede"):
+        register(ledger, protocol())
+    assert replay(ledger)["latest"]["test"]["timing_verification"] == "timing_unverified"
+    assert not register(ledger, protocol())["created"]
+    assert not (tmp_path / "paired_portfolio_protocol_proofs.jsonl").exists()
+
+
+def test_proof_write_failure_never_backfilled(tmp_path, monkeypatch):
+    from fund_research import paired_portfolio_protocol as module
+
+    ledger = Ledger(tmp_path, clock=lambda: datetime(2027, 1, 1, tzinfo=timezone.utc))
+    original = ledger._append
+
+    def crash(name, item):
+        if name == module._PROOFS:
+            raise OSError("synthetic crash")
+        return original(name, item)
+
+    monkeypatch.setattr(ledger, "_append", crash)
+    with pytest.raises(OSError, match="crash"):
+        register(ledger, protocol())
+    monkeypatch.setattr(ledger, "_append", original)
+    repeat = register(ledger, protocol())
+    assert not repeat["created"] and repeat["timing_verification"] == "timing_unverified"
+    assert not (tmp_path / "paired_portfolio_protocol_proofs.jsonl").exists()
+
+
+def test_old_record_is_readable_but_unverified(tmp_path):
+    import json
+
+    from fund_research import paired_portfolio_protocol as module
+
+    ledger = Ledger(tmp_path, clock=lambda: datetime(2027, 1, 1, tzinfo=timezone.utc))
+    register(ledger, protocol())
+    path = tmp_path / "paired_portfolio_protocols.jsonl"
+    old = json.loads(path.read_text())
+    old.pop("phase")
+    old["event_sha256"] = module._digest({k: v for k, v in old.items() if k != "event_sha256"})
+    path.write_text(json.dumps(old) + "\n")
+    (tmp_path / "paired_portfolio_protocol_proofs.jsonl").unlink()
+    assert replay(ledger)["latest"]["test"]["timing_verification"] == "timing_unverified"
+    assert not register(ledger, protocol())["created"]
+
+
+def test_clock_rollback_after_proof_write_preserves_record(tmp_path, monkeypatch):
+    from fund_research import paired_portfolio_protocol as module
+
+    now = [datetime(2027, 1, 1, tzinfo=timezone.utc)]
+    ledger = Ledger(tmp_path, clock=lambda: now[0])
+    original = ledger._append
+
+    def append_then_rollback(name, item):
+        result = original(name, item)
+        if name == module._PROOFS:
+            now[0] -= timedelta(seconds=1)
+        return result
+
+    monkeypatch.setattr(ledger, "_append", append_then_rollback)
+    with pytest.raises(ValueError, match="backwards after proof"):
+        register(ledger, protocol())
+    proof_path = tmp_path / "paired_portfolio_protocol_proofs.jsonl"
+    proof = proof_path.read_bytes()
+    with pytest.raises(ValueError):
+        replay(ledger)
+    now[0] += timedelta(seconds=1)
+    assert (
+        replay(ledger)["latest"]["test"]["timing_verification"]
+        == "prepare_fsync_observed_before_start"
+    )
+    assert proof_path.read_bytes() == proof
+
+
+def test_proof_persisted_before_interruption_is_reused(tmp_path, monkeypatch):
+    from fund_research import paired_portfolio_protocol as module
+
+    ledger = Ledger(tmp_path, clock=lambda: datetime(2027, 1, 1, tzinfo=timezone.utc))
+    original = ledger._append
+
+    def append_then_interrupt(name, item):
+        result = original(name, item)
+        if name == module._PROOFS:
+            raise OSError("interrupted after fsync")
+        return result
+
+    monkeypatch.setattr(ledger, "_append", append_then_interrupt)
+    with pytest.raises(OSError, match="interrupted"):
+        register(ledger, protocol())
+    monkeypatch.setattr(ledger, "_append", original)
+    before = (tmp_path / "paired_portfolio_protocol_proofs.jsonl").read_bytes()
+    result = register(ledger, protocol())
+    assert (
+        not result["created"]
+        and result["timing_verification"] == "prepare_fsync_observed_before_start"
+    )
+    assert (tmp_path / "paired_portfolio_protocol_proofs.jsonl").read_bytes() == before
