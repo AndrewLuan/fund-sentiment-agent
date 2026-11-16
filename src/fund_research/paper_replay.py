@@ -82,6 +82,8 @@ def replay_saved_probabilities(
             raise ValueError("回放日期须为全部基金开放日")
         if day != end and set(by_base[day]) != set(funds):
             raise ValueError("每个基准日须包含全部基金")
+        if day != end and len({row.target_nav_date for row in by_base[day].values()}) != 1:
+            raise ValueError("基金目标开放日不一致")
 
     # 先裁日期后转换净值；保留区间外的价格文字不参与任何计算。
     nav_dates = _date_column(history.nav_date, "nav_date")
@@ -114,8 +116,6 @@ def replay_saved_probabilities(
             continue
         day_rows = by_base[day]
         target = next(iter(day_rows.values())).target_nav_date
-        if any(row.target_nav_date != target for row in day_rows.values()):
-            raise ValueError("基金目标开放日不一致")
         deadline = live._deadline()
         for candidate in candidates:
             predictions = [
