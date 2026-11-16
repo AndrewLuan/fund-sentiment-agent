@@ -1,0 +1,188 @@
+"""将开发推理冻结为本地前向研究记录。"""
+
+import hashlib
+import json
+import math
+import re
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import trade_future_inference, trade_model_publish, trade_research
+from .paper import _instant
+
+
+def _source_hash():
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+_LOADED_SOURCE = _source_hash()
+_NAME = "trade_forward_signals"
+
+
+def _records(ledger, now):
+    records = ledger._read(_NAME)
+    registry = ledger._read(trade_model_publish._NAME)
+    predictions = ledger.records("predictions")
+    ids, events = set(), set()
+    for row in records:
+        if (
+            row.get("status") != "committed"
+            or row.get("signal_id") != trade_research._digest(row.get("identity"))
+            or row.get("result_sha256") != trade_research._digest(row.get("result"))
+            or row.get("event_sha256")
+            != trade_research._digest({k: v for k, v in row.items() if k != "event_sha256"})
+            or row.get("identity", {}).get("mode") != "local_forward"
+            or row.get("result", {}).get("prediction_id")
+            != row.get("identity", {}).get("prediction_id")
+            or _instant(row["recorded_at"]) > _instant(row["deadline"])
+            or row["signal_id"] in ids
+            or row["event_id"] in events
+        ):
+            raise ValueError("invalid or duplicate signal record")
+        uuid.UUID(row["event_id"])
+        result = row["result"]
+        models = [m for m in registry if m.get("event_id") == result.get("model_event_id")]
+        forecasts = [
+            p for p in predictions if p.get("prediction_id") == result.get("prediction_id")
+        ]
+        if len(models) != 1 or len(forecasts) != 1:
+            raise ValueError("signal model or forecast unavailable")
+        model, forecast = models[0], forecasts[0]
+        trade_model_publish._validate_registry_item(model, now)
+        if (
+            model["model_id"] != result.get("model_id")
+            or model["model_sha256"] != row["model_sha256"]
+            or model["identity"]["policy_sha256"] != row["identity"].get("policy_sha256")
+            or result.get("evidence_ids") != sorted(forecast["evidence_ids"])
+            or result.get("method_sha256") != row.get("inference_method_sha256")
+            or any(
+                not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None
+                for value in (
+                    row.get("inference_method_sha256"),
+                    row.get("signal_source_sha256"),
+                    row.get("dependency_sha256"),
+                    result.get("model_input_sha256"),
+                )
+            )
+            or row["forecast_sha256"] != trade_research._digest(forecast)
+            or forecast["mode"] != "forward"
+            or forecast["late"]
+            or forecast["deadline"] != row["deadline"]
+            or forecast["target_nav_date"] != result.get("target_nav_date")
+            or _instant(forecast["information_cutoff"]) != _instant(result["information_cutoff"])
+            or _instant(model["recorded_at"]) >= _instant(forecast["information_cutoff"])
+            or not _instant(forecast["issued_at"])
+            <= _instant(result["checked_at"])
+            <= _instant(row["recorded_at"])
+            <= now
+            or row.get("clock_provenance") != "local_system_crosscheck"
+            or abs(
+                (_instant(row["system_observed_at"]) - _instant(row["recorded_at"])).total_seconds()
+            )
+            > 5
+            or result.get("status") != "provisional"
+            or result.get("evaluation_mode") != "development_only"
+            or result.get("probability_target")
+            != "positive_final_net_profit_among_completed_nonzero_cases"
+            or type(result.get("net_profit_probability")) not in (int, float)
+            or not math.isfinite(result["net_profit_probability"])
+            or not 0 <= result["net_profit_probability"] <= 1
+            or result.get("nav_p_up") != forecast["p_up"]
+        ):
+            raise ValueError("invalid frozen signal semantics")
+        ids.add(row["signal_id"])
+        events.add(row["event_id"])
+    return records
+
+
+def freeze_live_signal(live_session, prediction_id, policy, *, mode):
+    """每个预测及策略固定一次；后续模型更替仍返回原冻结历史。"""
+    if mode != "local_forward":
+        raise ValueError("local_forward mode required")
+    if not isinstance(prediction_id, str) or not prediction_id:
+        raise ValueError("prediction identity required")
+    policy = json.loads(trade_research._canonical(policy))
+    name = _NAME
+    identity = dict(
+        prediction_id=prediction_id,
+        policy_sha256=trade_research._digest(policy),
+        mode=mode,
+        protocol="development_signal_v1",
+    )
+    signal_id = trade_research._digest(identity)
+    with live_session.lock:
+        with live_session.ledger.lock:
+            rows = _records(live_session.ledger, _instant(live_session.clock()))
+            matching = next((r for r in rows if r["signal_id"] == signal_id), None)
+            if matching:
+                return dict(matching, created=False, verification="frozen_history")
+            if _source_hash() != _LOADED_SOURCE:
+                raise ValueError("signal source changed")
+            _, features, registry, checked, deps, independence = trade_future_inference._freeze(
+                live_session, prediction_id, policy
+            )
+    result = trade_future_inference.predict_live_development(live_session, prediction_id, policy)
+    if result.get("status") != "provisional":
+        raise ValueError("inference unavailable: " + "; ".join(result.get("reasons", [])))
+    with live_session.lock:
+        with live_session.ledger.lock:
+            rows = _records(live_session.ledger, _instant(live_session.clock()))
+            matching = next((r for r in rows if r["signal_id"] == signal_id), None)
+            if matching:
+                if {k: v for k, v in matching["result"].items() if k != "checked_at"} != {
+                    k: v for k, v in result.items() if k != "checked_at"
+                }:
+                    raise ValueError("concurrent signal identity conflict")
+                return dict(matching, created=False, verification="frozen_history")
+            if _source_hash() != _LOADED_SOURCE:
+                raise ValueError("signal source changed")
+            _, current, current_registry, now, current_deps, current_independence = (
+                trade_future_inference._freeze(live_session, prediction_id, policy)
+            )
+
+            def stable(data):
+                return {k: v for k, v in data.items() if k != "generated_at"}
+
+            if (
+                trade_research._digest(stable(features)) != trade_research._digest(stable(current))
+                or registry != current_registry
+                or deps != current_deps
+                or independence != current_independence
+                or now < checked
+                or _instant(result["checked_at"]) > now
+                or result["model_id"] != registry["model_id"]
+                or result["model_event_id"] != registry["event_id"]
+                or result["model_input_sha256"] != current["model_input_sha256"]
+            ):
+                raise ValueError("signal dependencies changed")
+            forecasts = [
+                r
+                for r in live_session.ledger.records("predictions")
+                if r["prediction_id"] == prediction_id
+            ]
+            if len(forecasts) != 1 or now > _instant(forecasts[0]["deadline"]):
+                raise ValueError("signal deadline passed")
+            system_now = datetime.now(timezone.utc)
+            if mode == "local_forward" and abs((system_now - now).total_seconds()) > 5:
+                raise ValueError("local clock differs from system clock")
+            event = dict(
+                event_id=uuid.uuid4().hex,
+                signal_id=signal_id,
+                identity=identity,
+                status="committed",
+                recorded_at=now.isoformat(),
+                system_observed_at=system_now.isoformat(),
+                clock_provenance="local_system_crosscheck",
+                deadline=forecasts[0]["deadline"],
+                forecast_sha256=trade_research._digest(forecasts[0]),
+                model_sha256=registry["model_sha256"],
+                dependency_sha256=deps,
+                signal_source_sha256=_LOADED_SOURCE,
+                inference_method_sha256=result["method_sha256"],
+                result=result,
+                result_sha256=trade_research._digest(result),
+            )
+            event["event_sha256"] = trade_research._digest(event)
+            live_session.ledger._append(name, event)
+            return dict(event, created=True)
