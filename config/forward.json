@@ -112,6 +112,42 @@
       ]
     }
   ],
+  "daily_supervision_enabled": true,
+  "shadow_enabled": true,
+  "shadow_version": "1",
+  "shadow_buy_amounts": {
+    "003096": "1000",
+    "022653": "1000",
+    "023520": "1000"
+  },
+  "shadow_buy_sources": {
+    "003096": "模拟假设：每条买入建议投入1000元",
+    "022653": "模拟假设：每条买入建议投入1000元",
+    "023520": "模拟假设：每条买入建议投入1000元"
+  },
+  "shadow_sell_policies": {
+    "003096": {
+      "units": "100",
+      "holding_days": 30,
+      "cost_basis": "units_times_latest_nav",
+      "assumption_source": "模拟假设：持有100份，赎回确认日向前30个自然日确认；成本为100份乘截止当天已取得净值",
+      "nav_source": "akshare.fund_open_fund_info_em; https://fund.eastmoney.com/pingzhongdata/003096.js"
+    },
+    "022653": {
+      "units": "100",
+      "holding_days": 30,
+      "cost_basis": "units_times_latest_nav",
+      "assumption_source": "模拟假设：持有100份，赎回确认日向前30个自然日确认；成本为100份乘截止当天已取得净值",
+      "nav_source": "akshare.fund_open_fund_info_em; https://fund.eastmoney.com/pingzhongdata/022653.js"
+    },
+    "023520": {
+      "units": "100",
+      "holding_days": 30,
+      "cost_basis": "units_times_latest_nav",
+      "assumption_source": "模拟假设：持有100份，赎回确认日向前30个自然日确认；成本为100份乘截止当天已取得净值",
+      "nav_source": "akshare.fund_open_fund_info_em; https://fund.eastmoney.com/pingzhongdata/023520.js"
+    }
+  },
   "initial_cash": 100000,
   "forecast_time": "20:30",
   "lookback_dates": 252,

@@ -973,6 +973,8 @@ PYTHONPATH=src .venv/bin/python autoresearch/classic-261028-2237/run_current_coh
 
 配置在 `config/forward.json`，基金为 003096、022653、023520；三个账户各以 100,000 元起始。20:30 运行 `.venv/bin/fund-research forward-cycle` 获取净值并登记频率预测及模拟订单；Codex 登记完整舆情预测后用 `.venv/bin/fund-research forward-apply METHOD_ID` 交接。`.venv/bin/fund-research forward-refresh` 更新净值、结算及估值，不生成新订单。每日 20:30 预测和 08:30、22:30 刷新的两个 Codex 任务目前暂停；这些时间均为北京时间。休市只刷新，20:45 后不补造预测。操作细节见[前向运行 Skill](../.agents/skills/fund-research/references/forward.md)。
 
+配置已打开逐建议影子模拟和日度监督。每条买入建议使用 1,000 元假设；卖出场景假设持有 100 份、持有 30 个自然日，成本基准为份额乘以截止当天已取得的净值。缺少符合截止条件的净值时，该卖出场景保持未知。上述参数独立于已有账户政策；只有后续运行会生成对应记录。
+
 本地只读看板可用 `.venv/bin/python -m streamlit run src/fund_research/dashboard.py --server.address 127.0.0.1 --server.port 8501 --server.headless true -- --report data/forward/report.json` 启动，每 30 秒读取报告，地址为 `http://127.0.0.1:8501`。它展示数据源提供的日频净值；主机和 Codex 必须可运行才能执行计划任务。
 
 逐建议每日反馈显示策略建议、最新估值日、关联批次的暂定价格变化与待核验原因；展开明细可查看各日记录和影子卖出假设。报告未包含该区块或来源核验失败时，页面会显示相应状态。
