@@ -6,6 +6,7 @@
 损坏的未来信息时刻在评分前拒绝，日期权重沿用已有比较函数。
 显式面板覆盖双侧缺失、部分日期、名单之外记录、共同错误截止和清单结构；
 完整日期评分与全部配对评分分别验证，CLI保存两个输入哈希并保持只读。
+共同案例并列原始理由和依赖，验证正负预测及逐例 Brier 差，汇总口径保持日期等权。
 只使用内存和 tmp_path，不访问真实净值、网络、实验账本或预测模型。
 """
 
@@ -244,6 +245,48 @@ def test_small_common_sample_preserves_unmatched_cases_and_ignores_derived_score
     )
     assert "intervals" not in report
     json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    "up,candidate,reference,candidate_correct,reference_correct",
+    [
+        (True, 0.9, 0.4, True, False),
+        (False, 0.7, 0.2, False, True),
+        (False, 0.5, 0.49, False, True),
+    ],
+)
+def test_paired_case_preserves_reason_and_recomputes_loss(
+    up, candidate, reference, candidate_correct, reference_correct
+):
+    source = {
+        "cases": [_case("candidate", p=candidate, up=up), _case("reference", p=reference, up=up)]
+    }
+    source["cases"][0]["forecast"].update(
+        rationale="候选实际理由", sentiment_snapshot_ids=["snapshot-a"]
+    )
+    source["cases"][1]["forecast"].update(rationale="参照实际理由", evidence_ids=["ref-evidence"])
+    for case in source["cases"]:
+        case.update(correct="错误的派生字段", per_case_brier=-1)
+    original = copy.deepcopy(source)
+    result = _compare(source)
+    row = result["pairs"][0]
+    assert source == original
+    assert (row["candidate_rationale"], row["reference_rationale"]) == (
+        "候选实际理由",
+        "参照实际理由",
+    )
+    assert row["candidate_evidence_ids"] == ["first", "second"]
+    assert row["reference_evidence_ids"] == ["ref-evidence"]
+    assert row["candidate_sentiment_snapshot_ids"] == ["snapshot-a"]
+    assert row["reference_sentiment_snapshot_ids"] == []
+    assert row["candidate_correct"] is candidate_correct
+    assert row["reference_correct"] is reference_correct
+    target = int(up)
+    assert row["candidate_brier"] == pytest.approx((candidate - target) ** 2)
+    assert row["reference_brier"] == pytest.approx((reference - target) ** 2)
+    assert row["brier_improvement"] == pytest.approx(
+        (reference - target) ** 2 - (candidate - target) ** 2
+    )
 
 
 @pytest.mark.parametrize("alignment", ["strict", "same_deadline"])

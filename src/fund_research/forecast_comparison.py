@@ -9,6 +9,8 @@ alignment默认strict；same_deadline显式比较准时前向记录的共同提�
 评分复用 comparison 的配对行校验及 sklearn 日期均分差，只输出描述性点估计，
 不强求长样本、不计算区间或自动晋升。输入为 forecast-report 的 cases；忽略已派生
 的分数与对错字段，从不可变预测和最新结算重新计算。CLI 另存输入字节哈希。
+每个共同案例并列两侧预测理由、证据和舆情快照 ID，重新计算各自方向对错、单例
+Brier 及差值；单例差异供复盘，日期等权汇总仍由原比较函数计算，不做因果归因。
 只返回新字典，不改输入、不读净值文件、不联网或调用模型；报告本身不认证来源真实性。
 可选expected_panel用_ExpectedCase核对调用者声明的基金、基准日、目标日和共同截止；
 双方都缺失的案例保留，面板之外的预测另列，原缺省比较行为保持。
@@ -229,6 +231,18 @@ def compare_forecast_cases(
                 "y_up": int(lo.actual_return > 0),
                 "p_up": lp.p_up,
                 "baseline_p_up": rp.p_up,
+                "candidate_rationale": lp.rationale,
+                "reference_rationale": rp.rationale,
+                "candidate_evidence_ids": lp.evidence_ids,
+                "reference_evidence_ids": rp.evidence_ids,
+                "candidate_sentiment_snapshot_ids": lp.sentiment_snapshot_ids,
+                "reference_sentiment_snapshot_ids": rp.sentiment_snapshot_ids,
+                "candidate_correct": (lp.p_up >= 0.5) == (lo.actual_return > 0),
+                "reference_correct": (rp.p_up >= 0.5) == (lo.actual_return > 0),
+                "candidate_brier": (lp.p_up - int(lo.actual_return > 0)) ** 2,
+                "reference_brier": (rp.p_up - int(lo.actual_return > 0)) ** 2,
+                "brier_improvement": (rp.p_up - int(lo.actual_return > 0)) ** 2
+                - (lp.p_up - int(lo.actual_return > 0)) ** 2,
             }
         )
     result = {

@@ -195,6 +195,8 @@ uv run fund-research frequency-predict data/nav.csv --lookback-dates 252
 
 比较两个方法时，将 `forecast-report` 输出保存为新文件，再调用 `compare-forecasts`。默认 `--alignment strict` 选择 `forward_on_time`；可用 `--group forward_late` 或 `--group replay` 显式选择其他分组。严格模式配对相同基金和目标日、均已结算且基准日、信息截止、提交截止及两日净值完全一致的记录。`pairs` 保留双方预测／结算 ID，`excluded` 列出仅一方预测、未结算、日期／截止不一致及净值更正未同步等原因；不会悄悄缩小样本后声称全部预测有改善。
 
+每个配对案例同时列出双方原始理由、证据及舆情快照 ID，以及根据实际净值和概率重新计算的方向对错、各自 Brier 与逐例改善量。改善量为参照 Brier 减候选 Brier，正值表示该案例中候选概率误差更小；0.5 预测按上涨判断，零收益按未上涨判断。逐例材料用于复盘正负案例，整体比较仍按目标日期等权，理由本身不能证明信号产生了差异。
+
 显式 `--alignment same_deadline` 用于复盘两种方法在共同提交截止下的实际运行效果，适用于 `forward_on_time`。它要求共同基金／目标日／基准日、提交截止、声明行情快照SHA256及结算净值；双方信息截止分别保留。原始报告中的时间、快照和净值字段参与核对，输入文件的真实性依据其原采集与登记记录。
 
 ```bash
