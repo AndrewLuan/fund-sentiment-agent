@@ -160,7 +160,7 @@ def test_recorded_time_and_retry_across_start(tmp_path, monkeypatch):
 
     monkeypatch.setattr(module, "_read", forward)
     first = register(ledger, protocol())
-    assert first["recorded_at"] == now[0].isoformat()
+    assert first["recorded_at"] == "2027-01-01T01:00:00+00:00"
     now[0] = datetime(2027, 1, 1, 23, 30, tzinfo=timezone.utc)
     again = register(ledger, protocol())
     assert not again["created"] and again["event_id"] == first["event_id"]
@@ -276,3 +276,112 @@ def test_proof_persisted_before_interruption_is_reused(tmp_path, monkeypatch):
         and result["timing_verification"] == "prepare_fsync_observed_before_start"
     )
     assert (tmp_path / "paired_portfolio_protocol_proofs.jsonl").read_bytes() == before
+
+
+def test_directory_sync_precedes_observation_and_failure_is_unknown(tmp_path, monkeypatch):
+    from fund_research import paired_portfolio_protocol as module
+
+    now = [datetime(2027, 1, 1, tzinfo=timezone.utc)]
+    calls = []
+    ledger = Ledger(tmp_path, clock=lambda: (calls.append("clock"), now[0])[1])
+    append = ledger._append
+    sync = module._sync_ledger_directory
+
+    def tracked_append(name, item):
+        result = append(name, item)
+        calls.append("prepare" if name == module._NAME else "proof")
+        return result
+
+    def tracked_sync(value):
+        calls.append("dir_fsync")
+        sync(value)
+
+    monkeypatch.setattr(ledger, "_append", tracked_append)
+    monkeypatch.setattr(module, "_sync_ledger_directory", tracked_sync)
+    register(ledger, protocol())
+    assert calls.index("prepare") < calls.index("dir_fsync") < calls.index("proof")
+    assert "clock" in calls[calls.index("dir_fsync") + 1 : calls.index("proof")]
+
+    other = Ledger(tmp_path / "other", clock=lambda: now[0])
+
+    def fail(_):
+        raise OSError("directory fsync failure")
+
+    monkeypatch.setattr(module, "_sync_ledger_directory", fail)
+    with pytest.raises(OSError, match="directory fsync"):
+        register(other, protocol())
+    assert replay(other)["latest"]["test"]["timing_verification"] == "timing_unverified"
+    assert not (other.root / "paired_portfolio_protocol_proofs.jsonl").exists()
+    assert not register(other, protocol())["created"]
+
+
+def test_historical_proof_without_directory_sync_is_unverified(tmp_path):
+    import json
+
+    from fund_research import paired_portfolio_protocol as module
+
+    ledger = Ledger(tmp_path, clock=lambda: datetime(2027, 1, 1, tzinfo=timezone.utc))
+    register(ledger, protocol())
+    path = tmp_path / "paired_portfolio_protocol_proofs.jsonl"
+    proof = json.loads(path.read_text())
+    proof.pop("durability")
+    proof["event_sha256"] = module._digest({k: v for k, v in proof.items() if k != "event_sha256"})
+    path.write_text(json.dumps(proof) + "\n")
+    assert replay(ledger)["latest"]["test"]["timing_verification"] == "timing_unverified"
+
+
+def test_directory_replacement_after_prepare_is_rejected(tmp_path, monkeypatch):
+    from fund_research import paired_portfolio_protocol as module
+
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: datetime(2027, 1, 1, tzinfo=timezone.utc))
+    original = module._sync_ledger_directory
+
+    def swap(value):
+        value.root.rename(tmp_path / "old")
+        value.root.mkdir()
+        original(value)
+
+    monkeypatch.setattr(module, "_sync_ledger_directory", swap)
+    with pytest.raises(ValueError, match="directory identity"):
+        register(ledger, protocol())
+    assert not (ledger.root / "paired_portfolio_protocol_proofs.jsonl").exists()
+    assert (tmp_path / "old" / "paired_portfolio_protocols.jsonl").exists()
+
+
+def test_recheck_detects_missing_prepare_or_proof(tmp_path, monkeypatch):
+    from fund_research import paired_portfolio_protocol as module
+
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: datetime(2027, 1, 1, tzinfo=timezone.utc))
+    original = ledger._append
+
+    def remove_proof(name, item):
+        result = original(name, item)
+        if name == module._PROOFS:
+            (ledger.root / "paired_portfolio_protocol_proofs.jsonl").unlink()
+        return result
+
+    monkeypatch.setattr(ledger, "_append", remove_proof)
+    with pytest.raises(ValueError, match="proof changed"):
+        register(ledger, protocol())
+    assert replay(ledger)["latest"]["test"]["timing_verification"] == "timing_unverified"
+
+
+def test_retry_rejects_directory_swap_after_first_check(tmp_path):
+    now = datetime(2027, 1, 1, tzinfo=timezone.utc)
+    root = tmp_path / "ledger"
+    ledger = Ledger(root, clock=lambda: now)
+    register(ledger, protocol())
+    calls = [0]
+
+    def swap_clock():
+        calls[0] += 1
+        if calls[0] == 2:
+            root.rename(tmp_path / "old")
+            root.mkdir()
+        return now
+
+    ledger.clock = swap_clock
+    with pytest.raises(ValueError, match="directory identity"):
+        register(ledger, protocol())
+    assert not (root / "paired_portfolio_protocols.jsonl").exists()
+    assert (tmp_path / "old" / "paired_portfolio_protocols.jsonl").exists()

@@ -6,10 +6,13 @@
 # 输入输出与副作用：仅写指定 Ledger 的协议事件；不创建账户、订单或训练模型。
 # 损坏或半截 JSONL 报错并保留原文件；时间须来自调用者提供的 Ledger 可信时钟。
 # 时序回执记录 prepare 的 fsync 返回后观察时间；回执自身及前驱事件的持久化时序需另行核验。
+# 根目录及全部祖先须支持目录 fsync；不支持的平台拒绝。外部绕锁替换无法原子排除。
 
 import hashlib
 import json
+import os
 import uuid
+from contextlib import contextmanager
 from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Literal
@@ -21,6 +24,39 @@ from .paper import FundRules, _instant
 _NAME = "paired_portfolio_protocols"
 _PROOFS = "paired_portfolio_protocol_proofs"
 _FUNDS = {"003096", "022653", "023520"}
+
+
+def _sync_ledger_directory(ledger):
+    """为新建 prepare 文件的目录项执行 fsync；不支持时拒绝证明。"""
+    if not hasattr(os, "O_DIRECTORY"):
+        raise OSError("directory fsync unsupported")
+    path = ledger.root.resolve(strict=True)
+    for directory in (path, *path.parents):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+@contextmanager
+def _pinned_root(ledger):
+    """固定根目录 inode；调用者须控制全部祖先并遵守账本锁。"""
+    if not hasattr(os, "O_DIRECTORY"):
+        raise OSError("directory identity unsupported")
+    fd = os.open(ledger.root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        initial = os.fstat(fd)
+
+        def check():
+            current = os.stat(ledger.root)
+            if (current.st_dev, current.st_ino) != (initial.st_dev, initial.st_ino):
+                raise ValueError("ledger directory identity changed")
+
+        check()
+        yield check
+    finally:
+        os.close(fd)
 
 
 class IdentityDeclaration(BaseModel):
@@ -120,14 +156,14 @@ def _read(ledger, now):
         except (KeyError, TypeError, AttributeError) as exc:
             raise ValueError("invalid paired protocol chain") from exc
     by_id = {item["event_id"]: item for item in events}
-    proofs, proof_ids, proven = ledger._read(_PROOFS), set(), set()
+    proofs, proof_ids, proven, targets = ledger._read(_PROOFS), set(), set(), set()
     for proof in proofs:
         try:
             target = by_id[proof["prepare_event_id"]]
             observed = _instant(proof["observed_at"])
             if (
                 proof["event_id"] in proof_ids
-                or proof["prepare_event_id"] in proven
+                or proof["prepare_event_id"] in targets
                 or target.get("phase") != "prepare"
                 or proof["prepare_sha256"] != target["event_sha256"]
                 or proof["event_sha256"]
@@ -140,7 +176,9 @@ def _read(ledger, now):
                 raise ValueError("invalid paired protocol timing proof")
             uuid.UUID(proof["event_id"])
             proof_ids.add(proof["event_id"])
-            proven.add(proof["prepare_event_id"])
+            targets.add(proof["prepare_event_id"])
+            if proof.get("durability") == "file_and_ancestor_fsync_pinned_v2":
+                proven.add(proof["prepare_event_id"])
         except (KeyError, TypeError, AttributeError) as exc:
             raise ValueError("invalid paired protocol timing proof") from exc
     latest = {
@@ -160,15 +198,24 @@ def _read(ledger, now):
 def register(ledger, protocol):
     """在锁内登记未来协议，身份未认证时保持 unavailable。"""
     content = PairedProtocol.model_validate(protocol).model_dump(mode="json")
-    with ledger.lock:
+    with ledger.lock, _pinned_root(ledger) as check_root:
         now = _instant(ledger.clock())
         _, latest = _read(ledger, now)
+        check_root()
         prior = latest.get(content["group"])
         digest = _digest(content)
         finished = _instant(ledger.clock())
         if finished < now:
             raise ValueError("registration clock moved backwards")
         if prior and prior["protocol_sha256"] == digest:
+            check_root()
+            _, rechecked = _read(ledger, finished)
+            check_root()
+            if rechecked.get(content["group"]) != prior:
+                raise ValueError("protocol or proof changed during retry")
+            if _instant(ledger.clock()) < finished:
+                raise ValueError("registration clock moved backwards after retry verification")
+            check_root()
             return dict(prior, created=False)
         else:
             if _instant(content["start_at"]) <= finished:
@@ -184,7 +231,11 @@ def register(ledger, protocol):
                 phase="prepare",
             )
             event["event_sha256"] = _digest(event)
+            check_root()
             ledger._append(_NAME, event)
+            check_root()
+            _sync_ledger_directory(ledger)
+            check_root()
             created = True
         observed = _instant(ledger.clock())
         if observed < finished:
@@ -196,11 +247,25 @@ def register(ledger, protocol):
             prepare_event_id=event["event_id"],
             prepare_sha256=event["event_sha256"],
             observed_at=observed.isoformat(),
+            durability="file_and_ancestor_fsync_pinned_v2",
         )
         proof["event_sha256"] = _digest(proof)
+        check_root()
         ledger._append(_PROOFS, proof)
-        if _instant(ledger.clock()) < observed:
+        check_root()
+        final = _instant(ledger.clock())
+        if final < observed:
             raise ValueError("registration clock moved backwards after proof")
+        _, checked = _read(ledger, final)
+        check_root()
+        if _instant(ledger.clock()) < final:
+            raise ValueError("registration clock moved backwards after verification")
+        if (
+            checked.get(content["group"], {}).get("event_id") != event["event_id"]
+            or checked[content["group"]].get("timing_verification")
+            != "prepare_fsync_observed_before_start"
+        ):
+            raise ValueError("prepare or proof changed during registration")
         return dict(
             event, timing_verification="prepare_fsync_observed_before_start", created=created
         )
