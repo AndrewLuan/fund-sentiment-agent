@@ -531,17 +531,18 @@ class Ledger:
                 if key not in evidence:
                     raise ValueError(f"证据不存在：{key}")
                 if (
-                    evidence[key].related_funds
-                    and request.fund_code not in evidence[key].related_funds
-                ):
-                    raise ValueError("证据相关基金列表不包含预测基金")
-                if (
                     request.mode == "forward"
                     and max(evidence[key].observed_at, evidence[key].recorded_at)
                     > request.information_cutoff
                 ):
                     raise ValueError("前向预测使用了截止时间之后登记或取得的证据")
             self._validate_forecast_sentiment(request, evidence=evidence, methods=methods, now=now)
+            for key in request.evidence_ids:
+                if (
+                    evidence[key].related_funds
+                    and request.fund_code not in evidence[key].related_funds
+                ):
+                    raise ValueError("证据相关基金列表不包含预测基金")
             from .context_adjustment import validate_adjustment
 
             validate_adjustment(
