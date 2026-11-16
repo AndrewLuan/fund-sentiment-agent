@@ -6,6 +6,7 @@ cycle 登记频率基线及模拟指令，apply_sentiment 消费当前Codex已�
 舆情申请必须引用该轮基线冻结的行情快照；不同输入在创建应用记录和订单前拒绝。
 显式绑定有界策略的新方法通过context_adjustment核验实际周期基线、调整和概率，
 校验完成后再创建应用记录；命名有界候选的新交接须绑定策略，其它方法保留通用入口。
+新建或恢复模拟申请前复核预测所引用的账本依赖；有效周期窗口内已完成应用重试恢复摘要且不重复下单。
 write_report 原子替换看板报告，错误和滞后数据保留；浏览器刷新不触发交易。
 预测明细保留账本原有理由和信息截止，供看板解释每一条预测的依据及时间范围。
 行情明细的净值日期和获取时间来自同一最新日期行，避免较旧日期的后续修订混淆时效。
@@ -739,6 +740,7 @@ class LiveSession:
             "method_id": method_id,
             "prediction_ids": [p.prediction_id for p in predictions],
         }
+        completed = False
         if application.exists():
             prior = json.loads(application.read_bytes())
             if prior.get("status") not in ("planned", "applied") or prior.get(
@@ -747,14 +749,20 @@ class LiveSession:
                 raise ValueError("已有舆情应用记录状态或目标日无效")
             if any(prior[k] != v for k, v in identity.items()):
                 raise ValueError("该目标日已有其它舆情方法应用，不能改写策略身份")
-        else:
+            completed = prior["status"] == "applied"
+        if not completed:
+            self.ledger.validate_forecast_dependencies(predictions)
+        if not application.exists():
             atomic_json(
                 application, {**identity, "status": "planned", "target_nav_date": str(target)}
             )
         if self.clock() > deadline:
             raise ValueError("已超过本轮固定截止时间，不能生成新订单")
-        self._orders("sentiment", predictions, history, target, deadline)
-        atomic_json(application, {**identity, "status": "applied", "target_nav_date": str(target)})
+        if not completed:
+            self._orders("sentiment", predictions, history, target, deadline)
+            atomic_json(
+                application, {**identity, "status": "applied", "target_nav_date": str(target)}
+            )
         atomic_json(
             self.root / "sentiment-latest.json",
             {

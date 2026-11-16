@@ -19,6 +19,8 @@ add_evidence 在同一锁内核对检索 UUID、结果序号、URL、原查询�
 add_method 复用models.method_content_id固化方法文本身份；add_forecast 固化行情与显式舆情快照 ID，要求舆情所用证据
 已列入请求，_validate_forecast_sentiment 核对账本关联、CSV 与有效时间，不自动改写请求。
 消费快照时复核引用原文与标注/特征方法内容身份；历史预测的幂等返回保持原记录。
+validate_forecast_dependencies 为应用模拟订单前在账本锁内只读复查预测方法、直接证据及快照依赖；
+检查是调用时的本地记录核验，无法阻止不遵循账本锁的外部文件修改。
 直接引用证据的非空基金标签须包含预测基金；空列表保留为调用者未声明关联。
 add_forecast 可选 reject_late 在持锁追加前复核当前时钟，供有严格截止的批次使用。
 显式有界候选在追加前调用context_adjustment核验基线引用、步长与概率；通用旧方法沿用原输入。
@@ -491,6 +493,37 @@ class Ledger:
                 or selection.cutoff_at > request.information_cutoff
             ):
                 raise ValueError("前向预测使用了截止时间之后的舆情快照或标注、方法")
+
+    def validate_forecast_dependencies(self, predictions: list[Forecast]) -> None:
+        """在同一账本锁内复核已登记预测依赖；不追加或改写记录。"""
+        with self.lock:
+            methods = {x["method_id"]: Method.model_validate(x) for x in self._read("methods")}
+            evidence = {
+                x["evidence_id"]: Evidence.model_validate(x) for x in self._read("evidence")
+            }
+            now = self.clock()
+            for prediction in predictions:
+                if prediction.method_id not in methods:
+                    raise ValueError("预测方法不存在")
+                method = methods[prediction.method_id]
+                identity = method.model_dump(
+                    include={"name", "hypothesis", "files", "parent_method_id"}
+                )
+                if method_content_id(**identity) != prediction.method_id:
+                    raise ValueError("预测方法内容与身份哈希不一致")
+                if method.recorded_at > prediction.information_cutoff:
+                    raise ValueError("预测方法晚于信息截止")
+                for key in prediction.evidence_ids:
+                    if key not in evidence:
+                        raise ValueError(f"证据不存在：{key}")
+                    source = evidence[key]
+                    if source.related_funds and prediction.fund_code not in source.related_funds:
+                        raise ValueError("证据相关基金列表不包含预测基金")
+                    if max(source.observed_at, source.recorded_at) > prediction.information_cutoff:
+                        raise ValueError("预测证据晚于信息截止")
+                self._validate_forecast_sentiment(
+                    prediction, evidence=evidence, methods=methods, now=now
+                )
 
     def add_forecast(
         self, request: ForecastInput, *, snapshot: Path, reject_late: bool = False
