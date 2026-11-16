@@ -484,7 +484,7 @@ def test_during_fit_case_sources_revalidated(rig, monkeypatch, damage):
     assert next_run["run_id"] != outcome["run_id"]
 
 
-@pytest.mark.parametrize("dependency", ["trade_success", "models", "live"])
+@pytest.mark.parametrize("dependency", ["trade_success", "models", "live", "paired_action_rules"])
 def test_during_fit_dependency_source_change_is_stale(rig, monkeypatch, dependency):
     from pathlib import Path
 

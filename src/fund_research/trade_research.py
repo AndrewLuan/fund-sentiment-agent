@@ -21,6 +21,7 @@ from . import (
     live,
     lot_feedback,
     models,
+    paired_action_rules,
     paper,
     sentiment,
     trade_case_archive,
@@ -62,6 +63,7 @@ def _method_hash():
         sentiment,
         context_adjustment,
         models,
+        paired_action_rules,
     ):
         raw = Path(module.__file__).read_bytes()
         digest.update(len(raw).to_bytes(8, "big"))

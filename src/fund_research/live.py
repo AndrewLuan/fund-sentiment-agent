@@ -764,17 +764,17 @@ class LiveSession:
 
     def _record_strategy_intents(self, account_id, predictions, target, deadline):
         """先持久化所有已形成的策略意图；事务内按真实时钟处理已过截止。"""
+        from .paired_action_rules import nav_intent
+
         known = {p.fund_code: p for p in predictions}
         if len(known) != len(predictions) or set(known) - set(self.funds):
             raise ValueError("策略预测基金重复或不在配置中")
         intents = []
         for code, prediction in known.items():
-            action = (
-                "buy"
-                if prediction.p_up >= self.settings.buy_threshold
-                else "sell"
-                if prediction.p_up <= self.settings.sell_threshold
-                else "hold"
+            action = nav_intent(
+                prediction.p_up,
+                buy_threshold=self.settings.buy_threshold,
+                sell_threshold=self.settings.sell_threshold,
             )
             intents.append(
                 {
