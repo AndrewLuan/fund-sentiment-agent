@@ -1,0 +1,28 @@
+# 先按主题发现平台原帖，再读取页面并核对原始日期与发言对象。
+[scope]
+output = "data/research/platform-original-discovery/"
+fund_codes = ["003096", "022653", "023520"]
+role = "Source discovery for development; any historical availability remains an archive assumption."
+
+[budget]
+search_calls = 2
+open_positions = 4
+ordinary_http_requests = 2
+per_worker = "One search, up to two selected page positions and one HTTP read; preserve unused slots."
+http = "requests trust_env=False, allow_redirects=False, stream=True, retries=0, timeout=15, maximum 1MiB; stop on authentication, WAF or CAPTCHA."
+
+[[workers]]
+name = "zhihu"
+query = "site:zhihu.com 基金 投资 买入 卖出 持有"
+
+[[workers]]
+name = "bilibili"
+query = "site:bilibili.com 基金 持仓 投资 黄金 医药 人工智能"
+
+[method]
+search = "Use system2_search_query once per worker, response_length=long, domains omitted; record exact parameters and full return. Search terms request a platform but actual source URLs determine coverage."
+selection = "Read source fragments in order, select first two relevant individually authored investment discussions or text posts regardless of full date; preserve unknown dates, source order and empty positions. Avoid broad topic/list pages when direct posts are visible. Do not replace failed selections."
+read = "Open selected pages and read all returned text. Verify displayed author, full date, edit time, asset, horizon, action tense and condition. Distinguish page body, search snippet, video title and tool rewritten summary. Do not watch or transcribe video."
+transfer = "Before network freeze protocol/helper hashes and verify Unicode/quotes/newline round-trip; immediately store complete envelope under worker key before conversion. Preserve errors and repeated sources."
+exposure = "Retain incidental price and NAV references and record actual exposure; no dedicated NAV API or scoring."
+state = "Only exclusive research directories; no fitting, formal ledger, prediction, order, account, schedule, extra LLM or nested agent CLI."
