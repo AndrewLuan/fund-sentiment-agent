@@ -82,6 +82,7 @@ def _validate_registry_item(item, now):
         if (
             item["status"] != "committed"
             or not re.fullmatch(r"[0-9a-f]{64}", item["model_sha256"])
+            or identity["model_sha256"] != item["model_sha256"]
             or trade_research._digest(identity) != item["model_id"]
             or trade_research._digest(manifest) != item["manifest_sha256"]
         ):
@@ -201,6 +202,7 @@ def publish_live_candidate(live_session, run_id, policy):
             if prepared["status"] != "ready" or manifest != expected:
                 raise ValueError("training manifest mismatch")
             identity = dict(
+                model_sha256=model_sha,
                 research_run_id=run_id,
                 research_event_id=run["event_id"],
                 research_attempt=run["attempt"],

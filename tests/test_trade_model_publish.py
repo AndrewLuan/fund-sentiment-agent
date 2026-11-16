@@ -17,6 +17,7 @@ def test_publish_idempotent_and_source_revalidation(rig, monkeypatch):
     run, payload, _ = setup_run(live, clock, monkeypatch)
     first = module.publish_live_candidate(live, run["run_id"], POLICY)
     assert first["status"] == "committed" and first["created"]
+    assert first["identity"]["model_sha256"] == first["model_sha256"]
     assert (live.root / "trade-models" / (first["model_sha256"] + ".bin")).is_file()
     assert not module.publish_live_candidate(live, run["run_id"], POLICY)["created"]
     assert len(live.ledger._read("trade_model_registry")) == 1
