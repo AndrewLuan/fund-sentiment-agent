@@ -96,6 +96,8 @@ uv run fund-research --data-dir data/forward/ledger prepare-web-evidence data/pa
 
 来源序号属于页面返回，行区间包含起点、不含终点。输出包含 `evidence` 草稿、原摘录及来源映射；保存完整输出后，将审阅过的 `evidence` 对象交给现有 `evidence` 命令登记。入口复核登记调用的原串、参数、时间、状态和结果，重复来源继续保留。发布时间和基金关联由调用者核实；工具明确声明的 `rewritten_summary` 及原URL随来源字段登记，摘录范围和哈希保存在完整输出。该入口不证明网页全文、来源真实性或语义归属。
 
+需要检查已登记证据的页面表示声明时，运行 `uv run fund-research --data-dir DATA_DIR audit-evidence-sources`；可重复使用 `--evidence-id ID` 限定证据。它复用已保存调用的原串和结果序号，比较工具声明与证据记录，返回 `match`、`mismatch` 或 `unverifiable` 及原因。双方均无声明时的 `match` 表示声明一致；缺原串、非页面调用或来源边界无法重建时报告 `unverifiable`。该入口只读，不认证原文真实性，也不修订记录。
+
 完整四字段调用封装可直接用 `read-web-source` 分段阅读某个来源，避免整批显示截断：
 
 ```bash

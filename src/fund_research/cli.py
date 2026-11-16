@@ -40,6 +40,7 @@ prepare-web-capture 复用同一检查器，将四字段工具封装转为检索
 read-web-source 按来源序号及字符偏移读取有界原串片段，显示下一偏移，避免整批显示截断；
 不下载或认证全文/审阅完成，来源边界继续由同一检查器核验。
 prepare-web-evidence 核对已登记页面调用并重算行摘录，输出证据草稿及来源区间，不追加账本。
+audit-evidence-sources 复用来源检查器只读审计证据的页面表示声明；不可恢复时报告未知。
 evidence-coverage 读取账本并汇总材料层级、声明账号及来源ID，支持显式证据ID选取，保留重复和日期未知，
 只用于后续采集判断，不认证人数、来源完整性或基金情绪。
 search-coverage 复用 coverage 汇总实际检索调用的状态、原查询参数和返回域名，
@@ -449,6 +450,29 @@ def prepare_web_evidence_command(
             body_text_citation_offsets=body_text_offset,
         )
     )
+
+
+@app.command("audit-evidence-sources")
+@friendly_errors
+def audit_evidence_sources_command(
+    ctx: typer.Context,
+    evidence_id: Annotated[
+        list[str] | None, typer.Option("--evidence-id", help="显式证据ID；可重复")
+    ] = None,
+):
+    """审计页面表示声明与来源返回是否一致，不写账本或访问网页。"""
+    from .evidence_source_audit import audit_evidence_sources
+
+    store = ledger(ctx)
+    evidence = store.records("evidence")
+    if evidence_id is not None:
+        if len(evidence_id) != len(set(evidence_id)):
+            raise ValueError("证据ID不能重复")
+        selected = set(evidence_id)
+        if selected - {row["evidence_id"] for row in evidence}:
+            raise ValueError("证据ID不存在")
+        evidence = [row for row in evidence if row["evidence_id"] in selected]
+    output({"results": audit_evidence_sources(evidence, store.records("search_runs"))})
 
 
 @app.command("fetch-events")
