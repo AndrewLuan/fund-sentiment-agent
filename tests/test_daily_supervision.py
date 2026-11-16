@@ -302,3 +302,128 @@ def test_source_without_nav_is_frozen_and_versioned(tmp_path):
     assert changed["version"] == 2 and changed["fingerprint"] != first["fingerprint"]
     with sqlite3.connect(store.path) as db:
         assert db.execute("SELECT count(*) FROM daily_supervision").fetchone()[0] == 2
+
+
+def test_verify_source_classifies_without_modifying_file(tmp_path):
+    import hashlib
+
+    from fund_research.daily_supervision import verify_source
+
+    path = tmp_path / "source.csv"
+    path.write_bytes(b"synthetic")
+    source = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    assert verify_source(source) == "verified"
+    assert verify_source(None) == "missing"
+    assert verify_source({"path": str(path), "sha256": "invalid"}) == "invalid"
+    path.write_bytes(b"different")
+    assert verify_source(source) == "hash_mismatch"
+    path.unlink()
+    assert verify_source(source) == "missing"
+
+
+def test_optional_requests_empty_and_account_isolated(tmp_path):
+    import json
+
+    from fund_research.daily_supervision import read_account_snapshots
+
+    store, _, _, _ = fixture(tmp_path)
+    store.create_account("other", "Other", 1)
+    with sqlite3.connect(store.path) as db:
+        db.execute(
+            "INSERT INTO requests VALUES (?, ?, ?, ?)",
+            ("a", "request-a", json.dumps({"fund_code": "f"}), "order-a"),
+        )
+        db.execute(
+            "INSERT INTO requests VALUES (?, ?, ?, ?)",
+            ("other", "request-b", json.dumps({"fund_code": "g"}), "order-b"),
+        )
+    default = read_account_snapshots(store.path, "a")
+    assert set(default) == {"state", "snapshots"}
+    a = read_account_snapshots(store.path, "a", include_requests=True)
+    assert a["requests"] == [
+        {"request": "request-a", "payload": {"fund_code": "f"}, "order_id": "order-a"}
+    ]
+    other = read_account_snapshots(store.path, "other", include_requests=True)
+    assert [r["request"] for r in other["requests"]] == ["request-b"]
+    store.create_account("empty", "Empty", 1)
+    assert read_account_snapshots(store.path, "empty", include_requests=True)["requests"] == []
+
+
+def test_requests_and_state_share_wal_snapshot(tmp_path, monkeypatch):
+    import json
+
+    import fund_research.daily_supervision as daily
+
+    store, _, _, _ = fixture(tmp_path)
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        db.execute(
+            "INSERT INTO requests VALUES (?, ?, ?, ?)",
+            ("a", "r", json.dumps({"tag": "old"}), "old-order"),
+        )
+    original_connect = sqlite3.connect
+    account_read, writer_done = threading.Event(), threading.Event()
+    failures = []
+
+    class CursorProxy:
+        def __init__(self, cursor):
+            self.cursor = cursor
+
+        def fetchone(self):
+            value = self.cursor.fetchone()
+            account_read.set()
+            assert writer_done.wait(5)
+            return value
+
+        def __getattr__(self, name):
+            return getattr(self.cursor, name)
+
+    class ConnectionProxy:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def execute(self, sql, *args):
+            cursor = self.connection.execute(sql, *args)
+            return CursorProxy(cursor) if sql.startswith("SELECT state FROM accounts") else cursor
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+    def connect(*args, **kwargs):
+        return ConnectionProxy(original_connect(*args, **kwargs))
+
+    def writer():
+        try:
+            assert account_read.wait(5)
+            with original_connect(store.path) as db:
+                old = json.loads(
+                    db.execute("SELECT state FROM accounts WHERE id='a'").fetchone()[0]
+                )
+                old["name"] = "new-name"
+                db.execute("UPDATE accounts SET state=? WHERE id='a'", (json.dumps(old),))
+                db.execute(
+                    "UPDATE requests SET payload=?, order_id=? WHERE account='a'",
+                    (json.dumps({"tag": "new"}), "new-order"),
+                )
+        except BaseException as exc:
+            failures.append(exc)
+        finally:
+            writer_done.set()
+
+    monkeypatch.setattr(daily.sqlite3, "connect", connect)
+    thread = threading.Thread(target=writer)
+    thread.start()
+    try:
+        view = daily.read_account_snapshots(store.path, "a", include_requests=True)
+    finally:
+        thread.join(5)
+    assert not thread.is_alive() and not failures
+    assert view["state"]["name"] == "A"
+    assert view["requests"] == [
+        {"request": "r", "payload": {"tag": "old"}, "order_id": "old-order"}
+    ]
+    with original_connect(store.path) as db:
+        assert (
+            db.execute("SELECT order_id FROM requests WHERE account='a'").fetchone()[0]
+            == "new-order"
+        )

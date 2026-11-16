@@ -1,5 +1,6 @@
 """使用临时合成周期检查影子配置冻结、刷新边界与隔离。"""
 
+import pytest
 from test_live import rig as rig
 
 
@@ -754,27 +755,19 @@ def test_daily_report_selects_newest_version_at_same_capture_time(rig, monkeypat
 
     import fund_research.daily_supervision as daily
 
-    original = daily.read_account_snapshots
-    for conflict_kind in ("date", "version"):
+    original = daily._read_account_snapshots
 
-        def conflicting(path, account_id):
-            data = original(path, account_id)
-            if account_id == "frequency":
-                duplicate = copy.deepcopy(data["snapshots"][-1])
-                if conflict_kind == "date":
-                    duplicate["result"]["valuation_date"] = "2025-03-04"
-                else:
-                    duplicate["result"]["final_profit_exact"] = "999"
-                data["snapshots"].append(duplicate)
-            return data
+    def conflicting(kind, path, account_id, **kwargs):
+        data = original(kind, path, account_id, **kwargs)
+        if kind == "buy" and account_id == "frequency":
+            duplicate = copy.deepcopy(data["snapshots"][-1])
+            duplicate["result"]["final_profit_exact"] = "999"
+            data["snapshots"].append(duplicate)
+        return data
 
-        monkeypatch.setattr(daily, "read_account_snapshots", conflicting)
-        invalid = live._daily_supervision_report()
-        if conflict_kind == "date":
-            assert not invalid["errors"]
-        else:
-            assert any("conflicting supervision" in error["error"] for error in invalid["errors"])
-        monkeypatch.setattr(daily, "read_account_snapshots", original)
+    monkeypatch.setattr(daily, "_read_account_snapshots", conflicting)
+    invalid = live._daily_supervision_report()
+    assert any("conflicting supervision" in error["error"] for error in invalid["errors"])
 
 
 def test_daily_supervision_cross_midnight_late_nav(rig):
@@ -874,3 +867,459 @@ def test_historical_nav_observation_and_source_corrections_are_versioned(rig):
     assert {x["inputs"]["source"]["sha256"] for x in corrected if x["version"] == 2} != {
         x["inputs"]["source"]["sha256"] for x in corrected if x["version"] == 3
     }
+
+
+def test_shadow_sell_daily_late_nav_payment_and_identity_isolation(rig):
+    import json
+    import sqlite3
+    from datetime import date, timedelta
+
+    live, clock, market = rig
+    codes = list(live.funds)
+    fetch = live.fetcher
+
+    def falling(code):
+        frame = fetch(code)
+        frame["unit_nav"] = list(reversed(frame["unit_nav"].tolist()))
+        return frame
+
+    live.fetcher = falling
+    policies = {
+        c: dict(
+            units="10",
+            holding_days=10,
+            cost_basis="units_times_latest_nav",
+            assumption_source="fixture",
+            nav_source="fixture",
+        )
+        for c in codes
+    }
+    live.settings = live.settings.model_copy(
+        update={
+            "daily_supervision_enabled": True,
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {c: "100" for c in codes},
+            "shadow_buy_sources": {c: "fixture" for c in codes},
+            "shadow_sell_policies": policies,
+        }
+    )
+    cycle = live.cycle()
+    assert len(cycle["shadow"]["accounts"]) == 2
+    ids = {a["account_id"] for a in cycle["shadow"]["accounts"]}
+    clock[0] += timedelta(days=1)
+    missing = live.refresh()
+    today = [
+        x
+        for x in missing["daily_supervision"]["shadow_sell"]
+        if x["result"]["valuation_date"] == "2025-03-04"
+    ]
+    assert len(today) == 2
+    assert all(
+        x["execution_status"] == "pending"
+        and x["result"]["provisional_price_direction"] == "unknown"
+        for x in today
+    )
+    clock[0] += timedelta(days=1)
+    market["last"] = date(2025, 3, 4)
+    delayed = live.refresh()
+    historic = [
+        x
+        for x in delayed["daily_supervision"]["shadow_sell"]
+        if x["result"]["valuation_date"] == "2025-03-04"
+    ]
+    assert len(historic) == 2
+    assert all(x["captured_at"].startswith("2025-03-05") for x in historic)
+    assert all(x["result"]["final_profit_exact"] is None for x in historic)
+    assert all(x["execution_status"] == "awaiting_payment" for x in historic)
+    clock[0] += timedelta(days=1)
+    market["last"] = date(2025, 3, 5)
+    paid = live.refresh()
+    assert {a["account_id"] for a in paid["shadow"]["accounts"]} == ids
+    assert all(a["orders"][0]["status"] == "paid" for a in paid["shadow"]["accounts"])
+    assert all(len(a["orders"]) == 1 for a in paid["shadow"]["accounts"])
+    assert all(
+        x["result"]["final_profit_exact"] is None for x in paid["daily_supervision"]["shadow_sell"]
+    )
+    broken = next(iter(ids))
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        payload = json.loads(
+            db.execute("SELECT payload FROM scenarios WHERE id=?", (broken,)).fetchone()[0]
+        )
+        payload["initial"]["cost"] = "999"
+        db.execute("UPDATE scenarios SET payload=? WHERE id=?", (json.dumps(payload), broken))
+    clock[0] += timedelta(minutes=1)
+    isolated = live.refresh()
+    assert any(
+        e.get("kind") == "shadow_sell" and e["account_id"] == broken
+        for e in isolated["daily_supervision"]["errors"]
+    )
+    assert any(
+        x["account_id"] != broken and x["captured_at"].startswith("2025-03-06")
+        for x in isolated["daily_supervision"]["shadow_sell"]
+    )
+
+
+def test_shadow_sell_initial_holding_without_order_is_awaiting(rig, monkeypatch):
+    from datetime import timedelta
+
+    from fund_research.paper import PaperStore
+
+    live, clock, _ = rig
+    codes = list(live.funds)
+    fetch = live.fetcher
+
+    def falling(code):
+        frame = fetch(code)
+        frame["unit_nav"] = list(reversed(frame["unit_nav"].tolist()))
+        return frame
+
+    live.fetcher = falling
+    policies = {
+        c: dict(
+            units="10",
+            holding_days=10,
+            cost_basis="units_times_latest_nav",
+            assumption_source="fixture",
+            nav_source="fixture",
+        )
+        for c in codes
+    }
+    live.settings = live.settings.model_copy(
+        update={
+            "daily_supervision_enabled": True,
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {c: "100" for c in codes},
+            "shadow_buy_sources": {c: "fixture" for c in codes},
+            "shadow_sell_policies": policies,
+        }
+    )
+    original = PaperStore.record_advice_batch
+
+    def interrupted(store, account_id, intents):
+        if str(account_id).startswith("shadow-"):
+            raise RuntimeError("after initial holding")
+        return original(store, account_id, intents)
+
+    monkeypatch.setattr(PaperStore, "record_advice_batch", interrupted)
+    live.cycle()
+    monkeypatch.setattr(PaperStore, "record_advice_batch", original)
+    clock[0] += timedelta(days=1)
+    report = live.refresh()
+    observations = report["daily_supervision"]["shadow_sell"]
+    assert observations
+    assert all(x["execution_status"] == "awaiting_order" for x in observations)
+    assert all(not a["orders"] for a in report["shadow"]["accounts"])
+
+
+@pytest.mark.parametrize("tamper", ["scenario", "request", "verified"])
+def test_shadow_sell_guard_blocks_pre_write_identity_races(tmp_path, rig, monkeypatch, tamper):
+    import json
+    import sqlite3
+    import threading
+    from datetime import timedelta
+
+    import fund_research.shadow_sell_supervision as sell
+    from fund_research.daily_supervision import _read_account_snapshots
+
+    live, clock, _ = rig
+    codes = list(live.funds)
+    fetch = live.fetcher
+
+    def falling(code):
+        frame = fetch(code)
+        frame["unit_nav"] = list(reversed(frame["unit_nav"].tolist()))
+        return frame
+
+    live.fetcher = falling
+    policies = {
+        c: dict(
+            units="10",
+            holding_days=10,
+            cost_basis="units_times_latest_nav",
+            assumption_source="fixture",
+            nav_source="fixture",
+        )
+        for c in codes
+    }
+    live.settings = live.settings.model_copy(
+        update={
+            "daily_supervision_enabled": True,
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {c: "100" for c in codes},
+            "shadow_buy_sources": {c: "fixture" for c in codes},
+            "shadow_sell_policies": policies,
+        }
+    )
+    cycle = live.cycle()
+    targets = [a["account_id"] for a in cycle["shadow"]["accounts"]]
+    target = targets[0]
+    original = sell.refresh
+    entered, release = threading.Event(), threading.Event()
+    results, errors = [], []
+
+    def delayed(store, account_id, *a, **kw):
+        if account_id == target and not entered.is_set():
+            entered.set()
+            assert release.wait(5)
+        return original(store, account_id, *a, **kw)
+
+    monkeypatch.setattr(sell, "refresh", delayed)
+    clock[0] += timedelta(days=1)
+
+    def run():
+        try:
+            results.append(live.refresh())
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert entered.wait(5)
+        with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+            if tamper == "scenario":
+                row = db.execute("SELECT payload FROM scenarios WHERE id=?", (target,)).fetchone()
+                changed = json.loads(row[0])
+                changed["initial"]["cost"] = "999"
+                db.execute(
+                    "UPDATE scenarios SET payload=? WHERE id=?", (json.dumps(changed), target)
+                )
+            elif tamper == "request":
+                row = db.execute(
+                    "SELECT payload FROM requests WHERE account=?", (target,)
+                ).fetchone()
+                changed = json.loads(row[0])
+                changed["units"] = "999"
+                db.execute(
+                    "UPDATE requests SET payload=? WHERE account=?", (json.dumps(changed), target)
+                )
+            else:
+                db.execute(
+                    "UPDATE shadow_advice_verified SET proof=? WHERE id=?", ("changed", target)
+                )
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive() and not errors
+    assert any(
+        e.get("kind") == "shadow_sell" and e["account_id"] == target
+        for e in results[0]["daily_supervision"]["errors"]
+    )
+    assert (
+        _read_account_snapshots("shadow_sell", live.root / "shadow.sqlite3", target)["snapshots"]
+        == []
+    )
+    other = next(x for x in targets if x != target)
+    saved = _read_account_snapshots("shadow_sell", live.root / "shadow.sqlite3", other)["snapshots"]
+    assert saved and saved[0]["inputs"]["guard_identity"]["scenario_id"] == other
+    assert all(len(a["orders"]) == 1 for a in results[0]["shadow"]["accounts"])
+
+
+@pytest.mark.parametrize("mode", ["buy", "sell"])
+@pytest.mark.parametrize("tamper", ["result", "inputs", "method", "guard", "malformed"])
+def test_daily_report_quarantines_tampered_batch(rig, mode, tamper):
+    import json
+    import sqlite3
+    from datetime import date, timedelta
+
+    live, clock, market = rig
+    codes = list(live.funds)
+    updates = {"daily_supervision_enabled": True}
+    if mode == "sell":
+        fetch = live.fetcher
+
+        def falling(code):
+            frame = fetch(code)
+            frame["unit_nav"] = list(reversed(frame["unit_nav"].tolist()))
+            return frame
+
+        live.fetcher = falling
+        updates.update(
+            shadow_enabled=True,
+            shadow_buy_amounts={c: "100" for c in codes},
+            shadow_buy_sources={c: "fixture" for c in codes},
+            shadow_sell_policies={
+                c: dict(
+                    units="10",
+                    holding_days=10,
+                    cost_basis="units_times_latest_nav",
+                    assumption_source="fixture",
+                    nav_source="fixture",
+                )
+                for c in codes
+            },
+        )
+    live.settings = live.settings.model_copy(update=updates)
+    live.cycle()
+    clock[0] += timedelta(days=2)
+    market["last"] = date(2025, 3, 5)
+    before = live.refresh()
+    section = "strategy" if mode == "buy" else "shadow_sell"
+    assert len(before["daily_supervision"][section]) == 2
+    assert all(x["verified"] for x in before["daily_supervision"][section])
+    path = live.paper.path if mode == "buy" else live.root / "shadow.sqlite3"
+    table = "daily_supervision" if mode == "buy" else "shadow_sell_supervision"
+    identity_key = "buy_order_id" if mode == "buy" else "initial_holding_id"
+    chosen = before["daily_supervision"][section][0]
+    identity = chosen["result"][identity_key]
+    account = chosen["account_id"]
+    with sqlite3.connect(path) as db:
+        row = db.execute(
+            f"SELECT rowid, input_json, result_json FROM {table} WHERE account_id=? AND {identity_key}=? ORDER BY rowid DESC LIMIT 1",
+            (account, identity),
+        ).fetchone()
+        rowid, raw_inputs, raw_result = row
+        inputs, result = json.loads(raw_inputs), json.loads(raw_result)
+        if tamper == "result":
+            result["provisional_price_direction"] = (
+                "positive" if result["provisional_price_direction"] != "positive" else "negative"
+            )
+        elif tamper == "inputs":
+            inputs["source"]["sha256"] = "0" * 64
+        elif tamper == "guard":
+            inputs["guard_identity"] = {
+                "algorithm": "sha256-canonical-json-v1",
+                "scenario_id": account,
+                "initial_holding_id": identity,
+                "sha256": "f" * 64,
+            }
+        if tamper == "method":
+            db.execute(f"UPDATE {table} SET method_sha256=? WHERE rowid=?", ("0" * 64, rowid))
+        elif tamper == "malformed":
+            db.execute(f"UPDATE {table} SET result_json=? WHERE rowid=?", ("{broken", rowid))
+        else:
+            db.execute(
+                f"UPDATE {table} SET input_json=?, result_json=? WHERE rowid=?",
+                (json.dumps(inputs), json.dumps(result), rowid),
+            )
+    report = live._daily_supervision_report()
+    items = report[section]
+    assert len(items) == 2
+    invalid = next(x for x in items if x["result"][identity_key] == identity)
+    valid = next(x for x in items if x["result"][identity_key] != identity)
+    assert not invalid["verified"] and invalid["result"]["provisional_price_direction"] == "unknown"
+    assert invalid["result"]["final_profit_exact"] is None
+    assert valid["verified"]
+    assert any(e.get(identity_key) == identity for e in report["errors"])
+
+
+@pytest.mark.parametrize("mode", ["buy", "sell"])
+@pytest.mark.parametrize("failure", ["modified", "missing", "legacy"])
+def test_daily_report_revalidates_source_independently(rig, tmp_path, mode, failure):
+    import hashlib
+    import json
+    import sqlite3
+    from datetime import date, timedelta
+    from pathlib import Path
+
+    from fund_research import daily_supervision as daily
+    from fund_research import shadow_sell_supervision as sell
+    from fund_research.shadow import ShadowStore
+
+    live, clock, market = rig
+    codes = list(live.funds)
+    updates = {"daily_supervision_enabled": True}
+    if mode == "sell":
+        fetch = live.fetcher
+
+        def falling(code):
+            frame = fetch(code)
+            frame["unit_nav"] = list(reversed(frame["unit_nav"].tolist()))
+            return frame
+
+        live.fetcher = falling
+        updates.update(
+            shadow_enabled=True,
+            shadow_buy_amounts={c: "100" for c in codes},
+            shadow_buy_sources={c: "fixture" for c in codes},
+            shadow_sell_policies={
+                c: dict(
+                    units="10",
+                    holding_days=10,
+                    cost_basis="units_times_latest_nav",
+                    assumption_source="fixture",
+                    nav_source="fixture",
+                )
+                for c in codes
+            },
+        )
+    live.settings = live.settings.model_copy(update=updates)
+    live.cycle()
+    clock[0] += timedelta(days=2)
+    market["last"] = date(2025, 3, 5)
+    report = live.refresh()
+    section = "strategy" if mode == "buy" else "shadow_sell"
+    chosen = report["daily_supervision"][section][0]
+    assert chosen["verified"] and chosen["source_status"] == "verified"
+    identity_key = "buy_order_id" if mode == "buy" else "initial_holding_id"
+    identity, account = chosen["result"][identity_key], chosen["account_id"]
+    path = live.paper.path if mode == "buy" else live.root / "shadow.sqlite3"
+    store = live.paper if mode == "buy" else ShadowStore(path, clock=live.clock).paper
+    kind = "buy" if mode == "buy" else "shadow_sell"
+    prior = next(
+        x
+        for x in daily._read_account_snapshots(kind, path, account)["snapshots"]
+        if x["result"][identity_key] == identity
+    )
+    copied = tmp_path / f"independent-{mode}.csv"
+    copied.write_bytes(Path(prior["inputs"]["source"]["path"]).read_bytes())
+    source = {"path": str(copied), "sha256": hashlib.sha256(copied.read_bytes()).hexdigest()}
+    clock[0] += timedelta(minutes=1)
+    if mode == "buy":
+        saved = daily.refresh(
+            store,
+            account,
+            identity,
+            prior["result"]["valuation_date"],
+            prior["inputs"]["nav"],
+            None,
+            source=source,
+        )
+    else:
+        guard = prior["inputs"]["guard_identity"]
+        saved = sell.refresh(
+            store,
+            account,
+            identity,
+            prior["result"]["valuation_date"],
+            prior["inputs"]["nav"],
+            None,
+            source=source,
+            transaction_guard=lambda db, state: guard,
+        )
+    assert daily.verify_snapshot(kind, saved, account)["verified"]
+    assert daily.verify_source(source) == "verified"
+    if failure == "modified":
+        copied.write_bytes(b"changed")
+    elif failure == "missing":
+        copied.unlink()
+    else:
+        inputs = saved["inputs"].copy()
+        inputs.pop("source")
+        comparable = saved["result"].copy()
+        comparable.pop("snapshot_at")
+        content = dict(**inputs, method_sha256=saved["method_sha256"], result=comparable)
+        fingerprint = hashlib.sha256(daily._json(content).encode()).hexdigest()
+        table = "daily_supervision" if mode == "buy" else "shadow_sell_supervision"
+        with sqlite3.connect(path) as db:
+            db.execute(
+                f"UPDATE {table} SET input_json=?, fingerprint=? WHERE account_id=? AND {identity_key}=? AND valuation_date=? AND version=?",
+                (
+                    json.dumps(inputs),
+                    fingerprint,
+                    account,
+                    identity,
+                    saved["result"]["valuation_date"],
+                    saved["version"],
+                ),
+            )
+        legacy = dict(saved, inputs=inputs, fingerprint=fingerprint)
+        assert daily.verify_snapshot(kind, legacy, account)["verified"]
+    after = live._daily_supervision_report()[section]
+    invalid = next(x for x in after if x["result"][identity_key] == identity)
+    good = next(x for x in after if x["result"][identity_key] != identity)
+    assert not invalid["verified"] and invalid["result"]["provisional_price_direction"] == "unknown"
+    assert invalid["verification_error"] == (
+        "source_hash_mismatch" if failure == "modified" else "source_unavailable"
+    )
+    assert good["verified"]

@@ -1,13 +1,14 @@
 """用临时 PaperStore 订单和日度快照验证统计、篡改及到账边界。"""
 
 import copy
+import hashlib
 from datetime import datetime, timezone
 
 import pytest
 
 from fund_research.daily_supervision import read_account_snapshots, refresh
 from fund_research.paper import PaperStore
-from fund_research.trade_success import summarize
+from fund_research.trade_success import audit_batches, summarize
 
 
 @pytest.mark.parametrize("winners", [10, 11, 20])
@@ -47,6 +48,11 @@ def test_record_validation_and_threshold(tmp_path, winners):
     ]
     store.advance(buys + sales)
 
+    source_path = tmp_path / "synthetic.csv"
+    original_source = b"synthetic market snapshot"
+    source_path.write_bytes(original_source)
+    source = {"path": str(source_path), "sha256": hashlib.sha256(original_source).hexdigest()}
+
     def snapshots():
         rows = []
         for i in range(20):
@@ -64,7 +70,7 @@ def test_record_validation_and_threshold(tmp_path, winners):
                 share_conversion_verified=True,
                 share_conversion_unhandled=False,
             )
-            rows.append(refresh(store, "a", ids[i], "2026-11-06", nav, coverage))
+            rows.append(refresh(store, "a", ids[i], "2026-11-06", nav, coverage, source=source))
         return rows
 
     def current():
@@ -77,8 +83,6 @@ def test_record_validation_and_threshold(tmp_path, winners):
     store.advance(buys + sales)
     assert summarize("a", pending, current())["stale_snapshot_count"] == 20
     records = snapshots()
-    import hashlib
-
     from fund_research.daily_supervision import _json
 
     legacy = copy.deepcopy(records[0])
@@ -87,7 +91,7 @@ def test_record_validation_and_threshold(tmp_path, winners):
     comparable.pop("snapshot_at")
     content = dict(**legacy["inputs"], method_sha256=legacy["method_sha256"], result=comparable)
     legacy["fingerprint"] = hashlib.sha256(_json(content).encode()).hexdigest()
-    assert summarize("a", [legacy], current())["completed"] == 1
+    assert summarize("a", [legacy], current())["completed"] == 0
     sourced = refresh(
         store,
         "a",
@@ -95,13 +99,15 @@ def test_record_validation_and_threshold(tmp_path, winners):
         "2026-11-06",
         records[0]["inputs"]["nav"],
         records[0]["inputs"]["coverage"],
-        source={"path": "synthetic", "sha256": "a" * 64},
+        source={**source, "note": "revised"},
     )
     assert summarize("a", [sourced], current())["completed"] == 1
     tampered_source = copy.deepcopy(sourced)
     tampered_source["inputs"]["source"]["path"] = "altered"
     assert summarize("a", [tampered_source], current())["completed"] == 0
-    later_day = refresh(store, "a", ids[0], "2026-11-09", None, records[0]["inputs"]["coverage"])
+    later_day = refresh(
+        store, "a", ids[0], "2026-11-09", None, records[0]["inputs"]["coverage"], source=source
+    )
     assert later_day["captured_at"] == sourced["captured_at"]
     assert summarize("a", [later_day, sourced], current())["completed"] == 1
     invalid_latest = copy.deepcopy(later_day)
@@ -116,6 +122,35 @@ def test_record_validation_and_threshold(tmp_path, winners):
     with pytest.raises(ValueError, match="valuation date"):
         summarize("a", [bad_date], current())
     assert summarize("a", records, current())["completed"] == 20
+    source_path.write_bytes(b"altered")
+    altered = audit_batches("a", records, current())
+    assert altered["summary"]["completed"] == 0 and not altered["summary"]["threshold_met"]
+    assert all(item["reasons"] == ["source_hash_mismatch"] for item in altered["batches"])
+    source_path.unlink()
+    missing = audit_batches("a", records, current())
+    assert missing["summary"]["completed"] == 0 and not missing["summary"]["threshold_met"]
+    assert all(item["reasons"] == ["source_missing"] for item in missing["batches"])
+    source_path.write_bytes(original_source)
+    restored = summarize("a", records, current())
+    assert restored["completed"] == 20 and restored["threshold_met"] is (winners > 10)
+    assert restored["profitable"] == winners
+    audit = audit_batches("a", records, current())
+    assert audit["summary"] == summarize("a", records, current())
+    assert len(audit["batches"]) == 20
+    assert all(
+        item["status"] == "completed"
+        and item["verified_snapshot"] is not None
+        and not item["reasons"]
+        for item in audit["batches"]
+    )
+    wrong_time = copy.deepcopy(records[0])
+    wrong_time["result"]["snapshot_at"] = "2026-11-09T11:00:00+00:00"
+    with pytest.raises(ValueError, match="snapshot time"):
+        audit_batches("a", [wrong_time], current())
+    wrong_identity = copy.deepcopy(records[0])
+    wrong_identity["result"]["account_id"] = "other"
+    with pytest.raises(ValueError, match="identity"):
+        audit_batches("a", [wrong_identity], current())
     assert summarize("a", records, current())["threshold_met"] is (winners > 10)
     view = read_account_snapshots(store.path, "a")
     assert summarize("a", view["snapshots"], view["state"])["threshold_met"] is (winners > 10)
@@ -149,6 +184,13 @@ def test_record_validation_and_threshold(tmp_path, winners):
     assert after_new["missing_snapshot_count"] == 1
     assert after_new["stale_snapshot_count"] == 0
     assert after_new["holding_count"] == 1
+    assert (
+        sum(
+            item["status"] == "holding"
+            for item in audit_batches("a", records, current())["batches"]
+        )
+        == 1
+    )
     assert after_new["threshold_met"] is (winners > 10)
 
     now[0] = datetime(2026, 11, 11, 12, tzinfo=timezone.utc)
@@ -164,6 +206,14 @@ def test_record_validation_and_threshold(tmp_path, winners):
     store.advance(buys + sales + [extra_buy, pending_sale])
     unpaid = summarize("a", records, current())
     assert unpaid["pending_payment_count"] == 1
+    audited = audit_batches("a", records, current())
+    assert audited["summary"] == unpaid
+    assert sum(item["status"] == "pending_payment" for item in audited["batches"]) == 1
+    assert all(
+        item["verified_snapshot"] is None and item["final_profit_exact"] is None
+        for item in audited["batches"]
+        if item["status"] == "pending_payment"
+    )
     assert unpaid["unresolved"] == 0
     assert unpaid["completed"] == 20
     assert unpaid["threshold_met"] is (winners > 10)
@@ -174,6 +224,12 @@ def test_record_validation_and_threshold(tmp_path, winners):
     sale_order["allocations"][0]["units_exact"] = "NaN"
     bad = summarize("a", records, malformed)
     assert bad["pending_payment_count"] == 0 and bad["unresolved"] == 1 and not bad["threshold_met"]
+    unknown = [
+        item
+        for item in audit_batches("a", records, malformed)["batches"]
+        if item["status"] == "unresolved"
+    ]
+    assert len(unknown) == 1 and unknown[0]["reasons"] and unknown[0]["final_profit_exact"] is None
     now[0] = datetime(2026, 11, 13, 12, tzinfo=timezone.utc)
     extra_sale = dict(
         fund_code="new-fund", nav_date="2026-11-12", nav="0.9", observed_at=now[0].isoformat()

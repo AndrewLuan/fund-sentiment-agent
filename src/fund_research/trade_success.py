@@ -1,10 +1,12 @@
 """对 daily_supervision 返回的快照做离线逐买入批次盈亏统计。
 
-summarize 接收调用方从同一数据库一致视图读取的账户状态和快照列表，核验
+audit_batches 接收调用方从同一数据库一致视图读取的账户状态和快照列表，返回逐批次分类及聚合；
+summarize 复用该分类结果。两个入口核验
 快照内账户、订单、时间及 policy，按采集时间、估值日期及该日版本选择最新快照。
 按当前方法及冻结输入重新计算并核对指纹，只统计已完整平仓到账、无未知原因且 final_profit_exact 有限的记录；冲突、缺字段
 或账户身份不一致时拒绝整个输入。此模块不读取账户数据库、不发送提醒或修改记录。
 来源字段存在时纳入重算指纹；旧快照可沿用不含来源字段的指纹格式。
+完成批次还须通过来源文件的当前哈希校验；持有与待到账批次单独分类。
 """
 
 import hashlib
@@ -129,8 +131,8 @@ def _pending_payment_decimal(buy_id, buy, state):
         return False
 
 
-def summarize(account_id, records, current_state):
-    """返回完成数、盈利数、待核实数、采集时间范围和是否满足提醒阈值。"""
+def audit_batches(account_id, records, current_state):
+    """返回逐批次分类、已验证快照、原因和基于同一分类的聚合。"""
     if not isinstance(account_id, str) or not account_id.strip():
         raise ValueError("explicit account identity required")
     try:
@@ -216,9 +218,22 @@ def summarize(account_id, records, current_state):
     pending_payment = {
         buy_id for buy_id, buy in buys.items() if _pending_payment(buy_id, buy, current_state)
     }
-    completed = wins = 0
     missing = set(buys) - set(latest)
     stale = set()
+    cases = {
+        buy_id: {
+            "buy_order_id": buy_id,
+            "status": "unresolved",
+            "reasons": ["missing_snapshot"] if buy_id in missing else ["snapshot_unverified"],
+            "verified_snapshot": None,
+            "final_profit_exact": None,
+        }
+        for buy_id in buys
+    }
+    for buy_id in holding:
+        cases[buy_id].update(status="holding", reasons=[])
+    for buy_id in pending_payment:
+        cases[buy_id].update(status="pending_payment", reasons=[])
 
     def relevant(state, fund):
         return (
@@ -244,9 +259,11 @@ def summarize(account_id, records, current_state):
                 or relevant(snapshot_state, fund) != relevant(current_state, fund)
             ):
                 stale.add(buy_id)
+                cases[buy_id]["reasons"] = ["snapshot_stale"]
                 continue
         except (KeyError, TypeError, AttributeError):
             stale.add(buy_id)
+            cases[buy_id]["reasons"] = ["snapshot_stale"]
             continue
         result = record["result"]
         try:
@@ -255,6 +272,7 @@ def summarize(account_id, records, current_state):
                 method != daily_supervision._LOADED_METHOD_SHA256
                 or daily_supervision._method_hash() != method
             ):
+                cases[buy_id]["reasons"] = ["method_mismatch"]
                 continue
             inputs = record["inputs"]
             recomputed = lot_feedback.lot_feedback(
@@ -266,6 +284,7 @@ def summarize(account_id, records, current_state):
                 inputs["coverage"],
             )
             if daily_supervision._json(recomputed) != daily_supervision._json(result):
+                cases[buy_id]["reasons"] = ["result_mismatch"]
                 continue
             comparable = dict(recomputed)
             comparable.pop("snapshot_at", None)
@@ -282,15 +301,31 @@ def summarize(account_id, records, current_state):
                 daily_supervision._json(content).encode("utf-8")
             ).hexdigest()
             if fingerprint != record["fingerprint"]:
+                cases[buy_id]["reasons"] = ["fingerprint_mismatch"]
                 continue
         except (KeyError, TypeError, ValueError, InvalidOperation):
+            cases[buy_id]["reasons"] = ["snapshot_verification_failed"]
             continue
         if result["final_profit_exact"] is None or result["reasons"]:
+            cases[buy_id]["reasons"] = list(result["reasons"]) or ["final_profit_unknown"]
             continue
-        completed += 1
-        wins += Decimal(str(result["final_profit_exact"])) > 0
+        source_status = daily_supervision.verify_source(inputs.get("source"))
+        if source_status != "verified":
+            cases[buy_id]["reasons"] = [f"source_{source_status}"]
+            continue
+        cases[buy_id].update(
+            status="completed",
+            reasons=[],
+            verified_snapshot=record,
+            final_profit_exact=result["final_profit_exact"],
+        )
+    completed = sum(case["status"] == "completed" for case in cases.values())
+    wins = sum(
+        case["status"] == "completed" and Decimal(str(case["final_profit_exact"])) > 0
+        for case in cases.values()
+    )
     times = [value[0] for value in latest.values()]
-    return dict(
+    summary = dict(
         account_id=account_id,
         completed=completed,
         profitable=wins,
@@ -307,3 +342,10 @@ def summarize(account_id, records, current_state):
         captured_from=min(times).isoformat() if times else None,
         captured_to=max(times).isoformat() if times else None,
     )
+
+    return {"batches": list(cases.values()), "summary": summary}
+
+
+def summarize(account_id, records, current_state):
+    """返回逐批次审计计算出的统计及提醒阈值。"""
+    return audit_batches(account_id, records, current_state)["summary"]

@@ -1359,6 +1359,8 @@ class LiveSession:
                 except Exception as exc:
                     self._record_daily_failure(store, kind, account_id, None, source, exc)
                     continue
+                if kind == "shadow":
+                    self._refresh_shadow_sell(store, account_id, history, day, source)
                 for buy_id, code, execution_day in pairs:
                     candidates = history[(history.fund_code == code) & (history.nav_date <= day)]
                     dates = [day]
@@ -1384,6 +1386,287 @@ class LiveSession:
                             )
                         except Exception as exc:
                             self._record_daily_failure(store, kind, account_id, buy_id, source, exc)
+
+    def _refresh_shadow_sell(self, store, account_id, history, day, source):
+        """核对已冻结卖出场景，为初始持仓保存实际时点的观察。"""
+        from .shadow import scenario_identity
+        from .shadow_sell_supervision import refresh as save_sell
+
+        holding_id = None
+        try:
+            with closing(store._connect()) as db:
+                db.execute("BEGIN")
+                state = store._load(db, account_id)
+                if (
+                    state.get("policy", {}).get("kind") != "shadow"
+                    or state.get("account_id") != account_id
+                ):
+                    raise ValueError("invalid shadow account identity")
+                if not state.get("initial_holding"):
+                    tables = {
+                        row[0]
+                        for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                    }
+                    frozen_row = (
+                        db.execute(
+                            "SELECT payload FROM shadow_advice WHERE id=?", (account_id,)
+                        ).fetchone()
+                        if "shadow_advice" in tables
+                        else None
+                    )
+                    if frozen_row and json.loads(frozen_row[0])["intent"]["action"] == "sell":
+                        raise ValueError("sell initial holding unavailable")
+                    return
+                initial = state["initial_holding"]
+                holding_id = initial["initial_holding_id"]
+                if holding_id != account_id:
+                    raise ValueError("initial holding identity mismatch")
+                saved = db.execute(
+                    "SELECT payload FROM scenarios WHERE id=?", (account_id,)
+                ).fetchone()
+                frozen = db.execute(
+                    "SELECT payload FROM shadow_advice WHERE id=?", (account_id,)
+                ).fetchone()
+                verified = db.execute(
+                    "SELECT payload_sha256, proof, verified_at FROM shadow_advice_verified WHERE id=?",
+                    (account_id,),
+                ).fetchone()
+                if (
+                    not saved
+                    or not frozen
+                    or not verified
+                    or verified[0] != sha256(frozen[0].encode()).hexdigest()
+                ):
+                    raise ValueError("verified sell scenario identity unavailable")
+                scenario, advice = json.loads(saved[0]), json.loads(frozen[0])
+                intent = advice["intent"]
+                proof = json.loads(verified[1])
+                prediction, cycle = proof["prediction"], proof["cycle"]
+                if (
+                    proof["original_advice"]["intent"] != intent
+                    or prediction["prediction_id"] != intent["prediction_id"]
+                    or prediction["fund_code"] != intent["fund_code"]
+                    or prediction["method_id"] != advice["method_id"]
+                    or prediction["target_nav_date"] != intent["execution_date"]
+                    or _instant(prediction["deadline"]) != _instant(intent["deadline"])
+                    or prediction["data_snapshot_sha256"] != advice["snapshot_sha256"]
+                    or cycle["snapshot_sha256"] != advice["snapshot_sha256"]
+                    or cycle["target_nav_date"] != intent["execution_date"]
+                    or _instant(cycle["deadline"]) != _instant(intent["deadline"])
+                    or _instant(verified[2]) > _instant(intent["deadline"])
+                ):
+                    raise ValueError("verified sell proof mismatch")
+                if (
+                    intent["action"] != "sell"
+                    or intent["fund_code"] != initial["fund_code"]
+                    or scenario["action"] != "sell"
+                    or scenario["fund_code"] != intent["fund_code"]
+                    or scenario["advice_id"] != intent["prediction_id"]
+                    or scenario["execution_date"] != intent["execution_date"]
+                    or _instant(scenario["cutoff"]) != _instant(intent["deadline"])
+                    or scenario["probability"] != intent["probability"]
+                    or scenario["rules"] != advice["rules"]
+                    or account_id
+                    != scenario_identity(
+                        advice["strategy_account"], intent["request_id"], advice["scenario_version"]
+                    )
+                ):
+                    raise ValueError("frozen sell advice mismatch")
+                expected_identity = dict(
+                    strategy_account=advice["strategy_account"],
+                    advice_request_id=intent["request_id"],
+                    scenario_version=advice["scenario_version"],
+                    snapshot_sha256=advice["snapshot_sha256"],
+                    method_id=advice["method_id"],
+                )
+                if scenario["identity"] != expected_identity or any(
+                    initial.get(k) != v for k, v in scenario["initial"].items()
+                ):
+                    raise ValueError("initial holding assumptions mismatch")
+                assumption = advice["sell_assumption"]
+                for key in ("units", "cost", "confirm_date", "available_date", "nav_source"):
+                    if str(initial[key]) != str(assumption[key]):
+                        raise ValueError("frozen initial holding mismatch")
+                original_nav = assumption["nav_observation"]
+                if (
+                    initial["fund_code"] != original_nav["fund_code"]
+                    or initial["nav_date"] != str(original_nav["nav_date"])
+                    or Decimal(initial["nav"]) != Decimal(str(original_nav["nav"]))
+                    or _instant(initial["observed_at"]) != _instant(original_nav["observed_at"])
+                ):
+                    raise ValueError("frozen initial NAV mismatch")
+                if scenario.get("distribution_mode") != assumption.get("distribution_mode"):
+                    raise ValueError("frozen distribution mode mismatch")
+
+                def check_request(connection, account_state):
+                    requests = connection.execute(
+                        "SELECT request, payload, order_id FROM requests WHERE account=? ORDER BY request",
+                        (account_id,),
+                    ).fetchall()
+                    orders = account_state.get("orders", [])
+                    internal = account_state.get("advices", [])
+                    if len(internal) > 1:
+                        raise ValueError("ambiguous shadow sell advice")
+                    if internal:
+                        inner = internal[0]["intent"]
+                        if (
+                            inner.get("request_id") != account_id
+                            or inner.get("action") != "sell"
+                            or inner.get("fund_code") != intent["fund_code"]
+                            or inner.get("prediction_id") != intent["prediction_id"]
+                            or inner.get("execution_date") != intent["execution_date"]
+                            or _instant(inner.get("deadline")) != _instant(intent["deadline"])
+                            or inner.get("probability") != intent["probability"]
+                        ):
+                            raise ValueError("shadow sell advice identity mismatch")
+                    if not requests:
+                        if orders:
+                            raise ValueError("sell order without request identity")
+                        return requests
+                    if len(requests) != 1 or requests[0][0] != account_id or len(orders) != 1:
+                        raise ValueError("sell request identity mismatch")
+                    request = json.loads(requests[0][1])
+                    order = orders[0]
+                    if (
+                        order.get("order_id") != requests[0][2]
+                        or request.get("fund_code") != intent["fund_code"]
+                        or request.get("side") != "sell"
+                        or request.get("prediction_id") != intent["prediction_id"]
+                        or request.get("execution_date") != intent["execution_date"]
+                        or request.get("rules") != advice["rules"]
+                        or Decimal(str(request.get("units"))) != Decimal(str(assumption["units"]))
+                        or _instant(order["submitted_at"]) < _instant(verified[2])
+                        or _instant(order["submitted_at"]) > _instant(intent["deadline"])
+                        or order.get("fund_code") != request["fund_code"]
+                        or order.get("side") != "sell"
+                        or order.get("rules") != request["rules"]
+                        or order.get("prediction_id") != request["prediction_id"]
+                        or order.get("execution_date") != request["execution_date"]
+                        or Decimal(str(order.get("units"))) != Decimal(str(request["units"]))
+                    ):
+                        raise ValueError("sell request and order mismatch")
+                    return requests
+
+                expected_requests = check_request(db, state)
+                expected_initial = json.loads(json.dumps(initial))
+                expected_advices = json.loads(json.dumps(state.get("advices", [])))
+                verified_rows = dict(
+                    scenario=saved[0],
+                    advice=frozen[0],
+                    verification=list(verified),
+                    requests=expected_requests,
+                )
+                expected_digest = sha256(
+                    json.dumps(
+                        verified_rows, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+                    ).encode()
+                ).hexdigest()
+
+            def transaction_guard(db, locked_state):
+                current_scenario = db.execute(
+                    "SELECT payload FROM scenarios WHERE id=?", (account_id,)
+                ).fetchone()
+                current_advice = db.execute(
+                    "SELECT payload FROM shadow_advice WHERE id=?", (account_id,)
+                ).fetchone()
+                current_verified = db.execute(
+                    "SELECT payload_sha256, proof, verified_at FROM shadow_advice_verified WHERE id=?",
+                    (account_id,),
+                ).fetchone()
+                if not current_scenario or not current_advice or not current_verified:
+                    raise ValueError("verified sell identity unavailable under write lock")
+                if (
+                    locked_state.get("account_id") != account_id
+                    or locked_state.get("policy", {}).get("kind") != "shadow"
+                    or locked_state.get("initial_holding") != expected_initial
+                    or locked_state.get("advices", []) != expected_advices
+                ):
+                    raise ValueError("sell account identity changed before write")
+                current_requests = check_request(db, locked_state)
+                rows = dict(
+                    scenario=current_scenario[0],
+                    advice=current_advice[0],
+                    verification=list(current_verified),
+                    requests=current_requests,
+                )
+                digest = sha256(
+                    json.dumps(
+                        rows, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+                    ).encode()
+                ).hexdigest()
+                if digest != expected_digest:
+                    raise ValueError("verified sell identity changed before write")
+                return {
+                    "algorithm": "sha256-canonical-json-v1",
+                    "scenario_id": account_id,
+                    "initial_holding_id": holding_id,
+                    "sha256": digest,
+                }
+
+            code = initial["fund_code"]
+            candidates = history[(history.fund_code == code) & (history.nav_date <= day)]
+            dates = [day]
+            if not candidates.empty:
+                latest = candidates.nav_date.max()
+                if latest < day:
+                    dates.insert(0, latest)
+            for valuation_day in dates:
+                try:
+                    rows = candidates[candidates.nav_date == valuation_day]
+                    nav = None
+                    if len(rows) == 1:
+                        row = rows.iloc[0]
+                        nav = dict(
+                            fund_code=code,
+                            nav_date=valuation_day.isoformat(),
+                            nav=str(row.unit_nav),
+                            observed_at=pd.Timestamp(row.observed_at).isoformat(),
+                            source=row.source,
+                        )
+                    save_sell(
+                        store,
+                        account_id,
+                        holding_id,
+                        valuation_day,
+                        nav,
+                        None,
+                        source=source,
+                        transaction_guard=transaction_guard,
+                    )
+                except Exception as exc:
+                    self._record_shadow_sell_failure(store, account_id, holding_id, source, exc)
+        except Exception as exc:
+            self._record_shadow_sell_failure(store, account_id, holding_id, source, exc)
+
+    def _record_shadow_sell_failure(self, store, account_id, holding_id, source, exc):
+        """独立记录影子卖出监督错误。"""
+        error = dict(
+            kind="shadow_sell",
+            account_id=account_id,
+            initial_holding_id=holding_id,
+            error=f"{type(exc).__name__}: {exc}",
+            recorded_at=self.clock().isoformat(),
+            source=source,
+        )
+        self._daily_errors.append(error)
+        try:
+            with closing(sqlite3.connect(store.path)) as db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS shadow_sell_supervision_failures (account_id TEXT, initial_holding_id TEXT, recorded_at TEXT, error TEXT, source_json TEXT)"
+                )
+                db.execute(
+                    "INSERT INTO shadow_sell_supervision_failures VALUES (?, ?, ?, ?, ?)",
+                    (
+                        account_id,
+                        holding_id,
+                        error["recorded_at"],
+                        error["error"],
+                        json.dumps(source, sort_keys=True),
+                    ),
+                )
+                db.commit()
+        except sqlite3.Error:
+            pass
 
     def _record_daily_failure(self, store, kind, account_id, buy_id, source, exc):
         """按批次保留反馈失败；账本不可写时保留当前报告错误。"""
@@ -1417,13 +1700,14 @@ class LiveSession:
             pass
 
     def _daily_supervision_report(self):
-        """只读展示每个买入批次最新快照和当前反馈错误。"""
-        from .daily_supervision import read_account_snapshots
+        """只读复算各批次反馈；未核验的快照显示未知。"""
+        from .daily_supervision import _read_account_snapshots, verify_snapshot, verify_source
 
         result = {
             "enabled": self.settings.daily_supervision_enabled,
             "strategy": [],
             "shadow": [],
+            "shadow_sell": [],
             "errors": list(getattr(self, "_daily_errors", [])),
         }
         paths = [("strategy", self.paper.path, ["frequency", "sentiment"])]
@@ -1441,50 +1725,137 @@ class LiveSession:
                 paths.append(("shadow", shadow_path, ids))
             except (ValueError, sqlite3.Error, OSError) as exc:
                 result["errors"].append({"kind": "shadow", "error": str(exc)})
-        for kind, path, ids in paths:
-            for account_id in ids:
-                try:
-                    snapshots = read_account_snapshots(path, account_id)["snapshots"]
-                    latest = {}
-                    seen = {}
+        for label, path, ids in paths:
+            modes = [(label, "buy")]
+            if label == "shadow":
+                modes.append(("shadow_sell", "shadow_sell"))
+            for output_key, mode in modes:
+                identity_key = "buy_order_id" if mode == "buy" else "initial_holding_id"
+                for account_id in ids:
+                    try:
+                        snapshots = _read_account_snapshots(
+                            mode, path, account_id, tolerate_invalid=True
+                        )["snapshots"]
+                    except Exception as exc:
+                        result["errors"].append(
+                            {
+                                "kind": output_key,
+                                "account_id": account_id,
+                                "error": f"{type(exc).__name__}: {exc}",
+                            }
+                        )
+                        continue
+                    latest, conflicts = {}, set()
                     for item in snapshots:
-                        buy_id = item["result"]["buy_order_id"]
-                        when = _instant(item["captured_at"])
-                        valuation = item["result"]["valuation_date"]
-                        date.fromisoformat(valuation)
-                        version = item["version"]
-                        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-                            raise ValueError("invalid supervision version")
-                        key = (buy_id, when, valuation, version)
-                        if key in seen and item != seen[key]:
-                            raise ValueError("conflicting supervision version")
-                        seen[key] = item
-                        identity = (buy_id, valuation)
-                        prior = latest.get(identity)
-                        if (
-                            prior is None
-                            or when > prior[0]
-                            or (when == prior[0] and version > prior[1]["version"])
-                        ):
-                            latest[identity] = (when, item)
-                    for _, item in latest.values():
-                        result[kind].append(
-                            dict(
+                        identity, valuation = item["record_identity"], item["record_valuation_date"]
+                        group = (identity, valuation)
+                        try:
+                            date.fromisoformat(valuation)
+                            when = _instant(item["captured_at"])
+                            version = item["version"]
+                            if (
+                                not isinstance(version, int)
+                                or isinstance(version, bool)
+                                or version < 1
+                            ):
+                                raise ValueError("invalid supervision version")
+                            prior = latest.get(group)
+                            if (
+                                prior is not None
+                                and when == prior[0]
+                                and version == prior[1]["version"]
+                                and item != prior[1]
+                            ):
+                                conflicts.add(group)
+                            if prior is None or (when, version) > (prior[0], prior[1]["version"]):
+                                latest[group] = (when, item)
+                        except Exception as exc:
+                            conflicts.add(group)
+                            result["errors"].append(
+                                {
+                                    "kind": output_key,
+                                    "account_id": account_id,
+                                    identity_key: identity,
+                                    "error": f"{type(exc).__name__}: {exc}",
+                                }
+                            )
+                    for (identity, valuation), (_, item) in latest.items():
+                        check = verify_snapshot(mode, item, account_id)
+                        if (identity, valuation) in conflicts:
+                            check = {"verified": False, "reason": "conflicting supervision version"}
+                        source_status = verify_source(item.get("inputs", {}).get("source"))
+                        if check["verified"] and source_status != "verified":
+                            reason = (
+                                "source_hash_mismatch"
+                                if source_status == "hash_mismatch"
+                                else "source_unavailable"
+                            )
+                            check = {"verified": False, "reason": reason}
+                        if not check["verified"]:
+                            result["errors"].append(
+                                {
+                                    "kind": output_key,
+                                    "account_id": account_id,
+                                    identity_key: identity,
+                                    "valuation_date": valuation,
+                                    "error": check["reason"],
+                                }
+                            )
+                            feedback = {
+                                identity_key: identity,
+                                "account_id": account_id,
+                                "valuation_date": valuation,
+                                "final_profit_exact": None,
+                                "provisional_price_direction": "unknown",
+                                "reasons": ["snapshot_unverified"],
+                            }
+                            entry = dict(
                                 account_id=account_id,
                                 version=item["version"],
                                 captured_at=item["captured_at"],
-                                source=item["inputs"].get("source"),
-                                result=item["result"],
+                                source=None,
+                                verified=False,
+                                verification_scope="calculation_and_source_consistency",
+                                source_status=source_status,
+                                verification_error=check["reason"],
+                                result=feedback,
                             )
+                            if mode == "shadow_sell":
+                                entry.update(
+                                    initial_holding_id=identity,
+                                    execution_status="unknown",
+                                    advice=[],
+                                )
+                            result[output_key].append(entry)
+                            continue
+                        entry = dict(
+                            account_id=account_id,
+                            version=item["version"],
+                            captured_at=item["captured_at"],
+                            source=item["inputs"].get("source"),
+                            verified=True,
+                            verification_scope="calculation_and_source_consistency",
+                            source_status=source_status,
+                            result=item["result"],
                         )
-                except Exception as exc:
-                    result["errors"].append(
-                        {
-                            "kind": kind,
-                            "account_id": account_id,
-                            "error": f"{type(exc).__name__}: {exc}",
-                        }
-                    )
+                        if mode == "shadow_sell":
+                            captured_state = item["inputs"]["state"]
+                            sales = [
+                                o
+                                for o in captured_state.get("orders", [])
+                                if o.get("side") == "sell"
+                            ]
+                            status = (
+                                sales[0].get("status", "unknown")
+                                if len(sales) == 1
+                                else ("awaiting_order" if not sales else "unknown")
+                            )
+                            entry.update(
+                                initial_holding_id=identity,
+                                execution_status=status,
+                                advice=captured_state.get("advices", []),
+                            )
+                        result[output_key].append(entry)
         return result
 
     def write_report(self, history, *, error=None):

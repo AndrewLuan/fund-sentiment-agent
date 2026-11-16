@@ -31,7 +31,17 @@ def _method_hash():
 _LOADED_METHOD_SHA256 = _method_hash()
 
 
-def refresh(store, account_id, initial_holding_id, valuation_date, nav, coverage, source=None):
+def refresh(
+    store,
+    account_id,
+    initial_holding_id,
+    valuation_date,
+    nav,
+    coverage,
+    source=None,
+    *,
+    transaction_guard=None,
+):
     """读取写锁内状态并追加或复用影子卖出反馈。"""
     return storage._refresh_snapshot(
         "shadow_sell",
@@ -45,6 +55,7 @@ def refresh(store, account_id, initial_holding_id, valuation_date, nav, coverage
         feedback_module.sell_feedback,
         _method_hash,
         _LOADED_METHOD_SHA256,
+        transaction_guard=transaction_guard,
     )
 
 
