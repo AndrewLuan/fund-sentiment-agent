@@ -438,6 +438,25 @@ def forward_model_evaluation(
     output(result)
 
 
+@app.command("forward-daily-decision")
+@friendly_errors
+def forward_daily_decision(
+    ctx: typer.Context,
+    account: Annotated[list[str], typer.Option("--account", help="策略账户，仅指定一次")] = ...,
+    live_config: Path = Path("config/forward.json"),
+):
+    """只读展示指定账户的日常候选提醒状态。"""
+    from .daily_run_decision_live import decide_live
+
+    if len(account) != 1:
+        raise ValueError("须指定一个策略账户")
+    with _existing_research_session(
+        ctx.obj["root"], live_config, account, read_only=True
+    ) as session:
+        result = decide_live(session, account[0])
+    output(result)
+
+
 def _check_research_accounts(session, run_id, account):
     from .trade_research import _read_runs
 

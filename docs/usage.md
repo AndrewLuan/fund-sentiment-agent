@@ -1086,3 +1086,13 @@ uv run fund-research forward-model-evaluation --account frequency --account sent
 ```
 
 该结果是开发阶段模型观察；20 笔模拟交易净盈利提醒使用 `forward-trade-success` 的独立口径。
+
+开发候选筛选可显式使用 `config/trade-candidate-development-policy.json`：配对开发折外样本至少 20 笔、至少 10 个目标日、正负标签各至少 5 笔；相对同例日期等权频率基线的 Brier 分数改善至少 0.01。候选按改善幅度选择，幅度相同时依次选择 `numeric_logistic`、`char_tfidf_logistic`。该策略在研究前固定，属于暂定开发筛选；前向测试和模型推广使用独立依据。20 笔模拟交易净盈利提醒由 `forward-trade-success` 单独统计。
+
+`forward-daily-decision` 读取一个指定策略账户，输出日常候选提醒门槛和覆盖状态：
+
+```bash
+uv run fund-research forward-daily-decision --account frequency
+```
+
+当前公司行为覆盖保持待核验，输出 `notify: false`；命令只读账户和账本，并通过项目文件锁协调访问。

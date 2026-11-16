@@ -1,0 +1,9 @@
+{
+  "min_cases": 20,
+  "min_dates": 10,
+  "min_per_class": 5,
+  "min_brier_improvement": 0.01,
+  "candidate_order": ["numeric_logistic", "char_tfidf_logistic"],
+  "evaluation_mode": "development_only",
+  "status": "provisional"
+}
