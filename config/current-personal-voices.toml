@@ -1,0 +1,37 @@
+# 近期跨平台小批个人表达；来源选择与获取时间独立留存。
+[scope]
+fund_codes = ["003096", "022653", "023520"]
+window_start = "2026-11-09"
+window_end = "2026-11-16"
+output = "data/research/current-personal-voices/"
+purpose = "Discover independently authored investment discussions through broad searches, preserving source and attribution."
+
+[budget]
+search_calls = 3
+open_positions = 3
+ordinary_http_requests = 0
+per_worker = "One search and at most one selected page position; unused budget remains unused."
+
+[[workers]]
+name = "medical"
+fund_code = "003096"
+query = "医药基金 持有 投资者 讨论"
+
+[[workers]]
+name = "gold"
+fund_code = "022653"
+query = "黄金基金 持有 投资者 讨论"
+
+[[workers]]
+name = "ai"
+fund_code = "023520"
+query = "人工智能 基金 持有 投资者 讨论"
+
+[method]
+search = "One system2_search_query per worker, recency=7, response_length=long, no domain filter. Save actual parameters, complete return and timestamps; retain duplicates."
+selection = "Read returned source fragments in order until first relevant personal authored discussion with explicit date within window; if none read all, then select first relevant personal discussion with unknown full date. Preserve reviewed indices and selection reason. At most one page open; full returned source text read."
+identity = "Check original date, modification, author, source object, investor action, conditions and horizon. State page-return limits and distinguish investor statements from media descriptions. Product holdings association remains unknown unless independently supported."
+transfer = "Before first search validate Unicode/quotes/newline round-trip; immediately store full tool envelope under worker-specific key before disk conversion. Preserve failure and avoid replacing it with another call."
+freeze = "Record protocol and helper/source hashes before search; separate exclusive worker directories. Use existing search/capture/excerpt and draft entry where actual page registration is appropriate in a research-only ledger."
+exposure = "Preserve incidental price/NAV text in original responses and note dates; no NAV API or historical scoring."
+state = "No formal ledger, forecast, order, account, schedule, model fit, extra LLM or nested Agent CLI."
