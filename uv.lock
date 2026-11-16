@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11, <3.14"
 resolution-markers = [
     "python_full_version >= '3.13'",
@@ -469,6 +469,8 @@ dependencies = [
     { name = "python-calamine" },
     { name = "requests" },
     { name = "scikit-learn" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "streamlit" },
     { name = "ta" },
     { name = "threadpoolctl" },
@@ -502,6 +504,7 @@ requires-dist = [
     { name = "python-calamine", specifier = "==0.9.0" },
     { name = "requests", specifier = ">=2.32,<3" },
     { name = "scikit-learn", specifier = ">=1.6,<2" },
+    { name = "scipy", specifier = ">=1.11,<2" },
     { name = "streamlit", specifier = ">=1.37,<2" },
     { name = "ta", specifier = ">=0.11,<1" },
     { name = "threadpoolctl", specifier = ">=3.5,<4" },
