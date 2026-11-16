@@ -47,7 +47,7 @@ class PromotionProtocol(BaseModel):
 
 def propose_transition(
     protocol: PromotionProtocol,
-    current: Literal["observing", "eligible", "active", "rolled_back"],
+    current: Literal["observing", "eligible", "active", "suspended", "rolled_back"],
     snapshot: dict,
     *,
     now,
@@ -57,6 +57,7 @@ def propose_transition(
         "observing",
         "eligible",
         "active",
+        "suspended",
         "rolled_back",
     ):
         raise ValueError("invalid protocol or current state")
@@ -64,7 +65,8 @@ def propose_transition(
     protocol_hash = _digest(protocol.model_dump(mode="json"))
     result = dict(
         current=current,
-        proposed=current,
+        proposed="suspended" if current == "active" else current,
+        execution_target="baseline",
         status="unknown",
         reasons=[],
         protocol_sha256=protocol_hash,
@@ -85,7 +87,7 @@ def propose_transition(
         rows = snapshot["rows"]
         if not isinstance(rows, list):
             raise ValueError("invalid rows")
-        if current == "active":
+        if current in ("active", "suspended"):
             identities = Counter(
                 row.get("case_id")
                 for row in rows
@@ -182,7 +184,7 @@ def propose_transition(
                 incomplete = True
                 continue
             valid.append((day, group, int(net > 0), float(p), float(b), net))
-        if current == "active" and any(
+        if current in ("active", "suspended") and any(
             row[5] < -Decimal(str(protocol.max_single_loss)) for row in valid
         ):
             result.update(
@@ -234,7 +236,7 @@ def propose_transition(
             mean_net < Decimal(str(protocol.min_mean_net_return))
             or improvement < protocol.min_brier_improvement
         ):
-            if current == "active":
+            if current in ("active", "suspended"):
                 result.update(
                     proposed="rolled_back",
                     status="risk_triggered",
@@ -247,11 +249,19 @@ def propose_transition(
                     reasons=["performance_threshold_failed"],
                 )
         else:
-            result.update(
-                proposed="active" if current == "active" else "eligible",
-                status="eligible",
-                reasons=[],
-            )
+            if current == "suspended":
+                result.update(
+                    proposed="suspended",
+                    status="eligible",
+                    reasons=["new_resume_transition_required"],
+                )
+            else:
+                result.update(
+                    proposed="active" if current == "active" else "eligible",
+                    execution_target="candidate" if current == "active" else "baseline",
+                    status="eligible",
+                    reasons=[],
+                )
         return result
     except (KeyError, TypeError, ValueError, InvalidOperation, ArithmeticError) as exc:
         result["reasons"].append(f"invalid_or_unknown: {type(exc).__name__}: {exc}")

@@ -120,7 +120,7 @@ def test_invalid_probability_cannot_mask_independent_verified_loss():
     assert result["proposed"] == "rolled_back" and result["status"] == "risk_triggered"
     data["rows"][1]["coverage_verified"] = False
     result = propose_transition(protocol(), "active", data, now="2027-01-03T02:00:00Z")
-    assert result["proposed"] == "active" and result["status"] == "unknown"
+    assert result["proposed"] == "suspended" and result["status"] == "unknown"
 
 
 def test_old_window_end_snapshot_cannot_promote_after_window():
@@ -130,3 +130,32 @@ def test_old_window_end_snapshot_cannot_promote_after_window():
         row["label_available_at"] = "2027-01-02T15:00:00Z"
     result = propose_transition(protocol(), "observing", data, now="2027-01-03T02:00:00Z")
     assert result["proposed"] == "observing" and "evaluation_window_open" in result["reasons"]
+
+
+@pytest.mark.parametrize("damage", ["identity", "coverage", "bad_probability", "pending"])
+def test_active_unknown_suspends_to_baseline(damage):
+    data = snapshot()
+    if damage == "identity":
+        data["candidate_id"] = "wrong"
+    elif damage == "coverage":
+        data["rows"][0]["coverage_verified"] = False
+    elif damage == "bad_probability":
+        data["rows"][0]["candidate_probability"] = float("nan")
+    else:
+        data["rows"][0]["status"] = "pending_payment"
+    result = propose_transition(protocol(), "active", data, now="2027-01-03T02:00:00Z")
+    assert result["proposed"] == "suspended" and result["execution_target"] == "baseline"
+
+
+def test_suspended_never_auto_reactivates():
+    result = propose_transition(protocol(), "suspended", snapshot(), now="2027-01-03T02:00:00Z")
+    assert result["proposed"] == "suspended" and result["execution_target"] == "baseline"
+    bad = snapshot()
+    bad["rows"][1]["net_return"] = "-0.11"
+    result = propose_transition(protocol(), "suspended", bad, now="2027-01-03T02:00:00Z")
+    assert result["proposed"] == "rolled_back" and result["execution_target"] == "baseline"
+
+
+def test_valid_active_keeps_candidate():
+    result = propose_transition(protocol(), "active", snapshot(), now="2027-01-03T02:00:00Z")
+    assert result["proposed"] == "active" and result["execution_target"] == "candidate"
