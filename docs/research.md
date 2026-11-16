@@ -3064,4 +3064,8 @@ Terra／medium于11月13日06:47:18—06:47:20调用现有 `action-case-review` 
 - **华安黄金ETF联接I（022653）**：[信息披露目录](https://www.huaan.com.cn/list/624/1.shtml)显示关键词、日期、公告类别和分页控件，[第24页](https://huaan.com.cn/list/624/24.shtml)显示相邻页码。[增设I类份额公告](https://www.huaan.com.cn/upload2010/2024/11/14/185439191_0_f8e04782-1a07-35b6-ad31-282f8c53b026.pdf)列明022653。筛选参数、批量公告召回、总页数及跨页稳定性待核验；首页含置顶旧公告，分页审阅需保留置顶项。
 - **博时上证科创板人工智能ETF发起式联接A（023520）**：[产品页](https://www.bosera.com/fund/023520.html)列明A类023520、C类023521和E类023989，并展示分红信息表。[带基金代码的公告目录](https://www.bosera.com/column/index.do?classid=0002000200030005&fundCode=023520)本次返回“暂无数据”；参数有效性、动态接口、分页及折算覆盖范围待核验。
 
+随后在同一隔离发现任务中核验中欧动态公告接口。产品页内的 Nuxt 数据将003096的 `productId` 绑定为391，页面配置的 `businessServer` 为 `/ws-business-server`；公告组件使用 GET 请求 [productAnn](https://www.zofund.com/ws-business-server/fund/productAnn)。2026年11月17日02:17（北京时间）分别请求 `productId=391`、`type=2`、`pageNum=1/2`、`pageSize=10`、`isPreview=0`、`siteno=main`、`merchantId=0`，日期与关键词参数留空。两页均返回 HTTP 200、`code=0`，各含10条，响应声明共148条、15页；首页前5条标题与产品页预览一致。返回行的 `productId` 为176，391与176的产品／份额映射仍待核验。产品页、组件脚本及两页原始响应、请求参数、实际观察时间和 SHA256 保存在 `data/research/zofund-directory-discovery-20261117/`；全部分页与批量公告的覆盖状态为 `unknown`。
+
+进一步检查博时页面后，发现其通过 `/column/infoList.json` 的 POST 请求加载公告。针对023520保存的前两页各含15条，响应声明共62条、5页；请求和响应原件、时间及哈希保存在 `data/research/bosera-discovery-20261117/`。页面级解析保留公告顺序和重复项，完整覆盖状态保持 `unknown`。
+
 三处入口当前均作为事件发现材料，覆盖状态保持 `unknown`。后续可复用项目的 `requests` 原字节采集、BeautifulSoup和pandas解析，以及 `nav_audit.parse_event_page` 的原件哈希和生命周期窗口核验思路；官方页面需按各自结构建立适配规则。
