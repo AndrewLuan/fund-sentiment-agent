@@ -2,6 +2,7 @@
 # 主要职责：使用 Streamlit AppTest 执行页面并检查用户可见状态与只读行为。
 # 预测评分核对分组、已结算日期与待验证数；缺失旧格式不伪造零分，坏评分拒绝展示。
 # 预测表保留原理由和信息截止；旧报告缺字段明确显示未记录。
+# 收益对照前按基金展示已取得净值所属日，日期缺失保持未知。
 # 代码库关系：对应 src/fund_research/dashboard.py，不启动网络或交易流程。
 # 输入输出与副作用：在临时目录创建报告，测试结束后由 pytest 清理。
 import json
@@ -119,7 +120,30 @@ def test_old_timestamp_warns_without_changing_report_or_hiding_returns(monkeypat
     assert not app.exception
     assert any("超过24小时未更新" in item.value for item in app.warning)
     assert app.dataframe[0].value.iloc[0]["累计收益率"] == "2.00%"
+    assert any(x.value == "最新净值所属日：未知" for x in app.caption)
     assert path.read_text() == content
+
+
+def test_account_comparison_exposes_each_nav_date(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps(
+            {
+                "accounts": [{"name": "账户"}],
+                "market_data": [
+                    {"fund_code": "003096", "name": "医疗", "latest_nav_date": "2026-11-13"},
+                    {"fund_code": "022653", "name": "黄金", "latest_nav_date": "2026-11-12"},
+                    {"fund_code": "023520", "name": "AI"},
+                ],
+            }
+        )
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    caption = next(x.value for x in app.caption if x.value.startswith("最新净值所属日："))
+    assert "医疗（003096）：2026-11-13" in caption
+    assert "黄金（022653）：2026-11-12" in caption
+    assert "AI（023520）：未知" in caption
 
 
 @pytest.mark.parametrize(

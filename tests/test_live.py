@@ -3,6 +3,7 @@
 覆盖预测、订单与错误恢复，核对报告保留账本评分及共同日期、待结算边界；
 周期测试检查冻结快照、基线准备与舆情应用状态、失败恢复及固定截止。
 报告测试将每条预测的理由和信息截止与账本原记录逐项比较。
+行情日期及获取时间取同一最新净值行，即使较旧日期记录的获取时间更晚。
 有界候选核验真实周期基线引用、固定步长和支持声明；损坏预测在应用记录及订单前拒绝，
 合法候选经过两次应用保持相同订单，另一个已登记基线不能替代本周期基线。
 所有调用写入临时目录，不运行真实行情、账户或日程。
@@ -161,6 +162,35 @@ def test_cycle_refresh_and_error_recovery(rig):
     assert saved["market_data"] == updated["market_data"]
     assert any("fixture fetch failure" in x for x in saved["warnings"])
     assert saved["prediction_scores"] == updated["prediction_scores"]
+
+
+def test_market_observed_time_belongs_to_latest_nav(rig):
+    from fund_research.ledger import validate_history
+
+    live, clock, _ = rig
+    live.initialize()
+    raw = pd.DataFrame(
+        [
+            {
+                "fund_code": "000001",
+                "nav_date": "2025-02-28",
+                "unit_nav": 1,
+                "observed_at": "2025-03-03T12:00:00+08:00",
+                "source": "fixture",
+            },
+            {
+                "fund_code": "000001",
+                "nav_date": "2025-03-03",
+                "unit_nav": 1.1,
+                "observed_at": "2025-03-03T10:00:00+08:00",
+                "source": "fixture",
+            },
+        ]
+    )
+    report = live.write_report(validate_history(raw, clock[0]))
+    row = report["market_data"][0]
+    assert row["latest_nav_date"] == "2025-03-03"
+    assert pd.Timestamp(row["observed_at"]) == pd.Timestamp("2025-03-03T10:00:00+08:00")
 
 
 def test_stale_and_windows(rig):

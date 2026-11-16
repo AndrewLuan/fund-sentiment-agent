@@ -3,6 +3,7 @@
 # 账户资金分别展示现金、交易待结算资金和已登记现金分红的应收款；不据页面计算派息。
 # 预测验证展示报告内原账本评分，准时/迟到/回放分开，显示已结算日期与待验证数。
 # 每条预测展示报告内保存的理由与信息截止；旧报告缺字段时显示未记录。
+# 收益对照前逐基金展示最新净值所属日；获取时刻在行情时效表中单独显示。
 # 不从页面预测明细重算分数；旧报告未附评分与没有预测分别提示，金额和方向成绩不混合。
 # 报告生成时间超过24小时则提示陈旧；此阈值只判断文件更新，不推断基金净值发布日历。
 # 代码库关系：由 Streamlit 命令启动，--report 指向其他流程生成的报告。
@@ -198,6 +199,18 @@ def render(path):
         st.info("暂无模拟账户数据。")
     else:
         st.subheader("账户收益对照")
+        if isinstance(market, list) and market:
+            dates = [
+                f"{fund(item.get('fund_code'))}：{item.get('latest_nav_date') or '未知'}"
+                for item in market
+                if isinstance(item, dict)
+            ]
+            if dates:
+                st.caption("最新净值所属日：" + "；".join(dates))
+            else:
+                st.caption("最新净值所属日：未知")
+        else:
+            st.caption("最新净值所属日：未知")
         rows, points = [], []
         if not any(started(a, market) for a in accounts):
             st.info("尚未成交，收益验证尚未开始；当前零收益不是验证结果。")

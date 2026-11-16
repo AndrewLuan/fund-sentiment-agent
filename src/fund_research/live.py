@@ -8,6 +8,7 @@ cycle 登记频率基线及模拟指令，apply_sentiment 消费当前Codex已�
 校验完成后再创建应用记录；命名有界候选的新交接须绑定策略，其它方法保留通用入口。
 write_report 原子替换看板报告，错误和滞后数据保留；浏览器刷新不触发交易。
 预测明细保留账本原有理由和信息截止，供看板解释每一条预测的依据及时间范围。
+行情明细的净值日期和获取时间来自同一最新日期行，避免较旧日期的后续修订混淆时效。
 报告中的 prediction_scores 直接使用 Ledger.score 的日期等权分组，保留准时、迟到、
 回放及待结算边界；方法名称另附映射，不在看板重算或混入模拟交易收益。
 交易日历仅用于本次明确配置的境内基金，基金暂停日仍须配置。历史研究目录不改写。
@@ -814,7 +815,9 @@ class LiveSession:
                     "fund_code": code,
                     "name": self.funds[code].name,
                     "latest_nav_date": str(frame.nav_date.max()),
-                    "observed_at": frame.observed_at.max().isoformat(),
+                    "observed_at": frame.loc[frame.nav_date == frame.nav_date.max(), "observed_at"]
+                    .max()
+                    .isoformat(),
                 }
                 for code, frame in history.groupby("fund_code")
             ],
