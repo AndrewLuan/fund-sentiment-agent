@@ -4,6 +4,8 @@
 # 预测验证展示报告内原账本评分，准时/迟到/回放分开，显示已结算日期与待验证数。
 # 每条预测展示报告内保存的理由与信息截止；旧报告缺字段时显示未记录。
 # 收益对照前逐基金展示最新净值所属日；获取时刻在行情时效表中单独显示。
+# 最近预测周期显示目标日、截止及报告生成时的应用状态；旧报告保留未知或无记录，
+# 数据错误优先显示未能核验，不推断计划任务状态或将净值刷新解释成新预测。
 # 不从页面预测明细重算分数；旧报告未附评分与没有预测分别提示，金额和方向成绩不混合。
 # 报告生成时间超过24小时则提示陈旧；此阈值只判断文件更新，不推断基金净值发布日历。
 # 代码库关系：由 Streamlit 命令启动，--report 指向其他流程生成的报告。
@@ -149,6 +151,30 @@ def render(path):
     st.caption(
         f"报告更新时间：{beijing(report.get('generated_at'))} · 状态：{ {'provisional': '暂定', 'data_error': '数据错误'}.get(report.get('status'), report.get('status') or '未知') }"
     )
+    cycle = report.get("cycle_status")
+    if "cycle_status" not in report:
+        st.caption("最近预测周期：报告未提供周期信息。")
+    elif cycle is None:
+        st.caption("最近预测周期：尚无周期记录。")
+    elif not isinstance(cycle, dict):
+        st.warning("最近预测周期：报告中的周期信息无法读取。")
+    else:
+        states = {
+            "baseline_preparing": "基线准备中",
+            "awaiting_codex_forecasts": "等待舆情预测",
+            "planned": "模拟申请已计划",
+            "applied": "模拟申请已应用",
+            "unknown": "状态未知",
+        }
+        raw_state = cycle.get("sentiment_status")
+        state = states.get(raw_state, "状态未知") if isinstance(raw_state, str) else "状态未知"
+        if cycle.get("error"):
+            state = "状态未能核验"
+        target = cycle.get("target_nav_date") or "未知"
+        st.caption(
+            f"最近预测周期（截至报告时间）：目标净值日 {target} · {state}"
+            f" · 提交截止 {beijing(cycle.get('deadline'))}"
+        )
     try:
         generated = datetime.fromisoformat(report["generated_at"].replace("Z", "+00:00"))
         age = (datetime.now(timezone.utc) - generated).total_seconds() / 3600

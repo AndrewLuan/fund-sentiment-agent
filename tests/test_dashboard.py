@@ -3,6 +3,7 @@
 # 预测评分核对分组、已结算日期与待验证数；缺失旧格式不伪造零分，坏评分拒绝展示。
 # 预测表保留原理由和信息截止；旧报告缺字段明确显示未记录。
 # 收益对照前按基金展示已取得净值所属日，日期缺失保持未知。
+# 最近周期信息按报告生成时的状态与目标日展示，旧报告、未记录及异常分别提示。
 # 代码库关系：对应 src/fund_research/dashboard.py，不启动网络或交易流程。
 # 输入输出与副作用：在临时目录创建报告，测试结束后由 pytest 清理。
 import json
@@ -23,6 +24,38 @@ def test_missing_report(monkeypatch, tmp_path):
     app = run_app(monkeypatch, tmp_path / "missing.json")
     assert not app.exception
     assert "尚未生成" in app.warning[0].value
+
+
+@pytest.mark.parametrize(
+    ("cycle", "expected"),
+    [
+        (None, "尚无周期记录"),
+        ({"target_nav_date": "2026-11-04", "deadline": "2026-11-03T12:45:00Z",
+          "sentiment_status": "applied"}, "目标净值日 2026-11-04 · 模拟申请已应用"),
+        ({"target_nav_date": "2026-11-04", "sentiment_status": "awaiting_codex_forecasts"},
+         "目标净值日 2026-11-04 · 等待舆情预测"),
+        ({"sentiment_status": "applied", "error": "invalid"}, "状态未能核验"),
+        ({"sentiment_status": []}, "状态未知"),
+    ],
+)
+def test_latest_cycle_is_scoped_to_report_time(monkeypatch, tmp_path, cycle, expected):
+    path = tmp_path / "report.json"
+    content = json.dumps({"generated_at": "2026-11-16T08:25:00Z", "cycle_status": cycle})
+    path.write_text(content)
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any(expected in item.value for item in app.caption)
+    if isinstance(cycle, dict) and cycle.get("deadline"):
+        assert any("2026-11-03 20:45:00 北京时间" in item.value for item in app.caption)
+    assert path.read_text() == content
+
+
+def test_legacy_report_does_not_invent_cycle(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text("{}")
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("报告未提供周期信息" in item.value for item in app.caption)
 
 
 def test_prediction_scores_keep_groups_missing_values_and_one_shared_day(monkeypatch, tmp_path):
