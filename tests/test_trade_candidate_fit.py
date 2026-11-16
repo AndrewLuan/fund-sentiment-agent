@@ -70,3 +70,16 @@ def test_zero_and_unknown_stay_excluded():
     )
     assert {item["buy_order_id"] for item in manifest["excluded"]} >= {"b0", "b1"}
     assert not {"b0", "b1"} & {item["buy_order_id"] for item in manifest["cases"]}
+
+
+@pytest.mark.parametrize("candidate", ["numeric_logistic", "char_tfidf_logistic"])
+def test_fit_manifest_matches_publication_feature_projection(candidate):
+    from fund_research.trade_learning import prepare_trade_learning
+    from fund_research.trade_model_publish import _feature_hash
+
+    data = payload()
+    _, manifest = fit_candidate(
+        data, candidate=candidate, cutoff="2027-01-02T00:00:00+00:00", min_train_samples=2
+    )
+    prepared = prepare_trade_learning(data, min_train_samples=2)
+    assert manifest["feature_sha256"] == _feature_hash(prepared["samples"], candidate)

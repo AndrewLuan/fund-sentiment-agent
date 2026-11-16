@@ -14,7 +14,7 @@ import pandas as pd
 from .attitude import build_candidate
 from .experiment import _pipeline
 from .paper import _instant
-from .trade_learning import prepare_trade_learning
+from .trade_learning import candidate_feature_values, prepare_trade_learning
 
 
 def fit_candidate(case_output, *, candidate, cutoff, n_splits=2, min_train_samples=4):
@@ -41,12 +41,10 @@ def fit_candidate(case_output, *, candidate, cutoff, n_splits=2, min_train_sampl
         raise ValueError("training requires both classes")
     if candidate == "numeric_logistic":
         model = _pipeline("logistic")
-        features = pd.DataFrame({"p_up": [row["features"]["p_up"] for row in samples]})
+        features = pd.DataFrame(candidate_feature_values(samples, candidate))
     else:
         model = build_candidate("char_tfidf_logistic")
-        features = [
-            "\n".join(item["content"] for item in row["features"]["evidence"]) for row in samples
-        ]
+        features = candidate_feature_values(samples, candidate)
     model.fit(features, labels)
     classes = [int(value) for value in model.classes_]
     if classes != [0, 1]:

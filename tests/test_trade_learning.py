@@ -270,3 +270,23 @@ def test_shared_evidence_candidate_annotation_uses_referencing_cutoff():
     assert (
         "referenced annotation missing" in prepare_trade_learning(payload)["excluded"][0]["reason"]
     )
+
+
+def test_shared_projection_preserves_order_and_repeated_text():
+    import pytest
+
+    from fund_research.trade_learning import candidate_feature_values, project_prediction_features
+
+    forecast = {"p_up": 0.7, "evidence_ids": ["b", "a"]}
+    evidence = [
+        {"evidence_id": "a", "content": "重复"},
+        {"evidence_id": "baseline", "content": "不属于预测"},
+        {"evidence_id": "b", "content": "重复"},
+    ]
+    features = project_prediction_features(forecast, evidence)
+    assert [e["evidence_id"] for e in features["evidence"]] == ["a", "b"]
+    samples = [{"features": features}]
+    assert candidate_feature_values(samples, "char_tfidf_logistic") == ["重复\n重复"]
+    assert candidate_feature_values(samples, "numeric_logistic") == {"p_up": [0.7]}
+    with pytest.raises(ValueError, match="identity"):
+        project_prediction_features(forecast, evidence[:1])

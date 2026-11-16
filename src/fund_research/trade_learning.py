@@ -23,6 +23,38 @@ from sklearn.model_selection import TimeSeriesSplit
 from .paper import _instant
 
 
+def project_prediction_features(forecast, evidence):
+    """投影已认证预测的引用材料；保留输入顺序和重复传播。"""
+    probability = forecast["p_up"]
+    if (
+        isinstance(probability, bool)
+        or not isinstance(probability, (float, int))
+        or not 0 <= probability <= 1
+    ):
+        raise ValueError("invalid probability")
+    refs = forecast["evidence_ids"]
+    if not isinstance(refs, list) or len(refs) != len(set(refs)):
+        raise ValueError("invalid forecast evidence references")
+    identities = [item["evidence_id"] for item in evidence]
+    if len(identities) != len(set(identities)) or not set(refs).issubset(identities):
+        raise ValueError("evidence identity mismatch")
+    selected = [item for item in evidence if item["evidence_id"] in refs]
+    if any(not isinstance(item["content"], str) for item in selected):
+        raise ValueError("invalid evidence content")
+    return dict(p_up=float(probability), evidence=selected)
+
+
+def candidate_feature_values(samples, candidate):
+    """生成训练、登记和未来推理共用的模型输入值。"""
+    if candidate == "numeric_logistic":
+        return {"p_up": [row["features"]["p_up"] for row in samples]}
+    if candidate == "char_tfidf_logistic":
+        return [
+            "\n".join(item["content"] for item in row["features"]["evidence"]) for row in samples
+        ]
+    raise ValueError("unsupported candidate")
+
+
 def _hash(value):
     raw = json.dumps(
         value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
@@ -214,7 +246,8 @@ def prepare_trade_learning(case_output, *, n_splits=2, min_train_samples=4):
                     annotation.get("fund_code") and annotation["fund_code"] != group["fund_code"]
                 ):
                     raise ValueError("annotation unavailable at cutoff or unrelated fund")
-            forecast_evidence = [e for e in evidence if e["evidence_id"] in prediction_ids]
+            projected = project_prediction_features(forecast, evidence)
+            forecast_evidence = projected["evidence"]
             forecast_annotations = [
                 a for a in annotations if a["annotation_id"] in forecast_annotation_ids
             ]
@@ -236,7 +269,7 @@ def prepare_trade_learning(case_output, *, n_splits=2, min_train_samples=4):
                     label_available_at=available.isoformat(),
                     label=1 if label == "positive" else 0,
                     features=dict(
-                        p_up=float(probability),
+                        p_up=projected["p_up"],
                         evidence=forecast_evidence,
                         annotations=forecast_annotations,
                     ),

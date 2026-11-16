@@ -63,14 +63,7 @@ def _environment():
 
 
 def _feature_hash(samples, candidate):
-    if candidate == "numeric_logistic":
-        features = {"p_up": [row["features"]["p_up"] for row in samples]}
-    elif candidate == "char_tfidf_logistic":
-        features = [
-            "\n".join(item["content"] for item in row["features"]["evidence"]) for row in samples
-        ]
-    else:
-        raise ValueError("unsupported candidate")
+    features = trade_learning.candidate_feature_values(samples, candidate)
     return trade_research._digest(features)
 
 

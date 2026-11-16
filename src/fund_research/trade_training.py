@@ -17,7 +17,7 @@ from sklearn.dummy import DummyClassifier
 
 from .attitude import build_candidate
 from .experiment import _metrics, _pipeline
-from .trade_learning import prepare_trade_learning
+from .trade_learning import candidate_feature_values, prepare_trade_learning
 
 
 def evaluate_trade_candidates(case_output, *, n_splits=2, min_train_samples=4):
@@ -89,18 +89,16 @@ def evaluate_trade_candidates(case_output, *, n_splits=2, min_train_samples=4):
                 if name == "numeric_logistic":
                     candidate = _pipeline("logistic")
                     training = pd.DataFrame(
-                        {"p_up": [samples[i]["features"]["p_up"] for i in train]}
+                        candidate_feature_values([samples[i] for i in train], name)
                     )
                     testing = pd.DataFrame(
-                        {"p_up": [samples[i]["features"]["p_up"] for i in validation]}
+                        candidate_feature_values([samples[i] for i in validation], name)
                     )
                 else:
                     candidate = build_candidate("char_tfidf_logistic")
 
-                    def text(i):
-                        return "\n".join(e["content"] for e in samples[i]["features"]["evidence"])
-
-                    training, testing = [text(i) for i in train], [text(i) for i in validation]
+                    training = candidate_feature_values([samples[i] for i in train], name)
+                    testing = candidate_feature_values([samples[i] for i in validation], name)
                 candidate.fit(training, y_train)
                 probabilities = candidate.predict_proba(testing)[
                     :, list(candidate.classes_).index(1)
