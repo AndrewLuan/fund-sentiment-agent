@@ -324,3 +324,84 @@ def test_frozen_advice_identity_and_snapshot(tmp_path):
     second = store.create_buy(other, **dict(args, strategy_account="sentiment"))
     assert second["order_id"] != first["order_id"]
     assert set(store.paper.accounts()) == {scenario, other}
+
+
+def test_list_shadow_advice_old_missing_and_nonshadow(tmp_path):
+    import sqlite3
+
+    from fund_research.shadow import list_shadow_advice
+
+    missing = tmp_path / "missing.db"
+    with pytest.raises(ValueError, match="existing shadow"):
+        list_shadow_advice(missing)
+    assert not missing.exists()
+    ordinary = tmp_path / "paper.db"
+    PaperStore(ordinary)
+    with pytest.raises(ValueError, match="shadow database"):
+        list_shadow_advice(ordinary)
+    shadow = BaseShadowStore(tmp_path / "shadow.db", lambda: datetime.now(timezone.utc))
+    assert list_shadow_advice(shadow.path) == []
+    with sqlite3.connect(shadow.path) as db:
+        db.execute(
+            "CREATE TABLE shadow_advice (id TEXT PRIMARY KEY, payload TEXT, status TEXT, detail TEXT, updated_at TEXT)"
+        )
+        db.executemany(
+            "INSERT INTO shadow_advice VALUES (?, ?, ?, ?, ?)",
+            [
+                (
+                    "a",
+                    '{"strategy_account":"frequency","intent":{"request_id":"r"}}',
+                    "submitted",
+                    "order",
+                    "t1",
+                ),
+                (
+                    "b",
+                    '{"strategy_account":"sentiment","intent":{"request_id":"s"}}',
+                    "expired",
+                    None,
+                    "t2",
+                ),
+            ],
+        )
+    rows = list_shadow_advice(shadow.path)
+    assert [
+        (r["scenario_id"], r["payload"]["strategy_account"], r["status"], r["detail"]) for r in rows
+    ] == [("a", "frequency", "submitted", "order"), ("b", "sentiment", "expired", None)]
+    assert all("proof" not in r for r in rows)
+
+
+def test_list_shadow_advice_single_read_view(tmp_path, monkeypatch):
+    import sqlite3
+
+    from fund_research.shadow import list_shadow_advice
+
+    store = BaseShadowStore(tmp_path / "shadow.db", lambda: datetime.now(timezone.utc))
+    with sqlite3.connect(store.path) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute(
+            "CREATE TABLE shadow_advice (id TEXT PRIMARY KEY, payload TEXT, status TEXT, detail TEXT, updated_at TEXT)"
+        )
+        db.execute("INSERT INTO shadow_advice VALUES ('a', '{}', 'prepared', NULL, 't1')")
+    original = sqlite3.connect
+    changed = []
+
+    def connect(*args, **kwargs):
+        db = original(*args, **kwargs)
+
+        def trace(sql):
+            if "FROM sqlite_master" in sql and not changed:
+                changed.append(True)
+                with original(store.path) as writer:
+                    writer.execute(
+                        "UPDATE shadow_advice SET status='submitted', detail='o', updated_at='t2' WHERE id='a'"
+                    )
+
+        db.set_trace_callback(trace)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    first = list_shadow_advice(store.path)
+    second = list_shadow_advice(store.path)
+    assert changed and first[0]["status"] == "prepared" and first[0]["updated_at"] == "t1"
+    assert second[0]["status"] == "submitted" and second[0]["updated_at"] == "t2"

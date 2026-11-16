@@ -4,6 +4,7 @@ ShadowStore 要求专属 SQLite 路径并验证数据库标记；create_buy 冻�
 截止时间、建议身份、周期快照哈希声明和完整假设；卖出场景在一个事务中建立假设持仓与场景记录，订单支持幂等恢复。
 advance 和 report 接受调用方提供的净值，不访问网络；时间必须带时区且不能晚于
 调用时钟。create_sell 保存显式初始持仓与净值来源，复用原有卖出结算。
+list_shadow_advice 以只读事务列出冻结建议及状态，供恢复与报告使用。
 本模块尚未接入生产调度、胜率统计或主账户；不得将场景结果视作真实交易。
 """
 
@@ -45,6 +46,43 @@ def _identity(
         snapshot_sha256=snapshot_sha256,
         method_id=method_id,
     )
+
+
+def list_shadow_advice(path):
+    """以一致的只读视图列出影子建议，不读取证明正文。"""
+    try:
+        uri = Path(path).resolve(strict=True).as_uri() + "?mode=ro"
+    except OSError as exc:
+        raise ValueError("existing shadow database required") from exc
+    try:
+        with closing(sqlite3.connect(uri, uri=True, isolation_level=None)) as db:
+            db.execute("BEGIN")
+            marker = db.execute("SELECT value FROM shadow_meta WHERE key='kind'").fetchone()
+            if marker != ("shadow-v1",):
+                raise ValueError("dedicated shadow database required")
+            exists = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='shadow_advice'"
+            ).fetchone()
+            if not exists:
+                db.commit()
+                return []
+            rows = db.execute(
+                "SELECT id, payload, status, detail, updated_at FROM shadow_advice ORDER BY id"
+            ).fetchall()
+            result = [
+                dict(
+                    scenario_id=row[0],
+                    payload=json.loads(row[1]),
+                    status=row[2],
+                    detail=row[3],
+                    updated_at=row[4],
+                )
+                for row in rows
+            ]
+            db.commit()
+            return result
+    except sqlite3.Error as exc:
+        raise ValueError("invalid shadow database") from exc
 
 
 def _checked_history(history, now):
