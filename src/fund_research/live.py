@@ -31,9 +31,11 @@ elect_cash_distribution 和 register_cash_dividend 显式接收已审阅输入�
 
 import json
 import os
+import sqlite3
 import tempfile
+from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Literal
@@ -48,7 +50,16 @@ from .forward import issue_frequency, register_forward_method, settle_previous
 from .ledger import Ledger, validate_history
 from .market import fetch_nav_history
 from .models import FundCode, Record
-from .paper import CashDistributionElection, CashDividend, FundRules, PaperStore, policy_sha256
+from .paper import (
+    ALLOCATION_CONTEXT,
+    CashDistributionElection,
+    CashDividend,
+    FundRules,
+    PaperStore,
+    _close,
+    _offset,
+    policy_sha256,
+)
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 ACCOUNT_NAMES = {
@@ -79,6 +90,12 @@ class LiveSettings(Record):
     root: str = "data/forward"
     automation_id: str | None = None
     refresh_automation_id: str | None = None
+    shadow_enabled: bool = False
+    shadow_version: str = "1"
+    shadow_buy_amounts: dict[str, str] = Field(default_factory=dict)
+    shadow_buy_sources: dict[str, str] = Field(default_factory=dict)
+    shadow_sell_assumptions: dict[str, dict] = Field(default_factory=dict)
+    shadow_sell_policies: dict[str, dict] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def consistent(self):
@@ -88,6 +105,43 @@ class LiveSettings(Record):
         if self.sell_threshold >= self.buy_threshold:
             raise ValueError("卖出阈值须小于买入阈值")
         time.fromisoformat(self.forecast_time)
+        if not self.shadow_version.strip() or self.shadow_version != self.shadow_version.strip():
+            raise ValueError("影子版本须为无首尾空格的非空字符串")
+        if self.shadow_enabled:
+            if set(self.shadow_buy_amounts) != set(codes) or set(self.shadow_buy_sources) != set(
+                codes
+            ):
+                raise ValueError("影子配置须为每只基金提供预算与来源")
+            if set(self.shadow_sell_assumptions) & set(self.shadow_sell_policies):
+                raise ValueError("同一基金只能选择一种影子卖出假设")
+            if not set(self.shadow_sell_policies) <= set(codes):
+                raise ValueError("影子卖出策略基金不在名单中")
+            for policy in self.shadow_sell_policies.values():
+                units = Decimal(str(policy.get("units", "0")))
+                days = policy.get("holding_days")
+                if (
+                    not units.is_finite()
+                    or units <= 0
+                    or isinstance(days, bool)
+                    or not isinstance(days, int)
+                    or days < 1
+                    or policy.get("cost_basis") != "units_times_latest_nav"
+                    or not isinstance(policy.get("assumption_source"), str)
+                    or not policy["assumption_source"].strip()
+                    or not isinstance(policy.get("nav_source"), str)
+                    or not policy["nav_source"].strip()
+                ):
+                    raise ValueError("影子卖出策略须指定份额、持有天数、成本口径和来源")
+            if not set(self.shadow_sell_assumptions) <= set(codes):
+                raise ValueError("影子卖出假设基金不在名单中")
+            for code in codes:
+                amount = Decimal(self.shadow_buy_amounts[code])
+                if (
+                    not amount.is_finite()
+                    or amount <= 0
+                    or not self.shadow_buy_sources[code].strip()
+                ):
+                    raise ValueError("影子预算和来源无效")
         return self
 
 
@@ -280,12 +334,15 @@ class LiveSession:
     def refresh(self):
         """更新净值、既有订单和结果；不产生新预测或交易申请。"""
         with self.lock:
+            self._shadow_error = None
             self.initialize()
             try:
                 self.paper.reconcile_advices()
                 self._recover_preparing_intents()
+                self._recover_existing_shadow_associations()
                 _, history = self._fetch()
                 self.paper.advance(self._paper_history(history))
+                self._advance_existing_shadow(history)
                 settle_previous(
                     self.ledger,
                     history,
@@ -523,6 +580,7 @@ class LiveSession:
         if not self.settings.enabled:
             raise ValueError("前向配置尚未启用")
         with self.lock:
+            self._shadow_error = None
             self.initialize()
             try:
                 base, target = valuation_dates(self.settings, self.clock())
@@ -607,11 +665,25 @@ class LiveSession:
                         "snapshot": str(path),
                         "snapshot_sha256": sha256(path.read_bytes()).hexdigest(),
                         "frequency_method_id": method.method_id,
+                        "fund_rules": {
+                            code: fund.rules.model_dump(mode="json")
+                            for code, fund in self.funds.items()
+                        },
                         "deadline": deadline.isoformat(),
                         "bootstrap": bootstrap,
                         "information_cutoff": cutoff.isoformat(),
                         "baseline_status": "preparing",
                         "sentiment_status": "awaiting_codex_forecasts",
+                        "shadow_config": dict(
+                            enabled=self.settings.shadow_enabled,
+                            version=self.settings.shadow_version,
+                            buy_amounts=self.settings.shadow_buy_amounts,
+                            buy_sources=self.settings.shadow_buy_sources,
+                            sell_assumptions=self._freeze_shadow_sell_assumptions(
+                                history, target, cutoff
+                            ),
+                            sell_policies=self.settings.shadow_sell_policies,
+                        ),
                     }
                     if prior_incomplete is not None:
                         cycle["previous_incomplete"] = prior_incomplete
@@ -620,6 +692,7 @@ class LiveSession:
                     raise ValueError("取数完成时已超过固定截止时间，不生成迟到预测或新订单")
                 if cycle.get("baseline_status", "ready") == "ready":
                     self._baseline_predictions(cycle, sha256(path.read_bytes()).hexdigest())
+                    self._run_shadow(cycle, "frequency", cycle["frequency_method_id"])
                     return self.write_report(history)
                 method = register_forward_method(
                     self.ledger,
@@ -662,7 +735,9 @@ class LiveSession:
                 self._orders("buy_hold", [], history, target, deadline)
                 settle_previous(self.ledger, history, before_target_date=target)
                 if cycle.get("baseline_status") == "preparing":
-                    atomic_json(cycle_path, {**cycle, "baseline_status": "ready"})
+                    cycle = {**cycle, "baseline_status": "ready"}
+                    atomic_json(cycle_path, cycle)
+                self._run_shadow(cycle, "frequency", cycle["frequency_method_id"])
                 return self.write_report(history)
             except Exception as exc:
                 try:
@@ -806,6 +881,7 @@ class LiveSession:
         if not self.settings.enabled:
             raise ValueError("前向配置尚未启用")
         with self.lock:
+            self._shadow_error = None
             try:
                 return self._apply_sentiment(method_id)
             except Exception as exc:
@@ -899,7 +975,312 @@ class LiveSession:
                 "prediction_ids": [p.prediction_id for p in predictions],
             },
         )
+        self._run_shadow(cycle, "sentiment", method_id)
         return self.write_report(history)
+
+    def _freeze_shadow_sell_assumptions(self, history, target, cutoff):
+        """用冻结行情生成显式假设；来源、份额及费率持有天数均可追溯。"""
+        output = {}
+        for code, assumption in self.settings.shadow_sell_assumptions.items():
+            try:
+                nav = assumption["nav_observation"]
+                stamp = pd.Timestamp(nav["observed_at"])
+                if stamp.tzinfo is None:
+                    continue
+                observed = stamp.to_pydatetime()
+                day = date.fromisoformat(str(nav["nav_date"]))
+                if (
+                    nav["fund_code"] != code
+                    or day != cutoff.astimezone(SHANGHAI).date()
+                    or observed > cutoff
+                    or observed < _close(day)
+                ):
+                    continue
+                matches = history[(history.fund_code == code) & (history.nav_date == day)]
+                if len(matches) != 1:
+                    continue
+                row = matches.iloc[0]
+                if (
+                    pd.Timestamp(row.observed_at).to_pydatetime() != observed
+                    or row.source != assumption["nav_source"]
+                    or not isinstance(row.source, str)
+                    or not row.source.strip()
+                    or Decimal(str(row.unit_nav)) != Decimal(str(nav["nav"]))
+                ):
+                    continue
+                output[code] = assumption
+            except (KeyError, TypeError, ValueError, ArithmeticError):
+                continue
+        for code, policy in self.settings.shadow_sell_policies.items():
+            try:
+                rows = history[
+                    (history.fund_code == code)
+                    & (history.nav_date <= cutoff.astimezone(SHANGHAI).date())
+                    & (history.observed_at <= cutoff)
+                ]
+                if rows.empty:
+                    continue
+                row = rows.sort_values("nav_date").iloc[-1]
+                observed = pd.Timestamp(row.observed_at).to_pydatetime()
+                if (
+                    row.nav_date != cutoff.astimezone(SHANGHAI).date()
+                    or observed < _close(row.nav_date)
+                    or row.source != policy["nav_source"]
+                ):
+                    continue
+                rules = self.funds[code].rules
+                sell_confirm = _offset(target, rules.confirmation_sessions, rules)
+                confirmed = sell_confirm - timedelta(days=policy["holding_days"])
+                if confirmed > cutoff.astimezone(SHANGHAI).date():
+                    continue
+                units = Decimal(str(policy["units"]))
+                nav = Decimal(str(row.unit_nav))
+                if not units.is_finite() or units <= 0 or not nav.is_finite() or nav <= 0:
+                    continue
+                with localcontext(ALLOCATION_CONTEXT):
+                    cost = units * nav
+                output[code] = dict(
+                    units=str(units),
+                    cost=str(cost),
+                    confirm_date=confirmed.isoformat(),
+                    available_date=confirmed.isoformat(),
+                    nav_observation=dict(
+                        fund_code=code,
+                        nav_date=row.nav_date.isoformat(),
+                        nav=str(nav),
+                        observed_at=observed.isoformat(),
+                    ),
+                    nav_source=row.source,
+                )
+            except (KeyError, TypeError, ValueError, ArithmeticError):
+                continue
+        return output
+
+    def _record_shadow_error(self, exc):
+        """记录当前影子错误并尽力追加本地异常事件。"""
+        self._shadow_error = f"{type(exc).__name__}: {exc}"
+        path = self.root / "shadow.sqlite3"
+        if path.is_file():
+            try:
+                with closing(sqlite3.connect(path, isolation_level=None)) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    marker = db.execute("SELECT value FROM shadow_meta WHERE key='kind'").fetchone()
+                    if marker != ("shadow-v1",):
+                        db.rollback()
+                        return
+                    db.execute(
+                        "CREATE TABLE IF NOT EXISTS shadow_live_events (id TEXT, status TEXT, detail TEXT, recorded_at TEXT)"
+                    )
+                    db.execute(
+                        "INSERT INTO shadow_live_events VALUES (?, ?, ?, ?)",
+                        ("session", "error", self._shadow_error, self.clock().isoformat()),
+                    )
+                    db.commit()
+            except sqlite3.Error:
+                pass
+
+    def _run_shadow(self, cycle, account_id, method_id):
+        """仅在冻结周期及有效截止内尝试各建议，逐项持久化异常。"""
+        config = cycle.get("shadow_config", {})
+        if not config.get("enabled") or self.clock() > datetime.fromisoformat(cycle["deadline"]):
+            return
+        from .shadow import ShadowStore, scenario_identity
+        from .shadow_advice import prepare
+
+        try:
+            store = ShadowStore(self.root / "shadow.sqlite3", clock=self.clock)
+            with closing(self.paper._connect()) as db:
+                state = self.paper._load(db, account_id)
+        except Exception as exc:
+            self._record_shadow_error(exc)
+            return
+        selected = [
+            a["intent"]
+            for a in state.get("advices", [])
+            if a["intent"]["execution_date"] == cycle["target_nav_date"]
+        ]
+        for intent in selected:
+            code = intent["fund_code"]
+            try:
+                identity = scenario_identity(account_id, intent["request_id"], config["version"])
+            except Exception as exc:
+                self._record_shadow_error(exc)
+                continue
+            try:
+                result = prepare(
+                    store,
+                    intent=intent,
+                    strategy_account=account_id,
+                    method_id=method_id,
+                    snapshot_path=cycle["snapshot"],
+                    snapshot_sha256=cycle["snapshot_sha256"],
+                    rules=cycle.get("fund_rules", {}).get(code, self.funds[code].rules),
+                    scenario_version=config["version"],
+                    buy_amount=config["buy_amounts"].get(code),
+                    sell_assumption=config["sell_assumptions"].get(code),
+                    live_session=self,
+                )
+                status, detail = result["status"], result["detail"]
+            except Exception as exc:
+                status, detail = "error", f"{type(exc).__name__}: {exc}"
+            try:
+                with closing(sqlite3.connect(store.path)) as db:
+                    db.execute(
+                        "CREATE TABLE IF NOT EXISTS shadow_live_events (id TEXT, status TEXT, detail TEXT, recorded_at TEXT)"
+                    )
+                    db.execute(
+                        "INSERT INTO shadow_live_events VALUES (?, ?, ?, ?)",
+                        (identity, status, detail, self.clock().isoformat()),
+                    )
+                    db.execute(
+                        "CREATE TABLE IF NOT EXISTS shadow_live_status (id TEXT PRIMARY KEY, account_id TEXT, fund_code TEXT, status TEXT, detail TEXT, updated_at TEXT, frozen_config TEXT)"
+                    )
+                    db.execute(
+                        """INSERT INTO shadow_live_status VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(id) DO UPDATE SET
+                       status=CASE WHEN shadow_live_status.status='submitted' THEN shadow_live_status.status ELSE excluded.status END,
+                       detail=CASE WHEN shadow_live_status.status='submitted' THEN shadow_live_status.detail ELSE excluded.detail END,
+                       updated_at=excluded.updated_at""",
+                        (
+                            identity,
+                            account_id,
+                            code,
+                            status,
+                            detail,
+                            self.clock().isoformat(),
+                            json.dumps(config, ensure_ascii=False, sort_keys=True),
+                        ),
+                    )
+                    db.commit()
+            except Exception as exc:
+                self._record_shadow_error(exc)
+
+    def _recover_existing_shadow_associations(self):
+        """只恢复已有订单对应的已验证建议，不创建新订单。"""
+        path = self.root / "shadow.sqlite3"
+        if not path.is_file():
+            return
+        try:
+            from .shadow import ShadowStore
+            from .shadow_advice import prepare
+
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                tables = {
+                    r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                }
+                if not {"shadow_advice", "requests"} <= tables:
+                    return
+                payloads = [
+                    json.loads(row[0])
+                    for row in db.execute(
+                        "SELECT a.payload FROM shadow_advice a JOIN requests r ON r.account=a.id AND r.request=a.id"
+                    )
+                ]
+            store = ShadowStore(path, clock=self.clock)
+            for payload in payloads:
+                try:
+                    prepare(store, **payload, live_session=self)
+                except Exception as exc:
+                    self._record_shadow_error(exc)
+        except Exception as exc:
+            self._record_shadow_error(exc)
+
+    def _advance_existing_shadow(self, history):
+        """只推进已存在的影子订单；缺失影子库时不创建。"""
+        path = self.root / "shadow.sqlite3"
+        if path.is_file():
+            try:
+                from .shadow import ShadowStore
+
+                ShadowStore(path, clock=self.clock).advance(self._paper_history(history))
+            except Exception as exc:
+                self._record_shadow_error(exc)
+
+    def _shadow_report(self, rows):
+        """只读列出影子场景假设、状态与账户，不接入主账户统计。"""
+        path = self.root / "shadow.sqlite3"
+        if not path.is_file():
+            return {"accounts": [], "scenarios": [], "error": getattr(self, "_shadow_error", None)}
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                db.execute("BEGIN")
+                marker = db.execute("SELECT value FROM shadow_meta WHERE key='kind'").fetchone()
+                if marker != ("shadow-v1",):
+                    raise ValueError("invalid shadow database")
+                tables = {
+                    r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                }
+                accounts = []
+                for account_id, raw in db.execute("SELECT id, state FROM accounts ORDER BY id"):
+                    try:
+                        state = json.loads(raw)
+                        if state.get("account_id") != account_id:
+                            raise ValueError("shadow account identity mismatch")
+                        accounts.append(PaperStore._report_state(state, rows, self.clock()))
+                    except Exception as exc:
+                        accounts.append(
+                            {
+                                "account_id": account_id,
+                                "error": f"{type(exc).__name__}: {exc}",
+                            }
+                        )
+                scenarios = []
+                if "shadow_live_status" in tables:
+                    scenarios = [
+                        dict(
+                            zip(
+                                (
+                                    "id",
+                                    "account_id",
+                                    "fund_code",
+                                    "status",
+                                    "detail",
+                                    "updated_at",
+                                    "frozen_config",
+                                ),
+                                row,
+                            )
+                        )
+                        for row in db.execute("SELECT * FROM shadow_live_status ORDER BY id")
+                    ]
+                if "shadow_advice" in tables:
+                    advice_rows = list(
+                        db.execute(
+                            "SELECT id, payload, status, detail, updated_at FROM shadow_advice"
+                        )
+                    )
+                    assumptions = {r[0]: json.loads(r[1]) for r in advice_rows}
+                    known = {row["id"]: row for row in scenarios}
+                    for identity, payload, status, detail, updated_at in advice_rows:
+                        if identity in known and status == "submitted":
+                            known[identity].update(
+                                status=status, detail=detail, updated_at=updated_at
+                            )
+                        if identity not in known:
+                            frozen = json.loads(payload)
+                            scenarios.append(
+                                dict(
+                                    id=identity,
+                                    account_id=frozen["strategy_account"],
+                                    fund_code=frozen["intent"]["fund_code"],
+                                    status=status,
+                                    detail=detail,
+                                    updated_at=updated_at,
+                                    frozen_config="{}",
+                                )
+                            )
+                else:
+                    assumptions = {}
+                for row in scenarios:
+                    row["assumptions"] = assumptions.get(row["id"])
+                    row["frozen_config"] = json.loads(row["frozen_config"])
+                return {
+                    "accounts": accounts,
+                    "scenarios": scenarios,
+                    "error": getattr(self, "_shadow_error", None),
+                }
+        except (sqlite3.Error, ValueError, OSError) as exc:
+            return {"accounts": [], "scenarios": [], "error": f"{type(exc).__name__}: {exc}"}
 
     def write_report(self, history, *, error=None):
         if history is None:
@@ -941,6 +1322,7 @@ class LiveSession:
             "cycle_status": self._cycle_status(),
             "warnings": list(dict.fromkeys(warnings)),
             "accounts": accounts,
+            "shadow": self._shadow_report(rows),
             "forecasts": forecasts,
             "prediction_scores": {**self.ledger.score(), "method_names": names},
             "market_data": []
