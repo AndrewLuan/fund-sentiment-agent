@@ -18,6 +18,7 @@ add_evidence 在同一锁内核对检索 UUID、结果序号、URL、原查询�
 证据保持兼容；内容仍由调用者显式提供，检索结果存在不能证明其正文已阅读。
 add_method 复用models.method_content_id固化方法文本身份；add_forecast 固化行情与显式舆情快照 ID，要求舆情所用证据
 已列入请求，_validate_forecast_sentiment 核对账本关联、CSV 与有效时间，不自动改写请求。
+直接引用证据的非空基金标签须包含预测基金；空列表保留为调用者未声明关联。
 add_forecast 可选 reject_late 在持锁追加前复核当前时钟，供有严格截止的批次使用。
 显式有界候选在追加前调用context_adjustment核验基线引用、步长与概率；通用旧方法沿用原输入。
 截止后完成确定性聚合可以使用，但前向预测的证据、标注和方法须在截止前可用。
@@ -529,6 +530,11 @@ class Ledger:
             for key in request.evidence_ids:
                 if key not in evidence:
                     raise ValueError(f"证据不存在：{key}")
+                if (
+                    evidence[key].related_funds
+                    and request.fund_code not in evidence[key].related_funds
+                ):
+                    raise ValueError("证据相关基金列表不包含预测基金")
                 if (
                     request.mode == "forward"
                     and max(evidence[key].observed_at, evidence[key].recorded_at)

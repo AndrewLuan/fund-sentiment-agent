@@ -4,9 +4,11 @@ fixtures 提供可控时钟、方法与 CSV；测试覆盖证据重复保留、�
 pending/结算/更正的追加语义、回放隔离和按日期等权评分。原始来源时间文字
 随证据保存，但不能绕过较晚获取或登记的信息截止检查。
 日期回归覆盖前向、回放与结算入口：拒绝日内/时区/空日期且不追加记录或归档快照。
+预测直接引用的证据若明确关联其他基金则拒绝；空标签与包含目标基金的标签继续允许。
 依赖 Ledger/Pydantic 与 pytest 的临时目录，所有写入限于测试目录。
 """
 
+import json
 from datetime import date, datetime, timezone
 from hashlib import sha256
 
@@ -73,6 +75,56 @@ def test_repeated_evidence_and_versioned_methods_are_preserved(setup):
     )
     assert new.method_id != old["method_id"]
     assert store.records("methods")[0]["files"]["method.md"] == "p=0.8"
+
+
+@pytest.mark.parametrize("mode", ["forward", "replay"])
+@pytest.mark.parametrize(
+    "funds,allowed", [([], True), (["000001", "000002"], True), (["000002"], False)]
+)
+def test_direct_evidence_fund_declaration_checked_before_forecast_write(
+    setup, mode, funds, allowed
+):
+    store, clock, _, snapshot, request = setup
+    source = store.add_evidence(
+        EvidenceInput(
+            url="https://example.com/evidence",
+            content="合成表达",
+            query="合成",
+            observed_at=clock[0],
+            related_funds=funds,
+        )
+    )
+    request = request.model_copy(update={"evidence_ids": [source.evidence_id], "mode": mode})
+    if allowed:
+        saved = store.add_forecast(request, snapshot=snapshot)
+        assert store.add_forecast(request, snapshot=snapshot) == saved
+    else:
+        with pytest.raises(ValueError, match="证据相关基金列表不包含预测基金"):
+            store.add_forecast(request, snapshot=snapshot)
+        assert store.records("predictions") == []
+        assert not (store.root / "snapshots").exists()
+
+
+def test_existing_forecast_retry_preserves_historical_conflicting_evidence(setup):
+    store, clock, _, snapshot, request = setup
+    source = store.add_evidence(
+        EvidenceInput(
+            url="https://example.com/legacy",
+            content="旧证据",
+            query="合成",
+            observed_at=clock[0],
+            related_funds=["000001"],
+        )
+    )
+    request = request.model_copy(update={"evidence_ids": [source.evidence_id]})
+    saved = store.add_forecast(request, snapshot=snapshot)
+    path = store.root / "evidence.jsonl"
+    legacy = json.loads(path.read_text())
+    legacy["related_funds"] = ["000002"]
+    path.write_text(json.dumps(legacy) + "\n")
+    original = (store.root / "predictions.jsonl").read_bytes()
+    assert store.add_forecast(request, snapshot=snapshot) == saved
+    assert (store.root / "predictions.jsonl").read_bytes() == original
 
 
 def test_future_information_rejected(setup):
