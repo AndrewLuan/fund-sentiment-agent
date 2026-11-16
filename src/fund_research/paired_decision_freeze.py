@@ -148,6 +148,22 @@ def build_cohort_draft(protocol, observations, arm_states, rule_parameters, *, a
         raise ValueError("both arm states required")
     if not isinstance(rule_parameters, dict) or set(rule_parameters) != {"baseline", "candidate"}:
         raise ValueError("both action rules required")
+    for arm, rule in rule_parameters.items():
+        if not isinstance(rule, dict):
+            raise ValueError("invalid action rule projection")
+        if "created" in rule and type(rule["created"]) is not bool:
+            raise ValueError("invalid action rule created flag")
+        if (
+            "durability_receipt" in rule
+            and rule["durability_receipt"] is not None
+            and not isinstance(rule["durability_receipt"], dict)
+        ):
+            raise ValueError("invalid action rule receipt")
+        rule_parameters[arm] = {
+            key: value
+            for key, value in rule.items()
+            if key not in ("created", "durability_receipt")
+        }
     input_identity = dict(
         protocol=config,
         observations=observations,

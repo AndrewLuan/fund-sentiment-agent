@@ -358,3 +358,38 @@ def test_unavailable_older_lot_is_skipped():
     state["lots"][1]["units"] = "7"
     result = draft(data)["funds"][0]["arms"]["candidate"]
     assert result["status"] == "blocked" and result["units_exact"] == "17"
+
+
+def test_real_rule_registration_projection_builds_same_draft(tmp_path):
+    from datetime import datetime, timezone
+
+    from fund_research.ledger import Ledger
+
+    ledger = Ledger(tmp_path, clock=lambda: datetime(2027, 1, 1, tzinfo=timezone.utc))
+    data = inputs()
+    for arm in ("baseline", "candidate"):
+        kwargs = dict(role=arm, buy_threshold=0.55, sell_threshold=0.45)
+        if arm == "candidate":
+            kwargs["min_net_profit_probability"] = 0.6
+        event = paired_action_registry.register(ledger, **kwargs)
+        assert event["created"] and event["durability_receipt"]
+        data[3][arm] = event
+        data[0][f"{arm}_action_rule"] = dict(
+            identity=event["rule_id"], sha256=event["event_sha256"]
+        )
+    first = draft(data)
+    assert all(
+        f["arms"]["baseline"]["action"] == f["arms"]["candidate"]["action"] == "buy"
+        for f in first["funds"]
+    )
+    assert (
+        first["identity_status"] == "caller_declared_unverified"
+        and not first["execution_authorized"]
+    )
+    for arm in ("baseline", "candidate"):
+        kwargs = dict(role=arm, buy_threshold=0.55, sell_threshold=0.45)
+        if arm == "candidate":
+            kwargs["min_net_profit_probability"] = 0.6
+        data[3][arm] = paired_action_registry.register(ledger, **kwargs)
+        assert not data[3][arm]["created"]
+    assert draft(data) == first
