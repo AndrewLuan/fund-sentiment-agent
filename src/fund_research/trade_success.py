@@ -7,10 +7,125 @@ summarize 接收调用方从同一数据库一致视图读取的账户状态和�
 """
 
 import hashlib
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 
 from . import daily_supervision, lot_feedback
-from .paper import _instant
+from .paper import ALLOCATION_CONTEXT, _instant
+
+
+def _pending_payment(buy_id, buy, state):
+    """严格核对当前 FIFO 分配，识别完整赎回且有款项待到账的买入批次。"""
+    try:
+        with localcontext(ALLOCATION_CONTEXT):
+            return _pending_payment_decimal(buy_id, buy, state)
+    except (KeyError, TypeError, ValueError, InvalidOperation, ArithmeticError, AttributeError):
+        return False
+
+
+def _pending_payment_decimal(buy_id, buy, state):
+    try:
+        if buy["status"] != "confirmed" or not buy.get("fund_code"):
+            return False
+        fund = buy["fund_code"]
+        lots = [lot for lot in state["lots"] if lot.get("buy_order_id") == buy_id]
+        if len(lots) != 1 or lots[0].get("fund_code") != fund:
+            return False
+        remaining, original = Decimal(str(lots[0]["units"])), Decimal(str(buy["units"]))
+        if not remaining.is_finite() or remaining != 0 or not original.is_finite() or original <= 0:
+            return False
+        left = original
+        unpaid = False
+        for order in state["orders"]:
+            if order.get("side") != "sell" or order.get("fund_code") != fund:
+                continue
+            status = order.get("status")
+            if status == "pending":
+                continue
+            if status not in ("executed", "awaiting_payment", "paid"):
+                return False
+            times = ["executed_recorded_at"]
+            if status in ("awaiting_payment", "paid"):
+                times.append("confirmed_recorded_at")
+            if status == "paid":
+                times.append("paid_recorded_at")
+            if any(not order.get(key) for key in times):
+                return False
+            moments = [_instant(order[key]) for key in times]
+            if moments != sorted(moments):
+                return False
+            allocations = order.get("allocations")
+            if not isinstance(allocations, list) or not allocations:
+                return False
+            if order.get("allocation_policy") != "fifo_decimal28_half_even_v1":
+                return False
+            order_left = Decimal(str(order["units"]))
+            fee_sum = net_sum = Decimal(0)
+            for allocation in allocations:
+                source = allocation.get("buy_order_id")
+                initial = allocation.get("initial_holding_id")
+                if (not isinstance(source, str) or not source) and (
+                    not isinstance(initial, str) or not initial
+                ):
+                    return False
+                if source and initial:
+                    return False
+                if source:
+                    candidates = [
+                        o
+                        for o in state["orders"]
+                        if o.get("order_id") == source
+                        and o.get("side") == "buy"
+                        and o.get("fund_code") == fund
+                        and o.get("status") == "confirmed"
+                    ]
+                    if len(candidates) != 1:
+                        return False
+                else:
+                    candidates = [
+                        lot
+                        for lot in state["lots"]
+                        if lot.get("initial_holding_id") == initial and lot.get("fund_code") == fund
+                    ]
+                    if len(candidates) != 1:
+                        return False
+                values = [
+                    Decimal(str(allocation[key]))
+                    for key in ("units_exact", "gross_exact", "fee_exact", "net_exact")
+                ]
+                if any(not value.is_finite() or value < 0 for value in values) or values[0] <= 0:
+                    return False
+                units, gross, fee, net = values
+                nav = Decimal(str(order["nav"]))
+                rate = Decimal(str(allocation["fee_rate"]))
+                if not nav.is_finite() or nav <= 0 or not rate.is_finite() or not 0 <= rate <= 1:
+                    return False
+                if units * nav != gross or gross * rate != fee or gross - fee != net:
+                    return False
+                if allocation.get("allocated_cost_exact") is not None:
+                    cost = Decimal(str(allocation["allocated_cost_exact"]))
+                    if not cost.is_finite() or cost < 0:
+                        return False
+                order_left -= units
+                if order_left < 0:
+                    return False
+                fee_sum += fee
+                net_sum += net
+                if source == buy_id:
+                    left -= units
+                    if left < 0:
+                        return False
+                    if status != "paid":
+                        unpaid = True
+            expected = [Decimal(str(order[key])) for key in ("units", "fee", "proceeds")]
+            if (
+                any(not x.is_finite() or x < 0 for x in expected)
+                or order_left != 0
+                or (fee_sum, net_sum) != tuple(expected[1:])
+            ):
+                return False
+        return unpaid and left == remaining
+    except (KeyError, TypeError, ValueError, InvalidOperation, ArithmeticError, AttributeError):
+        return False
 
 
 def summarize(account_id, records, current_state):
@@ -87,6 +202,9 @@ def summarize(account_id, records, current_state):
                         holding.add(buy_id)
                 except (KeyError, ValueError, InvalidOperation):
                     pass
+    pending_payment = {
+        buy_id for buy_id, buy in buys.items() if _pending_payment(buy_id, buy, current_state)
+    }
     completed = wins = 0
     missing = set(buys) - set(latest)
     stale = set()
@@ -105,7 +223,7 @@ def summarize(account_id, records, current_state):
 
     for buy_id, (_, record) in latest.items():
         snapshot_state = record["inputs"]["state"]
-        if buy_id in holding:
+        if buy_id in holding or buy_id in pending_payment:
             continue
         try:
             fund = buys[buy_id]["fund_code"]
@@ -163,12 +281,15 @@ def summarize(account_id, records, current_state):
         account_id=account_id,
         completed=completed,
         profitable=wins,
-        unresolved=len(buys) - completed - len(holding),
+        unresolved=len(buys) - completed - len(holding) - len(pending_payment),
+        pending_payment_count=len(pending_payment),
         holding_count=len(holding),
         missing_snapshot_count=len(missing),
         stale_snapshot_count=len(stale),
         threshold_met=(
-            len(buys) - completed - len(holding) == 0 and completed >= 20 and wins * 2 > completed
+            len(buys) - completed - len(holding) - len(pending_payment) == 0
+            and completed >= 20
+            and wins * 2 > completed
         ),
         captured_from=min(times).isoformat() if times else None,
         captured_to=max(times).isoformat() if times else None,
