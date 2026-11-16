@@ -26,6 +26,7 @@ def setup_auth(rig, monkeypatch):
     live.initialize()
     run, _, _ = setup_run(live, clock, monkeypatch)
     model = trade_model_publish.publish_live_candidate(live, run["run_id"], POLICY)
+    clock[0] += timedelta(microseconds=1)
     baseline = trade_baseline_registry.register_live_baseline(live, POLICY)
     content = protocol()
     content["start_at"] = "2027-01-03T00:00:00+00:00"
@@ -154,6 +155,23 @@ def test_model_persistence_upper_bound_must_precede_protocol(rig, monkeypatch):
 
     live, clock, _, _, content = setup_auth(rig, monkeypatch)
     path = live.ledger.root / "trade_model_registry_receipts.jsonl"
+    receipt = json.loads(path.read_text())
+    receipt["observed_at"] = clock[0].isoformat()
+    receipt["receipt_sha256"] = trade_research._digest(
+        {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+    )
+    path.write_text(json.dumps(receipt) + "\n")
+    with pytest.raises(ValueError, match="timing mismatch|baseline unavailable"):
+        auth.authenticate_paired_protocol(live, content["group"], POLICY, ["frequency"])
+
+
+def test_baseline_receipt_must_precede_protocol_prepare(rig, monkeypatch):
+    import json
+
+    from fund_research import trade_research
+
+    live, clock, _, _, content = setup_auth(rig, monkeypatch)
+    path = live.ledger.root / "trade_baseline_registry_receipts.jsonl"
     receipt = json.loads(path.read_text())
     receipt["observed_at"] = clock[0].isoformat()
     receipt["receipt_sha256"] = trade_research._digest(

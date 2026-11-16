@@ -94,7 +94,11 @@ def authenticate_paired_protocol(live_session, group, policy, expected_accounts)
             matches = [
                 b for b in baselines if b["baseline_id"] == content["baseline_method"]["identity"]
             ]
-            if len(matches) != 1 or matches[0]["baseline_verification"] != "verified":
+            if (
+                len(matches) != 1
+                or matches[0]["baseline_verification"] != "verified"
+                or not matches[0].get("durability_receipt")
+            ):
                 raise ValueError("baseline unavailable or unverified")
             baseline = matches[0]
             if (
@@ -106,6 +110,8 @@ def authenticate_paired_protocol(live_session, group, policy, expected_accounts)
                 or _instant(model["recorded_at"]) > _instant(event["recorded_at"])
                 or _instant(model_receipt["observed_at"]) >= _instant(event["recorded_at"])
                 or _instant(baseline["recorded_at"]) > _instant(event["recorded_at"])
+                or _instant(baseline["durability_receipt"]["observed_at"])
+                >= _instant(event["recorded_at"])
             ):
                 raise ValueError("baseline binding or timing mismatch")
             checked_loaded = trade_model_load.load_live_candidate(live_session, policy)
