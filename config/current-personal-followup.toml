@@ -1,0 +1,19 @@
+# 对已有候选追查原帖与基金对象，按来源分别留存。
+[scope]
+output = "data/research/current-personal-followup/"
+source = "data/research/current-personal-voices/"
+fund_codes = ["022653", "023520"]
+
+[budget]
+search_calls = 2
+open_positions = 4
+ordinary_http_requests = 2
+per_worker = "At most one search, two page positions and one ordinary HTTP read. Stop on authentication, CAPTCHA or WAF."
+http = "requests trust_env=False, allow_redirects=False, stream=True, retries=0, timeout=15, limit=1MiB; preserve full response bytes, status and encoding."
+
+[method]
+selection = "Use saved selected source, first identify stable original-post link from saved page or perform one targeted search if needed. Select only attributable original post or official product identity material. Preserve exact reason and reviewed source indices."
+dates = "Separate acquisition, explicit publication, modification, relative dates and search metadata. Do not infer a year from current page or nearby entries."
+identity = "Gold: distinguish 518880 ETF from 022653 link fund using saved product documents or official material. AI: distinguish 024874 from 023520 and verify shared index only when source supports it."
+transfer = "Before network save Unicode/quotes/newline round-trip receipt and freeze protocol/helper hashes. Immediately store full tool return under worker keys before disk conversion. Record all errors without silent retries."
+state = "Research directories only; no NAV API, model fitting, scoring, formal ledger, prediction, order, account, schedule, extra LLM or nested agent CLI. Retain any incidental market text and record its scope."
