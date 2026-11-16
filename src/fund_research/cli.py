@@ -421,6 +421,23 @@ def forward_signal_supervision(
     output(result)
 
 
+@app.command("forward-model-evaluation")
+@friendly_errors
+def forward_model_evaluation(
+    ctx: typer.Context,
+    account: Annotated[list[str], typer.Option("--account", help="策略账户，可重复指定")] = ...,
+    live_config: Path = Path("config/forward.json"),
+):
+    """只读展示日期等权前向模型开发评价。"""
+    from .trade_forward_evaluation_live import evaluate_live
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, account, read_only=True
+    ) as session:
+        result = evaluate_live(session, account)
+    output(result)
+
+
 def _check_research_accounts(session, run_id, account):
     from .trade_research import _read_runs
 

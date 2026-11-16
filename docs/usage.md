@@ -971,9 +971,9 @@ PYTHONPATH=src .venv/bin/python autoresearch/classic-261028-2237/run_current_coh
 
 ## 前向预测与模拟账户
 
-配置在 `config/forward.json`，基金为 003096、022653、023520；三个账户各以 100,000 元起始。20:30 运行 `.venv/bin/fund-research forward-cycle` 获取净值并登记频率预测及模拟订单；Codex 登记完整舆情预测后用 `.venv/bin/fund-research forward-apply METHOD_ID` 交接。`.venv/bin/fund-research forward-refresh` 更新净值、结算及估值，不生成新订单。2026-11-03 已启用每日 20:30 预测和 08:30、22:30 刷新的两个 Codex 任务，均为北京时间；休市只刷新，20:45 后不补造预测。操作细节见[前向运行 Skill](../.agents/skills/fund-research/references/forward.md)。
+配置在 `config/forward.json`，基金为 003096、022653、023520；三个账户各以 100,000 元起始。20:30 运行 `.venv/bin/fund-research forward-cycle` 获取净值并登记频率预测及模拟订单；Codex 登记完整舆情预测后用 `.venv/bin/fund-research forward-apply METHOD_ID` 交接。`.venv/bin/fund-research forward-refresh` 更新净值、结算及估值，不生成新订单。每日 20:30 预测和 08:30、22:30 刷新的两个 Codex 任务目前暂停；这些时间均为北京时间。休市只刷新，20:45 后不补造预测。操作细节见[前向运行 Skill](../.agents/skills/fund-research/references/forward.md)。
 
-本地只读看板可用 `.venv/bin/python -m streamlit run src/fund_research/dashboard.py --server.address 127.0.0.1 --server.port 8501 --server.headless true -- --report data/forward/report.json` 启动，每 30 秒读取报告，地址为 `http://127.0.0.1:8501`。它展示最新取得的官方日频净值，不是盘中实时报价；主机和 Codex 必须可运行才能执行计划任务。
+本地只读看板可用 `.venv/bin/python -m streamlit run src/fund_research/dashboard.py --server.address 127.0.0.1 --server.port 8501 --server.headless true -- --report data/forward/report.json` 启动，每 30 秒读取报告，地址为 `http://127.0.0.1:8501`。它展示数据源提供的日频净值；主机和 Codex 必须可运行才能执行计划任务。
 
 账户收益对照前逐基金列出最新净值所属日；缺失日期显示“未知”。下方行情时效表的获取时间对应各基金最新净值日期的记录，报告生成时间单独显示。页面只展示已取得数据的时间，不推断基金应在何时公布净值。
 
@@ -1076,3 +1076,11 @@ uv run fund-research forward-freeze-signal --account frequency --prediction-id <
 ```
 
 这两个命令由用户显式执行，使用既有配置及账户。信号截止后可读取已有 `frozen_history`；没有事前记录时返回错误。信号入口在推理前和写入前持周期锁核对模型和账户范围；推理在锁外执行。
+
+`forward-model-evaluation` 只读评价指定账户的冻结前向研究信号，按目标日期等权输出模型指标、训练基线及未完成、来源重叠和未知等排除数：
+
+```bash
+uv run fund-research forward-model-evaluation --account frequency --account sentiment
+```
+
+该结果是开发阶段模型观察；20 笔模拟交易净盈利提醒使用 `forward-trade-success` 的独立口径。
