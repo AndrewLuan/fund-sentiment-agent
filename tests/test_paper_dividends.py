@@ -155,6 +155,57 @@ def test_dividend_registration_uses_stable_decimal_context(scenario):
     assert registered["lot_entitlement"]["status"] == "known"
 
 
+def test_dividend_tracks_multiple_lots_after_fifo_sale(tmp_path):
+    now = [datetime(2026, 11, 3, 13, tzinfo=timezone.utc)]
+    store = PaperStore(tmp_path / "paper.db", clock=lambda: now[0])
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate="0",
+        redemption_fee_bands=[dict(fee_rate="0")],
+        confirmation_sessions=1,
+        redemption_available_sessions=1,
+        redemption_payment_sessions=2,
+    )
+    store.create_account("a", "A", 200, {"distribution_mode": "cash"})
+    first = store.submit_order("a", "buy-1", "f", "buy", "2026-11-04", rules, amount=100)
+    now[0] = datetime(2026, 11, 5, 13, tzinfo=timezone.utc)
+    history = [dict(fund_code="f", nav_date="2026-11-04", nav="1", observed_at=now[0].isoformat())]
+    store.advance(history)
+    second = store.submit_order("a", "buy-2", "f", "buy", "2026-11-06", rules, amount=100)
+    now[0] = datetime(2026, 11, 9, 13, tzinfo=timezone.utc)
+    history.append(
+        dict(fund_code="f", nav_date="2026-11-06", nav="2", observed_at=now[0].isoformat())
+    )
+    store.advance(history)
+    store.submit_order("a", "sell", "f", "sell", "2026-11-10", rules, units=120)
+    now[0] = datetime(2026, 11, 11, 13, tzinfo=timezone.utc)
+    history.append(
+        dict(fund_code="f", nav_date="2026-11-10", nav="1", observed_at=now[0].isoformat())
+    )
+    store.advance(history)
+    event = dict(
+        event_id="multi-lot",
+        fund_code="f",
+        source_url="https://example.org/announcement.pdf",
+        source_sha256="a" * 64,
+        observed_at=now[0].isoformat(),
+        record_date="2026-11-11",
+        ex_date="2026-11-12",
+        payment_date="2026-11-13",
+        amount_per_unit="0.1",
+        entitlement_basis="confirmation_date_no_share_conversions",
+        payment_basis="simulated_payment_date_close",
+        rounding_basis="exact_decimal_no_channel_rounding",
+    )
+    registered = store.register_cash_dividend("a", event)
+    assert registered["entitlement"]["units_exact"] == "30"
+    assert registered["lot_entitlement"]["lots"] == [
+        {"buy_order_id": second["order_id"], "units_exact": "30"}
+    ]
+    assert first["order_id"] != second["order_id"]
+    assert registered["amount_exact"] == "3.0"
+
+
 @pytest.mark.parametrize(
     "change",
     [
