@@ -248,3 +248,37 @@ def test_share_conversion_coverage_required():
         in lot_feedback(state, "b", NOW, "2026-11-10", NAV, missing)["reasons"]
     )
     assert lot_feedback(state, "b", NOW, "2026-11-10", NAV, COVER)["final_profit_exact"] == "17.8"
+
+
+def test_provisional_price_observation_without_event_coverage():
+    key = "provisional_price_profit_before_distributions_conversions_future_exit_fees_exact"
+    state = ledger()
+    result = lot_feedback(state, "b", NOW, "2026-11-10", NAV, None)
+    assert result[key] == "18.52"  # 60 * 1.2 + 47.52 - 101
+    assert result["provisional_price_direction"] == "positive"
+    assert result["final_profit_exact"] is None
+    assert "event_coverage_unknown" in result["reasons"]
+    assert lot_feedback(state, "b", NOW, "2026-11-10", None, None)[key] is None
+    early = dict(NAV, observed_at="2026-11-10T06:00:00+00:00")
+    assert lot_feedback(state, "b", NOW, "2026-11-10", early, None)[key] is None
+    state["orders"][1]["allocations"][0]["fee_exact"] = "1"
+    assert (
+        lot_feedback(state, "b", NOW, "2026-11-10", NAV, None)["provisional_price_direction"]
+        == "unknown"
+    )
+    state = ledger()
+    state["lots"][0].pop("initial_cost_exact")
+    assert lot_feedback(state, "b", NOW, "2026-11-10", NAV, None)[key] is None
+    state = ledger()
+    assert (
+        lot_feedback(
+            state, "b", NOW, "2026-11-10", dict(NAV, nav="0.8913333333333333333333333333"), None
+        )["provisional_price_direction"]
+        == "zero"
+    )
+    assert (
+        lot_feedback(state, "b", NOW, "2026-11-10", dict(NAV, nav="0.5"), None)[
+            "provisional_price_direction"
+        ]
+        == "negative"
+    )

@@ -3,13 +3,14 @@
 lot_feedback 接收 PaperStore 账户状态快照、买入订单 ID、快照获取时间、净值记录和
 调用者提供的现金分红和份额折算覆盖声明；返回各项金额、订单和事件依据，以及未知原因。计算复用
 paper 的 Decimal 上下文和时间解析；它不读写账户、不回溯重建过去的账本，也不验证
-外部覆盖声明的真实性。调用方负责提供实际获取的当前快照及证明。
+外部覆盖声明的真实性。暂定价格观察仅使用净值、已知赎回净额和成本，
+分红、折算及剩余份额未来赎回费用仍需核实，不参与最终胜率。
 """
 
 from datetime import timedelta, timezone
 from decimal import Decimal, localcontext
 
-from .paper import ALLOCATION_CONTEXT, _day, _instant
+from .paper import ALLOCATION_CONTEXT, _close, _day, _instant
 
 
 def lot_feedback(state, buy_order_id, snapshot_at, valuation_date, nav, coverage):
@@ -43,6 +44,8 @@ def lot_feedback(state, buy_order_id, snapshot_at, valuation_date, nav, coverage
         "sales": [],
         "dividends": [],
         "reasons": [],
+        "provisional_price_profit_before_distributions_conversions_future_exit_fees_exact": None,
+        "provisional_price_direction": "unknown",
         "estimated_profit_before_exit_fee_exact": None,
         "final_profit_exact": None,
     }
@@ -177,6 +180,7 @@ def lot_feedback(state, buy_order_id, snapshot_at, valuation_date, nav, coverage
         result["sale_net_exact"] = str(sold)
         result["sale_receivable_exact"] = str(receivable)
         result["sale_paid_exact"] = str(paid)
+        price_reasons = list(reasons)
         distributions = Decimal(0)
         dividend_unpaid = False
         for dividend in state.get("cash_dividends", []):
@@ -255,6 +259,7 @@ def lot_feedback(state, buy_order_id, snapshot_at, valuation_date, nav, coverage
                 reasons.append("share_conversion_unverified")
             if coverage.get("share_conversion_unhandled") is not False:
                 reasons.append("share_conversion_unhandled_or_unknown")
+        nav_reason_start = len(reasons)
         value = None
         if remaining == 0:
             value = Decimal(0)
@@ -265,6 +270,7 @@ def lot_feedback(state, buy_order_id, snapshot_at, valuation_date, nav, coverage
         elif (
             nav.get("fund_code") != fund
             or _instant(nav["observed_at"]) > now
+            or _instant(nav["observed_at"]) < _close(valuation_day)
             or _day(nav["nav_date"]) != valuation_day
             or valuation_day < _day(buy["execution_date"])
             or _day(nav["nav_date"])
@@ -279,6 +285,15 @@ def lot_feedback(state, buy_order_id, snapshot_at, valuation_date, nav, coverage
                 value = remaining * price
                 result["nav"] = dict(nav)
         result["market_value_exact"] = str(value) if value is not None else None
+        price_reasons.extend(reasons[nav_reason_start:])
+        if not price_reasons and value is not None and cost_value is not None:
+            price_profit = value + sold - Decimal(cost_value)
+            result[
+                "provisional_price_profit_before_distributions_conversions_future_exit_fees_exact"
+            ] = str(price_profit)
+            result["provisional_price_direction"] = (
+                "positive" if price_profit > 0 else "negative" if price_profit < 0 else "zero"
+            )
         if not reasons and value is not None:
             profit = str(value + sold + distributions - Decimal(cost_value))
             if remaining:
