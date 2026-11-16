@@ -1,0 +1,29 @@
+# 小批次发现可核验日期的投资者表达；保留无合格来源的结果。
+[scope]
+fund_codes = ["003096", "022653", "023520"]
+output = "data/research/dated-investor-discovery/"
+purpose = "Find dated first-person fund investor action and outlook material for future source research."
+research_role = "Discovery and source qualification; previously viewed dates remain development_reuse."
+
+[budget]
+search_calls = 2
+open_positions = 4
+ordinary_http_requests = 2
+per_worker = "One search, at most two opened page positions and one ordinary HTTP request; preserve unused budget."
+http = "requests trust_env=False, allow_redirects=False, stream=True, retries=0, timeout=15, maximum 1MiB; stop on authentication, WAF or CAPTCHA."
+
+[[workers]]
+name = "fund_action"
+query = "基金 今天 买入 卖出 投资记录"
+
+[[workers]]
+name = "asset_outlook"
+query = "黄金 医药 人工智能 基金 投资者 持有 观点"
+
+[method]
+search = "Use system2_search_query once per worker with recency=30 and response_length=long, domains omitted; save full actual return and parameters."
+selection = "Read search fragments in order until finding up to two relevant individually authored fund investment actions or outlooks with explicit full date 2025-01-01 through 2026-11-16. If fewer, read all and preserve missing positions. Open selected original pages; do not substitute a later source after a failed page."
+scope = "Keep action, outlook, hypothetical case, repost and media attribution separate. Check complete original date, author, asset, horizon, condition, editing and original page range. Search dates do not establish source dates."
+transfer = "Before first call freeze protocol/helper hashes and verify Unicode/quotes/newline transfer. Store actual tool envelope under worker-specific key before disk conversion. Keep all failures and duplicate appearances."
+exposure = "Retain incidental prices, NAVs or historical outcomes contained in returned source; record exposure. No dedicated NAV API or score."
+state = "Research directories only; no fitting, forecast, formal ledger, account, order, schedule, extra LLM or nested agent CLI."
