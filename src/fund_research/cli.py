@@ -23,6 +23,7 @@ compare-forecasts 读取固定报告，在同组共同案例上比较两个方�
 --expected-panel读取显式基金日期清单并保存其字节哈希，比较结果保留双侧缺失及完整日期评分。
 evaluation-plan按真实时钟登记事前计划；evaluation-review从同锁账本及归档评审预定规则，
 完整准时面板与来源一致性分别检查，输出保持只读，采用规则命中也不产生模拟订单。
+collection-plan/review 固定采集范围并记录审阅；collection-compare 只读核对预测截止。
 resolve_sentiment 合并同方法及同特征集的账本快照，避免不同列被 concat 静默补空。
 probability-report 复用同一开发案例校验，按固定概率箱检查置信程度及常数概率参照，
 只输出诊断和输入文件哈希，不改写实验排名、模型概率或历史成绩。
@@ -66,6 +67,7 @@ from hashlib import sha256
 from io import BytesIO, StringIO
 from pathlib import Path
 from typing import Annotated
+from uuid import UUID
 
 import pandas as pd
 import typer
@@ -260,6 +262,7 @@ def forward_register_dividend(
 @friendly_errors
 def schema(kind: str):
     """输出研究请求、现金分红选择或公告输入的 JSON Schema。"""
+    from .collection_review import CollectionPlanInput, CollectionReviewInput
     from .fund_risk import FundRiskRequest
     from .paper import CashDistributionElection, CashDividend
 
@@ -273,6 +276,8 @@ def schema(kind: str):
         "annotation": AnnotationInput,
         "sentiment": SnapshotInput,
         "evaluation-plan": EvaluationPlanInput,
+        "collection-plan": CollectionPlanInput,
+        "collection-review": CollectionReviewInput,
     }
     if kind not in models:
         raise ValueError(f"kind 必须是 {', '.join(models)}")
@@ -1172,6 +1177,33 @@ def evaluation_plan(ctx: typer.Context, plan_file: Path):
 def evaluation_review(ctx: typer.Context, plan_id: str):
     """核对已登记计划及本地来源，按当前最新结算评审声明条件。"""
     output(ledger(ctx).evaluation_review(plan_id))
+
+
+@app.command("collection-plan")
+@friendly_errors
+def collection_plan(ctx: typer.Context, plan_file: Path):
+    """按已登记的评价计划固定采集范围。"""
+    from .collection_review import CollectionPlanInput
+
+    request = CollectionPlanInput.model_validate(read_json(plan_file))
+    output(ledger(ctx).add_collection_plan(request).model_dump(mode="json"))
+
+
+@app.command("collection-review")
+@friendly_errors
+def collection_review(ctx: typer.Context, review_file: Path):
+    """登记指定范围的审阅与逐基金观点。"""
+    from .collection_review import CollectionReviewInput
+
+    request = CollectionReviewInput.model_validate(read_json(review_file))
+    output(ledger(ctx).add_collection_review(request).model_dump(mode="json"))
+
+
+@app.command("collection-compare")
+@friendly_errors
+def collection_compare(ctx: typer.Context, review_id: UUID, prediction_id: str):
+    """检查已登记预测与审阅计划的对齐情况。"""
+    output(ledger(ctx).compare_collection_forecast(review_id, prediction_id))
 
 
 @app.command("case-report")

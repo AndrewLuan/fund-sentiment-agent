@@ -36,6 +36,7 @@ CLI 调用本模块；models 定义领域约束，market 生成规范历史行�
 本地文件锁要求使用同一数据根目录；它不提供远端多主写入支持。
 add_evaluation_plan/evaluation_review复用evaluation_plan完成事前登记和只读规则评审，
 计划沿用同一锁、jsonlines及flush/fsync追加；相同内容返回原登记，规则满足后仍保留方法。
+采集计划与覆盖审阅通过collection_review复用同锁追加账本；只读比较检查预测对齐。
 """
 
 import os
@@ -146,6 +147,8 @@ class Ledger:
             "annotations",
             "sentiment_snapshots",
             "evaluation_plans",
+            "collection_plans",
+            "collection_reviews",
         }:
             raise ValueError("未知账本类型")
         with self.lock:
@@ -156,6 +159,24 @@ class Ledger:
         from .evaluation_plan import register_plan
 
         return register_plan(self, request)
+
+    def add_collection_plan(self, request):
+        """按评价计划预先冻结逐基金日采集范围。"""
+        from .collection_review import register_collection_plan
+
+        return register_collection_plan(self, request)
+
+    def add_collection_review(self, request):
+        """追加逐基金日的来源审阅声明及校验结果。"""
+        from .collection_review import register_collection_review
+
+        return register_collection_review(self, request)
+
+    def compare_collection_forecast(self, review_id, prediction_id):
+        """只读核对覆盖审阅和已登记预测。"""
+        from .collection_review import compare_collection_forecast
+
+        return compare_collection_forecast(self, review_id, prediction_id)
 
     def evaluation_review(self, plan_id: str) -> dict:
         """在同一读取边界核查计划并评审最新结算。"""

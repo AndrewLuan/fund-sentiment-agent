@@ -1010,3 +1010,13 @@ PYTHONPATH=src .venv/bin/python autoresearch/classic-261028-2237/run_current_coh
 `PaperStore.register_cash_dividend` 可为显式配置现金分红的研究账户登记核验后的公告与份额，再由 `advance` 推进应收和模拟到账。`register_cash_dividend_batch` 将多个账户的登记放入同一事务，任一失败全部回滚。接口字段、截止时间和旧净值保护见上述设计。
 
 对三个已有前向账户，先用 `forward-distribution-status` 检查原政策哈希和选择；`schema cash-election` 给出选择JSON格式，`forward-elect-cash PATH` 保存一次性、生效日15:00前的现金分红选择。`schema cash-dividend` 给出公告格式，核验原件后用 `forward-register-dividend PATH` 原子登记三个账户，后续 `forward-refresh` 推进应收与模拟到账。这些显式入口不下载公告、生成订单或改写初始政策；错误数据库路径不创建空库。[完整说明](paper-events.md#旧账户选择与前向登记)列出范围及重试行为。三个前向模拟账户已于2026-11-07登记11月9日起的现金分红选择，原政策、资金、订单及历史曲线保持不变，详见[方案与执行证据](forward-distribution-rules.md#本次执行结果)。
+
+## 记录前向采集覆盖
+
+`schema collection-plan` 和 `schema collection-review` 输出输入结构。先登记评价计划和采集方法，采集方法文件应写明查询范围、预算、语义与基金关联的判断规则；然后在评价开始前通过 `collection-plan PLAN.json` 固定一个基金目标日、信息截止及有序查询槽位。每个槽位填写实际查询和审阅结果位置上限；不同槽位可以使用相同查询。计划不启动搜索。
+
+按计划采集时，`search-run` 使用同一采集方法 ID 登记每次实际调用。审阅者通过 `collection-review REVIEW.json` 指定已完成的槽位、检索 ID、实际审阅的零基结果序号、观点标注、原句、基金关系依据，以及完成声明或缺口。审阅须在计划的信息截止前登记。相同 URL 的不同结果位置和独立证据均保留；一个证据的多个标注版本只能选择一个。前向材料发布时间可未知，获取及登记时间仍须满足截止。
+
+结果中的 `views_present` 表示已选择观点，`reviewed_no_views` 表示声明完成的范围通过检查且无选中观点，`incomplete` 表示范围不足且无选中观点。`coverage_complete` 独立显示范围是否完成，因此有观点仍可能覆盖不足。完成范围由事先登记的槽位、结果上限、实际检索状态及审阅声明共同限定；程序无法认证人工审阅、网页真实性、作者身份或语义判断，也不推断全网观点比例。后续材料继续按真实时间登记；当前入口只接受截止前的审阅，不回写旧记录。
+
+预测登记后可执行 `collection-compare REVIEW_UUID PREDICTION_ID`，检查计划位置、候选方法、截止、审阅时序与观点证据 ID 包含关系。此结果用于检查记录是否对齐；标注或快照是否实际参与预测计算须另行核对。三项入口使用 `--data-dir` 选择账本，不自动生成预测、特征或订单。

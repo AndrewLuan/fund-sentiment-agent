@@ -1,0 +1,276 @@
+"""合成验证前向采集范围、时间和预测对齐；真实账本与网络均不参与。
+
+使用 Ledger 临时账本、注入时钟和独立基金日期，覆盖重复搜索结果、未知发布时间、
+不完整审阅、证据及关系时间、过期登记及预测共同截止；CLI 使用相同账本接口。
+"""
+
+import json
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+
+import pandas as pd
+import pytest
+from typer.testing import CliRunner
+
+from fund_research.cli import app
+from fund_research.collection_review import CollectionPlanInput, CollectionReviewInput
+from fund_research.evaluation_plan import EvaluationPlanInput
+from fund_research.ledger import Ledger
+from fund_research.models import EvidenceInput, ForecastInput, SearchRunInput
+from fund_research.sentiment import AnnotationInput
+
+BASE = datetime(2026, 1, 5, 10, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def context(tmp_path):
+    clock = [BASE]
+    store = Ledger(tmp_path / "ledger", clock=lambda: clock[0])
+    candidate = store.add_method(name="candidate", hypothesis="测试", files={"method": "candidate"})
+    reference = store.add_method(name="baseline", hypothesis="测试", files={"method": "baseline"})
+    collection = store.add_method(
+        name="collection", hypothesis="测试", files={"protocol": "固定范围及关系规则"}
+    )
+    annotation = store.add_method(name="annotation", hypothesis="测试", files={"method": "human"})
+    parent = store.add_evaluation_plan(
+        EvaluationPlanInput(
+            name="评价",
+            hypothesis="测试",
+            candidate_method_id=candidate.method_id,
+            reference_method_id=reference.method_id,
+            starts_at=BASE + timedelta(minutes=10),
+            expected_panel=[
+                {
+                    "fund_code": "003096",
+                    "base_nav_date": "2026-01-05",
+                    "target_nav_date": "2026-01-06",
+                    "deadline": BASE + timedelta(hours=3),
+                }
+            ],
+            minimum_brier_improvement=0.01,
+        )
+    )
+    req = CollectionPlanInput(
+        evaluation_plan_id=parent.plan_id,
+        fund_code="003096",
+        target_nav_date="2026-01-06",
+        information_cutoff=BASE + timedelta(hours=2),
+        collection_method_id=collection.method_id,
+        slots=[
+            {"slot": "a", "query": "市场观点", "max_results": 2},
+            {"slot": "b", "query": "市场观点", "max_results": 1},
+        ],
+    )
+    plan = store.add_collection_plan(req)
+    clock[0] = BASE + timedelta(minutes=20)
+
+    def run(outcome="completed"):
+        return store.add_search_run(
+            SearchRunInput(
+                provider="test",
+                query="市场观点",
+                method_id=collection.method_id,
+                started_at=clock[0],
+                completed_at=clock[0],
+                outcome=outcome,
+                error="失败" if outcome != "completed" else None,
+                results=[]
+                if outcome == "failed"
+                else [
+                    {"url": "https://example.org/post", "title": "一"},
+                    {"url": "https://example.org/post", "title": "二"},
+                ],
+                raw_response="完整合成返回",
+            )
+        )
+
+    runs = [run(), run()]
+
+    def make_view(index):
+        item = store.add_evidence(
+            EvidenceInput(
+                url="https://example.org/post",
+                content="我考虑买入",
+                query="市场观点",
+                observed_at=clock[0],
+                search_run_id=runs[0].search_run_id,
+                search_result_index=index,
+                related_funds=["003096"],
+            )
+        )
+        label = store.add_annotation(
+            AnnotationInput(
+                evidence_id=item.evidence_id,
+                fund_code="003096",
+                method_id=annotation.method_id,
+                polarity=0.4,
+                panic_level=None,
+                relevance=0.5,
+                rationale="观点测试",
+            )
+        )
+        return {
+            "annotation_id": label.annotation_id,
+            "relation_kind": "direct",
+            "relation_evidence_id": item.evidence_id,
+            "relation_reason": "合成直接关系",
+            "quote": "考虑买入",
+        }, item
+
+    return store, clock, plan, parent, candidate, runs, make_view, tmp_path
+
+
+def request(plan, runs, *, views=(), complete=True, indices=(0, 1)):
+    return CollectionReviewInput(
+        collection_plan_id=plan.collection_plan_id,
+        reviewed_slots=[
+            {
+                "slot": "a",
+                "search_run_id": runs[0].search_run_id,
+                "reviewed_indices": list(indices),
+            },
+            {"slot": "b", "search_run_id": runs[1].search_run_id, "reviewed_indices": [0]},
+        ],
+        views=list(views),
+        review_complete=complete,
+        gaps=[] if complete else ["部分页面不可访问"],
+    )
+
+
+def test_complete_no_views_and_incomplete_are_distinct(context):
+    store, _, plan, _, _, runs, _, _ = context
+    complete = store.add_collection_review(request(plan, runs))
+    assert complete.status == "reviewed_no_views" and complete.coverage_complete
+    incomplete = store.add_collection_review(request(plan, runs, complete=False))
+    assert incomplete.status == "incomplete" and not incomplete.coverage_complete
+    short = store.add_collection_review(request(plan, runs, indices=(0,)))
+    assert short.status == "incomplete" and not short.coverage_complete
+
+
+def test_repeated_urls_and_unknown_publication_are_retained(context):
+    store, _, plan, _, _, runs, make_view, _ = context
+    first, source1 = make_view(0)
+    second, source2 = make_view(1)
+    review = store.add_collection_review(request(plan, runs, views=[first, second], complete=False))
+    assert review.status == "views_present" and not review.coverage_complete
+    assert len(review.views) == 2 and source1.published_at is None and source2.published_at is None
+    assert source1.evidence_id != source2.evidence_id
+
+
+def test_rejects_unreviewed_view_and_after_cutoff(context):
+    store, clock, plan, _, _, runs, make_view, _ = context
+    view, _ = make_view(1)
+    with pytest.raises(ValueError, match="已审阅"):
+        store.add_collection_review(request(plan, runs, views=[view], indices=(0,)))
+    clock[0] = plan.information_cutoff + timedelta(seconds=1)
+    with pytest.raises(ValueError, match="截止前"):
+        store.add_collection_review(request(plan, runs))
+
+
+def test_rejects_search_with_unregistered_protocol(context):
+    store, clock, plan, _, _, runs, _, _ = context
+    wrong = store.add_search_run(
+        SearchRunInput(
+            provider="test",
+            query="市场观点",
+            started_at=clock[0],
+            completed_at=clock[0],
+            outcome="completed",
+            results=[],
+            raw_response="结果为空",
+        )
+    )
+    with pytest.raises(ValueError, match="检索方法"):
+        store.add_collection_review(request(plan, [wrong, runs[1]], indices=()))
+
+
+def test_future_relation_evidence_is_rejected(context):
+    store, clock, plan, _, _, runs, make_view, _ = context
+    view, _ = make_view(0)
+    original = clock[0]
+    clock[0] += timedelta(minutes=1)
+    later = store.add_evidence(
+        EvidenceInput(
+            url="https://example.org/relation", content="依据", query="依据", observed_at=clock[0]
+        )
+    )
+    view["relation_evidence_id"] = later.evidence_id
+    clock[0] = original
+    with pytest.raises(ValueError, match="审阅前可用"):
+        store.add_collection_review(request(plan, runs, views=[view]))
+
+
+def test_empty_results_can_finish_declared_slot(context):
+    store, clock, plan, _, _, runs, _, _ = context
+    empty = store.add_search_run(
+        SearchRunInput(
+            provider="test",
+            query="市场观点",
+            started_at=clock[0],
+            completed_at=clock[0],
+            outcome="completed",
+            results=[],
+            raw_response="没有搜索结果",
+            method_id=plan.collection_method_id,
+        )
+    )
+    result = store.add_collection_review(request(plan, [empty, runs[1]], indices=()))
+    assert result.status == "reviewed_no_views" and result.coverage_complete
+
+
+def test_new_plan_cannot_be_created_after_start(context):
+    store, _, plan, _, _, _, _, _ = context
+    changed = plan.model_dump(exclude={"collection_plan_id", "recorded_at"})
+    changed["slots"][0]["query"] = "临时改动的查询"
+    with pytest.raises(ValueError, match="评价开始前"):
+        store.add_collection_plan(CollectionPlanInput.model_validate(changed))
+
+
+@pytest.mark.parametrize("offset, aligned", [(0, True), (1, False)])
+def test_forecast_alignment(context, offset, aligned):
+    store, clock, plan, parent, candidate, runs, make_view, tmp_path = context
+    view, source = make_view(0)
+    review = store.add_collection_review(request(plan, runs, views=[view]))
+    clock[0] = plan.information_cutoff + timedelta(seconds=offset)
+    path = tmp_path / "history.csv"
+    pd.DataFrame(
+        [
+            {
+                "fund_code": "003096",
+                "nav_date": "2026-01-05",
+                "unit_nav": 1.0,
+                "observed_at": BASE.isoformat(),
+                "source": "synthetic",
+            }
+        ]
+    ).to_csv(path, index=False)
+    prediction = store.add_forecast(
+        ForecastInput(
+            **parent.expected_panel[0].model_dump(),
+            information_cutoff=plan.information_cutoff + timedelta(seconds=offset),
+            method_id=candidate.method_id,
+            evidence_ids=[source.evidence_id],
+            p_up=0.5,
+            data_snapshot_sha256=sha256(path.read_bytes()).hexdigest(),
+            rationale="合成",
+            mode="forward",
+        ),
+        snapshot=path,
+    )
+    result = store.compare_collection_forecast(review.review_id, prediction.prediction_id)
+    assert result["aligned"] is aligned
+    assert result["checks"]["information_cutoff"] is aligned
+    assert "不证明标注" in result["scope"]
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(store.root),
+            "collection-compare",
+            str(review.review_id),
+            prediction.prediction_id,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["aligned"] is aligned
