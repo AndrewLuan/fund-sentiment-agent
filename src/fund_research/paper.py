@@ -19,6 +19,11 @@ register_cash_dividend_batch 复用单账户核心，全部账户登记同一公
 CashDividend 仅接受调用者已核验的公告身份、精确金额和显式模拟口径；不下载或认证公告，
 也不支持公告更正、再投资和折算。缺少除息后净值时报告不计算总权益。
 收益记录在权益或已取得的共同净值日期变化时追加，现金策略的零收益也保留日期。
+AdviceIntent 与 record_advice_batch 将策略意图保存在对应账户状态中；resolve_advice
+记录执行结果并在 SQLite 同一事务中核对订单请求身份。已记录意图及结果幂等重试，
+find_order_by_request 支持提交订单后、记录结果前中断的恢复；旧账户缺字段按空列表读取。
+reconcile_advices 不依赖行情，在本地事务中恢复订单关联和已过截止的意图；advance
+同样执行该校验，重复调用不生成订单或改写已完成结果。
 """
 
 from __future__ import annotations
@@ -35,7 +40,7 @@ from typing import Annotated, Literal
 
 import exchange_calendars as xcals
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictFloat, model_validator
 
 D = Decimal
 
@@ -70,6 +75,19 @@ class FundRules(BaseModel):
             raise ValueError("payment precedes confirmation")
         xcals.get_calendar(self.calendar)
         return self
+
+
+class AdviceIntent(BaseModel):
+    """一个账户、基金与目标日上的策略意图；金额由执行时的账户约束确定。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    request_id: str = Field(pattern=r"^\S+$")
+    fund_code: str = Field(pattern=r"^\S+$")
+    prediction_id: str = Field(pattern=r"^\S+$")
+    execution_date: date
+    deadline: AwareDatetime
+    probability: StrictFloat = Field(ge=0, le=1, allow_inf_nan=False)
+    action: Literal["buy", "sell", "hold"]
 
 
 class CashDividend(BaseModel):
@@ -229,6 +247,183 @@ class PaperStore:
         with closing(self._connect()) as db:
             return [row[0] for row in db.execute("SELECT id FROM accounts ORDER BY id")]
 
+    def record_advice_batch(self, account_id, intents):
+        """在一个事务内冻结本轮全部意图；请求身份冲突会整批回滚。"""
+        parsed = [AdviceIntent.model_validate(item) for item in intents]
+        if len({item.request_id for item in parsed}) != len(parsed):
+            raise ValueError("duplicate advice request identity")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = _instant(self.clock())
+            state = self._load(db, account_id)
+            records = state.setdefault("advices", [])
+            indexed = {row["intent"]["request_id"]: row for row in records}
+            if len(indexed) != len(records):
+                raise ValueError("duplicate stored advice identity")
+            changed = False
+            for intent in parsed:
+                payload = intent.model_dump(mode="json")
+                prior = indexed.get(intent.request_id)
+                if prior is not None:
+                    if prior["intent"] != payload:
+                        raise ValueError("advice identity reused with different intent")
+                    continue
+                row = {
+                    "intent": payload,
+                    "recorded_at": now.isoformat(),
+                    "status": "pending",
+                    "result": None,
+                }
+                records.append(row)
+                indexed[intent.request_id] = row
+                changed = True
+            changed = self._reconcile_advice_state(db, state, now) or changed
+            if changed:
+                self._save(db, state)
+            db.commit()
+            return {item.request_id: indexed[item.request_id] for item in parsed}
+
+    def find_order_by_request(self, account_id, request_id):
+        """只读查找订单幂等键，用于恢复已提交但结果尚未记录的意图。"""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            row = db.execute(
+                "SELECT order_id FROM requests WHERE account=? AND request=?",
+                (account_id, request_id),
+            ).fetchone()
+            if row is None:
+                return None
+            state = self._load(db, account_id)
+            matches = [item for item in state["orders"] if item["order_id"] == row[0]]
+            if len(matches) != 1:
+                raise ValueError("order request points to a missing or duplicate order")
+            return matches[0]
+
+    def resolve_advice(self, account_id, request_id, *, status, reason, order_id=None):
+        """记录意图处理结果；订单结果必须与现有请求和意图一致。"""
+        if (
+            status not in {"submitted", "blocked", "hold"}
+            or not isinstance(reason, str)
+            or not reason.strip()
+        ):
+            raise ValueError("invalid advice outcome")
+        if (status == "submitted") != (order_id is not None):
+            raise ValueError("submitted advice requires an order identity")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = _instant(self.clock()).isoformat()
+            state = self._load(db, account_id)
+            matches = [
+                a for a in state.get("advices", []) if a["intent"]["request_id"] == request_id
+            ]
+            if len(matches) != 1:
+                raise ValueError("advice request must identify one intent")
+            advice = matches[0]
+            intent = AdviceIntent.model_validate(advice["intent"])
+            if status == "submitted":
+                request_row = db.execute(
+                    "SELECT order_id FROM requests WHERE account=? AND request=?",
+                    (account_id, request_id),
+                ).fetchone()
+                orders = [o for o in state["orders"] if o["order_id"] == order_id]
+                if request_row is None or request_row[0] != order_id or len(orders) != 1:
+                    raise ValueError("advice order does not match request")
+                order = orders[0]
+                if (
+                    order["fund_code"],
+                    order["side"],
+                    order["execution_date"],
+                    order["prediction_id"],
+                ) != (
+                    intent.fund_code,
+                    intent.action,
+                    intent.execution_date.isoformat(),
+                    intent.prediction_id,
+                ):
+                    raise ValueError("advice order does not match intent")
+            elif status == "hold" and intent.action != "hold":
+                raise ValueError("hold outcome requires a hold intent")
+            if (
+                status != "submitted"
+                and db.execute(
+                    "SELECT 1 FROM requests WHERE account=? AND request=?", (account_id, request_id)
+                ).fetchone()
+            ):
+                raise ValueError("advice has an order; reconcile before recording a blocked result")
+            result = {"status": status, "reason": reason, "order_id": order_id}
+            if advice["result"] is not None:
+                old = {key: advice["result"][key] for key in result}
+                if old != result or advice["status"] != status:
+                    raise ValueError("advice outcome conflicts with existing result")
+                db.commit()
+                return advice
+            if advice["status"] != "pending":
+                raise ValueError("advice state is inconsistent")
+            advice["status"] = status
+            advice["result"] = {**result, "recorded_at": now}
+            self._save(db, state)
+            db.commit()
+            return advice
+
+    @staticmethod
+    def _reconcile_advice_state(db, state, now):
+        """同事务恢复已提交订单；截止后的未提交意图标记过期，不生成订单。"""
+        changed = False
+        for advice in state.get("advices", []):
+            if advice["status"] != "pending":
+                continue
+            intent = AdviceIntent.model_validate(advice["intent"])
+            row = db.execute(
+                "SELECT order_id FROM requests WHERE account=? AND request=?",
+                (state["account_id"], intent.request_id),
+            ).fetchone()
+            if row:
+                matches = [o for o in state["orders"] if o["order_id"] == row[0]]
+                if len(matches) != 1:
+                    raise ValueError("advice request points to a missing or duplicate order")
+                order = matches[0]
+                if (
+                    order["fund_code"],
+                    order["side"],
+                    order["execution_date"],
+                    order["prediction_id"],
+                ) != (
+                    intent.fund_code,
+                    intent.action,
+                    intent.execution_date.isoformat(),
+                    intent.prediction_id,
+                ):
+                    raise ValueError("advice order does not match intent")
+                status, reason, order_id = "submitted", "order_submitted", order["order_id"]
+            elif now > _instant(intent.deadline):
+                status, reason, order_id = "blocked", "deadline_expired", None
+            else:
+                continue
+            advice["status"] = status
+            advice["result"] = {
+                "status": status,
+                "reason": reason,
+                "order_id": order_id,
+                "recorded_at": now.isoformat(),
+            }
+            changed = True
+        return changed
+
+    def reconcile_advices(self):
+        """在同一事务内恢复所有账户的建议状态，不读取净值或创建订单。"""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = _instant(self.clock())
+            ids = [row[0] for row in db.execute("SELECT id FROM accounts")]
+            changed = []
+            for account_id in ids:
+                state = self._load(db, account_id)
+                if self._reconcile_advice_state(db, state, now):
+                    self._save(db, state)
+                    changed.append(account_id)
+            db.commit()
+            return changed
+
     @staticmethod
     def _distribution_policy(state):
         return {
@@ -325,6 +520,24 @@ class PaperStore:
                 state = self._load(db, account_id)
                 return next(o for o in state["orders"] if o["order_id"] == existing[1])
             state = self._load(db, account_id)
+            advice = next(
+                (a for a in state.get("advices", []) if a["intent"]["request_id"] == request_id),
+                None,
+            )
+            if advice is not None:
+                intent = AdviceIntent.model_validate(advice["intent"])
+                if advice["status"] != "pending":
+                    raise ValueError("resolved advice cannot create a new order")
+                if (
+                    intent.fund_code,
+                    intent.action,
+                    intent.execution_date,
+                    intent.prediction_id,
+                ) != (fund_code, side, execution_date, prediction_id):
+                    raise ValueError("order does not match advice intent")
+                now = _instant(self.clock())
+                if now > _instant(intent.deadline):
+                    raise ValueError("advice deadline has passed")
             if execution_date != _offset(
                 now.astimezone(timezone(timedelta(hours=8))).date(), 1, rules
             ):
@@ -413,9 +626,11 @@ class PaperStore:
         valuation_date = str(min(latest_dates.values())) if latest_dates else None
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
+            now = _instant(self.clock())
             ids = [r[0] for r in db.execute("SELECT id FROM accounts")]
             for account_id in ids:
                 state = self._load(db, account_id)
+                self._reconcile_advice_state(db, state, now)
                 for o in state["orders"]:
                     rules = FundRules.model_validate(o["rules"])
                     execution = _day(o["execution_date"])
@@ -766,6 +981,7 @@ class PaperStore:
             positions=positions,
             equity_curve=curve,
             orders=state["orders"],
+            advices=state.get("advices", []),
             provisional=True,
             warnings=["公司行为可能不完整；净值可能滞后，收益为暂定值。"]
             + (["缺少除息后净值，暂不计算总权益。"] if stale_dividend_nav else []),

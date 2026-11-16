@@ -3,6 +3,11 @@
 LiveSettings 固定本轮基金、资金与策略阈值；load_live 从显式JSON读取配置。
 LiveSession 复用 market/forward/Ledger/PaperStore：refresh 取得真实净值并结算，
 cycle 登记频率基线及模拟指令，apply_sentiment 消费当前Codex已登记的预测。
+_orders 先为整轮策略预测保存买入、卖出或持有意图，再记录提交或受阻结果；订单与
+结果记录之间发生中断时使用原请求键恢复，不补造未发生的订单。买入持有账户保留原流程。
+refresh 先在本地恢复建议关联，再请求行情，因此取数失败也能报告已提交或过期状态。
+未完成基线周期在刷新或归档前，按冻结行情和方法核验已保存预测并补登记建议；
+登记时间是真实恢复时间，截止后的建议只标记受阻，不生成订单。
 舆情申请必须引用该轮基线冻结的行情快照；不同输入在创建应用记录和订单前拒绝。
 显式绑定有界策略的新方法通过context_adjustment核验实际周期基线、调整和概率，
 校验完成后再创建应用记录；命名有界候选的新交接须绑定策略，其它方法保留通用入口。
@@ -277,6 +282,8 @@ class LiveSession:
         with self.lock:
             self.initialize()
             try:
+                self.paper.reconcile_advices()
+                self._recover_preparing_intents()
                 _, history = self._fetch()
                 self.paper.advance(self._paper_history(history))
                 settle_previous(
@@ -367,6 +374,7 @@ class LiveSession:
             )
         ):
             raise ValueError("已有部分基线预测与冻结周期不一致")
+        return predictions
 
     def _archive_incomplete_cycle(self, cycle, payload, target):
         """归档已过截止的未完成周期；重试时核对原字节。"""
@@ -389,9 +397,10 @@ class LiveSession:
         ):
             raise ValueError("未完成周期尚未过期或冻结上下文无效")
         path, _ = self._cycle_history(cycle)
-        self._check_partial_baseline(cycle, sha256(path.read_bytes()).hexdigest())
+        saved = self._check_partial_baseline(cycle, sha256(path.read_bytes()).hexdigest())
         if (self.root / "applications" / f"{old_target}.json").exists():
             raise ValueError("基线未完成周期存在舆情应用记录")
+        self._record_strategy_intents("frequency", saved, old_target, deadline)
         archive = self.root / "cycles" / f"{old_target}.json"
         archive.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -409,6 +418,25 @@ class LiveSession:
             "archived_at": self.clock().isoformat(),
             "reason": "baseline_preparation_expired",
         }
+
+    def _recover_preparing_intents(self):
+        """恢复硬中断前已保存的部分基线预测，不创建预测或订单。"""
+        path = self.root / "cycle-latest.json"
+        if not path.exists():
+            return
+        cycle = json.loads(path.read_bytes())
+        if cycle.get("baseline_status", "ready") != "preparing":
+            return
+        if (self.root / "applications" / f"{cycle['target_nav_date']}.json").exists():
+            raise ValueError("基线准备中存在舆情应用记录")
+        snapshot, _ = self._cycle_history(cycle)
+        predictions = self._check_partial_baseline(cycle, sha256(snapshot.read_bytes()).hexdigest())
+        self._record_strategy_intents(
+            "frequency",
+            predictions,
+            date.fromisoformat(cycle["target_nav_date"]),
+            datetime.fromisoformat(cycle["deadline"]),
+        )
 
     def _cycle_status(self):
         """从冻结周期及应用记录计算报告状态，身份异常保留为 unknown。"""
@@ -604,18 +632,27 @@ class LiveSession:
                 )
                 digest = sha256(path.read_bytes()).hexdigest()
                 self._check_partial_baseline(cycle, digest)
-                predictions = issue_frequency(
-                    self.ledger,
-                    path,
-                    fund_codes=list(self.funds),
-                    expected_base_date=base,
-                    target_nav_date=target,
-                    information_cutoff=cutoff,
-                    deadline=deadline,
-                    method_id=method.method_id,
-                    lookback_dates=self.settings.lookback_dates,
-                    reject_late=True,
-                )
+                try:
+                    predictions = issue_frequency(
+                        self.ledger,
+                        path,
+                        fund_codes=list(self.funds),
+                        expected_base_date=base,
+                        target_nav_date=target,
+                        information_cutoff=cutoff,
+                        deadline=deadline,
+                        method_id=method.method_id,
+                        lookback_dates=self.settings.lookback_dates,
+                        reject_late=True,
+                    )
+                except Exception as exc:
+                    try:
+                        saved = self._check_partial_baseline(cycle, digest)
+                        self._record_strategy_intents("frequency", saved, target, deadline)
+                    except Exception as recovery_error:
+                        exc.add_note(f"保存已形成建议失败：{recovery_error}")
+                    raise
+                self._record_strategy_intents("frequency", predictions, target, deadline)
                 self._baseline_predictions(cycle, digest)
                 if self.clock() > deadline:
                     raise ValueError("基线完成时已超过固定截止时间，不生成新订单")
@@ -633,29 +670,82 @@ class LiveSession:
                     pass
                 raise
 
+    def _record_strategy_intents(self, account_id, predictions, target, deadline):
+        """先持久化所有已形成的策略意图；事务内按真实时钟处理已过截止。"""
+        known = {p.fund_code: p for p in predictions}
+        if len(known) != len(predictions) or set(known) - set(self.funds):
+            raise ValueError("策略预测基金重复或不在配置中")
+        intents = []
+        for code, prediction in known.items():
+            action = (
+                "buy"
+                if prediction.p_up >= self.settings.buy_threshold
+                else "sell"
+                if prediction.p_up <= self.settings.sell_threshold
+                else "hold"
+            )
+            intents.append(
+                {
+                    "request_id": f"{account_id}:{code}:{target}",
+                    "fund_code": code,
+                    "prediction_id": prediction.prediction_id,
+                    "execution_date": str(target),
+                    "deadline": deadline.isoformat(),
+                    "probability": float(prediction.p_up),
+                    "action": action,
+                }
+            )
+        return self.paper.record_advice_batch(account_id, intents)
+
     def _orders(self, account_id, predictions, history, target, deadline):
         report = self.paper.report(account_id, self._paper_history(history))
         known = {p.fund_code: p for p in predictions}
         budget = Decimal(str(self.settings.initial_cash)) / len(self.funds)
+        advices = (
+            self._record_strategy_intents(account_id, predictions, target, deadline)
+            if account_id != "buy_hold"
+            else {}
+        )
         for code, fund in self.funds.items():
             if self.clock() > deadline:
                 raise ValueError("已超过本轮固定截止时间，不能生成新订单")
             report = self.paper.report(account_id, self._paper_history(history))
+            prediction = known.get(code)
+            if account_id != "buy_hold" and prediction is None:
+                continue
+            request = f"{account_id}:{code}:{target}"
+            advice = advices.get(request)
+            if advice is not None:
+                if advice["status"] != "pending":
+                    continue
+                prior_order = self.paper.find_order_by_request(account_id, request)
+                if prior_order is not None:
+                    self.paper.resolve_advice(
+                        account_id,
+                        request,
+                        status="submitted",
+                        reason="order_submitted",
+                        order_id=prior_order["order_id"],
+                    )
+                    continue
+
+            def blocked(reason):
+                if advice is not None:
+                    self.paper.resolve_advice(account_id, request, status="blocked", reason=reason)
+
             orders = [o for o in report["orders"] if o["fund_code"] == code]
             if account_id == "buy_hold" and orders:
                 continue
             if any(o["status"] not in ("confirmed", "paid") for o in orders):
+                blocked("pending_order")
                 continue
             if any(o["execution_date"] == str(target) for o in orders):
+                blocked("already_ordered")
                 continue
             position = next((p for p in report["positions"] if p["fund_code"] == code), None)
             units = Decimal(position["units_exact"]) if position else Decimal(0)
             available = Decimal(position["available_units_exact"]) if position else Decimal(0)
-            prediction = known.get(code)
-            if account_id != "buy_hold" and prediction is None:
-                continue
             p = 1 if account_id == "buy_hold" else prediction.p_up
-            request = f"{account_id}:{code}:{target}"
             kwargs = {
                 "account_id": account_id,
                 "request_id": request,
@@ -664,16 +754,51 @@ class LiveSession:
                 "rules": fund.rules,
                 "prediction_id": prediction.prediction_id if prediction else None,
             }
+
+            def submit(**order_args):
+                try:
+                    order = self.paper.submit_order(**kwargs, **order_args)
+                except ValueError as exc:
+                    reasons = {
+                        "fund is closed to this transaction": "transaction_closed",
+                        "fund has a pending order": "pending_order",
+                        "insufficient cash": "insufficient_cash",
+                        "insufficient confirmed units": "no_available_units",
+                        "advice deadline has passed": "deadline_expired",
+                    }
+                    if advice is None or str(exc) not in reasons:
+                        raise
+                    blocked(reasons[str(exc)])
+                    return
+                if advice is not None:
+                    self.paper.resolve_advice(
+                        account_id,
+                        request,
+                        status="submitted",
+                        reason="order_submitted",
+                        order_id=order["order_id"],
+                    )
+
             if p >= self.settings.buy_threshold and units == 0:
                 cash = min(budget, Decimal(str(report["cash"]))).quantize(Decimal("0.01"))
                 if cash >= 1:
                     if self.clock() > deadline:
                         raise ValueError("已超过本轮固定截止时间，不能生成新订单")
-                    self.paper.submit_order(**kwargs, side="buy", amount=str(cash))
+                    submit(side="buy", amount=str(cash))
+                else:
+                    blocked("insufficient_cash")
             elif p <= self.settings.sell_threshold and available > 0:
                 if self.clock() > deadline:
                     raise ValueError("已超过本轮固定截止时间，不能生成新订单")
-                self.paper.submit_order(**kwargs, side="sell", units=str(available))
+                submit(side="sell", units=str(available))
+            elif advice is not None:
+                action = advice["intent"]["action"]
+                if action == "hold":
+                    self.paper.resolve_advice(
+                        account_id, request, status="hold", reason="within_threshold"
+                    )
+                else:
+                    blocked("already_holding" if action == "buy" else "no_available_units")
 
     def apply_sentiment(self, method_id):
         """只消费已存的完整、准时前向预测，不用基线冒充缺失的舆情判断。"""
@@ -752,6 +877,7 @@ class LiveSession:
             completed = prior["status"] == "applied"
         if not completed:
             self.ledger.validate_forecast_dependencies(predictions)
+            self._record_strategy_intents("sentiment", predictions, target, deadline)
         if not application.exists():
             atomic_json(
                 application, {**identity, "status": "planned", "target_nav_date": str(target)}
