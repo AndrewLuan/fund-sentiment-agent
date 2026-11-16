@@ -1,5 +1,7 @@
 # 复用与适配决策
 
+历史概率的交易研究复用 `LiveSession._orders` 的阈值、等额预算和未决订单规则，以及 `PaperStore.advance/report` 的成交、费用、确认、可赎回与到账逻辑。新增 `paper_replay` 只检查共同日期面板、逐日暴露净值并提供显式档案时钟；新研究运行器沿用原文件锁、硬时限、独占结果及失败保存。既有概率保持原值，源码与来源通过运行冻结绑定；外层执行记录补充加载阶段的错误留存。[使用说明](usage.md#回放已保存概率的模拟交易)
+
 有界舆情候选原先只在自然语言方法中写明调整幅度，通用预测及账户入口仅校验其通用字段。本次增加可选 `ContextAdjustment` 与 `ContextPolicy`，复用Pydantic、现有方法内容哈希、基线预测、账本追加和订单入口；共享纯函数在登记前及应用前核验同一策略。命名候选的新交接须带机器策略，其他候选保留通用入口。新增逻辑只负责基线引用、声明步长与截断结果的一致性，具体语义继续由Codex判断。[使用说明](usage.md#前向预测与模拟账户)
 
 五篇近期正文的特征交接直接复用 `Ledger.add_search_run/add_evidence/add_method/add_annotation/build_sentiment/sentiment_report`、Pydantic、既有HTML及网页摘录入口。新增[研究协议](../config/current-evidence-snapshot.toml)固定来源、分值、实际登记时间与三基金快照；三路准备共用单个研究账本写入者。源码与依赖沿用现有实现，逐句语境保存在 `contexts`，未知态度通过原有部分标注规则保留。[实际结果](research.md#近期正文进入三基金研究快照)

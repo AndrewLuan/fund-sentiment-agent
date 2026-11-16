@@ -938,6 +938,20 @@ result = runner.main(
 
 把`src/fund_research/research_output.py`及实际调用脚本纳入新方法冻结。旧脚本不会自动获得检查，已完成目录不得重跑或更新哈希。这个入口没有改写锁、时限、结果写入和防重跑规则，也不能保证磁盘故障或进程强制终止时留下失败文件。
 
+## 回放已保存概率的模拟交易
+
+`paper_replay.replay_saved_probabilities` 将已保存的逐基金、逐基准日概率交给现有模拟交易引擎。输入须覆盖完整共同面板，每条目标日期为配置中的下一开放日。函数先裁出基准起点至末目标日的净值，再逐日暴露当日及以前的数据；实际下载时间单独留存，历史可得时间采用显式晚间假设。
+
+[当前三基金协议](../config/current-cohort-paper.toml)固定三组已有概率、0.55／0.45阈值、五个各10万元账户，以及原配置的费用和时延。研究运行子会话先按运行器要求写入 `data/research/current-cohort-paper/run/run-freeze.json`，再执行：
+
+```bash
+PYTHONPATH=src .venv/bin/python autoresearch/classic-261028-2237/run_current_cohort_paper_research.py
+```
+
+该运行器复用已有研究外壳；外层同时独占保存命令、真实起止、stdout、stderr和退出码，覆盖输入加载阶段失败。源码、协议、概率、净值和配置先核对字节哈希，现有运行记录阻止重复执行。新研究数据库位于 `run/replay/simulation/`，结果包含完整订单、权益曲线和期末待处理状态。模型训练次数为0，当前参数沿用冻结配置。
+
+研究区间为2026年4月7日基准至9月30日目标。末日按已给净值估值，待确认及待到账事项保持当时状态。单位净值场景的历史分红、份额事件和临时申赎规则仍待完整核验，报告保留 `provisional`；实际总收益及前向策略贡献需进一步验证。原预测的日期切分与概率评分见[当前三基金研究](research.md#当前三基金的逐基金频率仍需保留为研究候选)。
+
 ## 前向预测与模拟账户
 
 配置在 `config/forward.json`，基金为 003096、022653、023520；三个账户各以 100,000 元起始。20:30 运行 `.venv/bin/fund-research forward-cycle` 获取净值并登记频率预测及模拟订单；Codex 登记完整舆情预测后用 `.venv/bin/fund-research forward-apply METHOD_ID` 交接。`.venv/bin/fund-research forward-refresh` 更新净值、结算及估值，不生成新订单。2026-11-03 已启用每日 20:30 预测和 08:30、22:30 刷新的两个 Codex 任务，均为北京时间；休市只刷新，20:45 后不补造预测。操作细节见[前向运行 Skill](../.agents/skills/fund-research/references/forward.md)。

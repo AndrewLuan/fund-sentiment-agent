@@ -1,0 +1,40 @@
+# 复用已保存概率和现有模拟交易引擎，固定交易时延、费用与期末待处理口径。
+[source]
+probabilities = "data/forward/validations/current-cohort-prior-20261113/run/fit-result.json"
+probabilities_sha256 = "81358b7cea5e5fd9cb368872d3c2da406eb192b274421f68f675993e204aea60"
+nav = "data/forward/market/20261112T200515307542Z-8c4726fa5567.csv"
+nav_sha256 = "8c4726fa5567ccdd0d12b3b38c9b0da4bb4e0f7b2478554a110d6fcc877a68b4"
+settings = "config/forward.json"
+settings_sha256 = "bdcbd421f3cdbfcb0111e707fb0cc97cf23011700ed6e82c5834a1f61b7b2c0b"
+fund_codes = ["003096", "022653", "023520"]
+base_start = "2026-04-07"
+last_target = "2026-09-30"
+development_target_before = "2026-10-01"
+expected_cases = 363
+expected_target_dates = 121
+
+[columns]
+pooled_frequency = "pooled_p_up"
+fund_frequency = "fund_p_up"
+constant_half = "constant_half"
+
+[simulation]
+output = "data/research/current-cohort-paper/run/"
+starting_cash_each = 100000
+controls = ["cash", "buy_hold"]
+signal = "Read the existing probability row only on its base date. Reuse LiveSession._orders with the source target date, original 0.55/0.45 thresholds and initial-cash equal sleeves."
+engine = "Reuse PaperStore.advance/report and the configured fee bands, T+1 confirmation, T+2 redemption availability and T+7 payment assumptions. No parameter search or new fit."
+availability = "Explicit retrospective scenario: each NAV is assumed available at 20:30 Asia/Shanghai on its NAV date. Retain actual downloaded observed_at separately and write derived assumed timestamps only in the research simulation."
+sequence = "At each complete session: expose only NAV dates through that session, advance existing orders, submit signals for the next session, then save reports. At the final target date advance and report with no new signal."
+terminal = "Mark assets and receivables at 2026-09-30; retain pending confirmations/payments. Keep post-September NAV values reserved and do not force final liquidation."
+events = "Unit-NAV accounting scenario with the existing engine's provisional status. Historical distributions, splits and temporary dealing restrictions remain unaudited; cash dividends and reinvestment flows are not supplied to this run. Historical actual total return remains unverified."
+interpretation = "Development reuse of already evaluated probabilities; assesses this specified execution scenario, including fees and timing. No claim of sentiment contribution, independent strategy selection or deployable outperformance."
+
+[execution]
+max_seconds = 120
+freeze = "Before execution bind protocol, sources, all used package and runner source files plus uv.lock in an exclusive run-freeze.json. Preserve original observation times, source hashes and method identity."
+runner = "Reuse run_attitude_research.main loader/evaluator, json_checked_evaluator, file lock, exclusive outputs and hard deadline. Historical paper database lives in a new research-only directory."
+process_record = "An outer native-worker invocation exclusively records command, actual start/end, stdout, stderr and exit status. Loader errors occur before the shared runner's started/failure files and remain explicit preflight failures in this process record."
+review = "Independent Terra medium checks input hashes and probability mapping, order dates/prices/fees/statuses, no purchase-before-execution gain, balance components, equity curves and pending end state using saved records."
+protected = "Formal ledgers, configuration, cycle, report and paper DB hashes must match before and after."
+budget = "New network, financial API, model fitting, formal forecasts, formal account/orders and schedule writes zero; extra LLM and nested Agent CLI zero."
