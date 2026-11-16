@@ -64,6 +64,7 @@ forward-cycle/forward-refresh/forward-apply 通过 live 模块连接单独前向
 """
 
 import json
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from functools import wraps
 from hashlib import sha256
@@ -262,16 +263,9 @@ def forward_trade_success(
     output(summarize(account, view["snapshots"], view["state"]))
 
 
-@app.command("forward-trade-research")
-@friendly_errors
-def forward_trade_research(
-    ctx: typer.Context,
-    account: Annotated[list[str], typer.Option("--account", help="策略账户，可重复指定")] = ...,
-    live_config: Path = Path("config/forward.json"),
-    n_splits: Annotated[int, typer.Option(min=2)] = 2,
-    min_train_samples: Annotated[int, typer.Option(min=2)] = 4,
-):
-    """对既有可信案例运行离线开发评价，不取数或生成订单。"""
+@contextmanager
+def _existing_research_session(project_root, live_config, account, *, read_only=False):
+    """在既有账户和固定账本目录上构造会话。"""
     import os
     import sqlite3
     import stat
@@ -279,7 +273,6 @@ def forward_trade_research(
 
     from .live import LiveSession, load_live
     from .paper import PaperStore
-    from .trade_research import research_live_trade_cases
 
     if (
         not account
@@ -287,9 +280,9 @@ def forward_trade_research(
         or any(a not in {"frequency", "sentiment"} for a in account)
     ):
         raise ValueError("账户须为唯一的 frequency 或 sentiment")
-    selected = live_config if live_config.is_absolute() else ctx.obj["root"] / live_config
+    selected = live_config if live_config.is_absolute() else project_root / live_config
     settings = load_live(selected)
-    root = ctx.obj["root"] / settings.root
+    root = project_root / settings.root
     database = root / "paper.sqlite3"
     PaperStore.require_existing_accounts(database, account)
     ledger_root = root / "ledger"
@@ -377,20 +370,55 @@ def forward_trade_research(
 
             def _append(self, name, item):
                 self.lock.check()
+                if read_only:
+                    raise ValueError("read-only ledger")
                 return super()._append(name, item)
 
         session = LiveSession(
             settings,
-            ctx.obj["root"],
+            project_root,
             paper_factory=ExistingReadOnlyPaperStore,
             ledger_factory=ExistingLedger,
         )
+        yield session
+
+
+@app.command("forward-trade-research")
+@friendly_errors
+def forward_trade_research(
+    ctx: typer.Context,
+    account: Annotated[list[str], typer.Option("--account", help="策略账户，可重复指定")] = ...,
+    live_config: Path = Path("config/forward.json"),
+    n_splits: Annotated[int, typer.Option(min=2)] = 2,
+    min_train_samples: Annotated[int, typer.Option(min=2)] = 4,
+):
+    """对既有可信案例运行离线开发评价。"""
+    from .trade_research import research_live_trade_cases
+
+    with _existing_research_session(ctx.obj["root"], live_config, account) as session:
         result = research_live_trade_cases(
             session, account, n_splits=n_splits, min_train_samples=min_train_samples
         )
     output(result)
     if result["status"] in {"failed", "partial", "stale"}:
         raise typer.Exit(code=1)
+
+
+@app.command("forward-signal-supervision")
+@friendly_errors
+def forward_signal_supervision(
+    ctx: typer.Context,
+    account: Annotated[list[str], typer.Option("--account", help="策略账户，可重复指定")] = ...,
+    live_config: Path = Path("config/forward.json"),
+):
+    """只读展示冻结研究信号与模拟批次监督。"""
+    from .trade_signal_supervision import supervise_live_signals
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, account, read_only=True
+    ) as session:
+        result = supervise_live_signals(session, account)
+    output(result)
 
 
 @app.command("forward-elect-cash")
