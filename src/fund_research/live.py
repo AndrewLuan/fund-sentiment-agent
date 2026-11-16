@@ -374,6 +374,7 @@ class LiveSession:
             )
         ):
             raise ValueError("已有部分基线预测与冻结周期不一致")
+        self.ledger.validate_forecast_dependencies(predictions)
         return predictions
 
     def _archive_incomplete_cycle(self, cycle, payload, target):

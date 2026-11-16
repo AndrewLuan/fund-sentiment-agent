@@ -373,6 +373,25 @@ def test_hard_interruption_restores_saved_predictions_without_fetch(
     assert not account["orders"]
 
 
+def test_recovery_rejects_changed_forecast_method(rig, monkeypatch):
+    live, clock, _ = rig
+    monkeypatch.setattr(
+        live,
+        "_record_strategy_intents",
+        lambda *a, **k: (_ for _ in ()).throw(SystemExit("hard interruption")),
+    )
+    with pytest.raises(SystemExit):
+        live.cycle()
+    path = live.ledger.root / "methods.jsonl"
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    records[0]["files"]["tampered"] = "changed"
+    path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records))
+    clock[0] = clock[0].replace(hour=20, minute=46)
+    with pytest.raises(ValueError, match="哈希"):
+        live.refresh()
+    assert not live.paper.report("frequency", [])["advices"]
+
+
 def test_hold_and_sell_without_units_are_distinct(rig):
     live, clock, _ = rig
     live.initialize()
