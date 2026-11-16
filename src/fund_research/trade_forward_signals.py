@@ -96,10 +96,35 @@ def _records(ledger, now):
     return records
 
 
-def freeze_live_signal(live_session, prediction_id, policy, *, mode):
+def _check_model_accounts(ledger, model, expected_accounts):
+    runs = trade_research._read_runs(ledger, model["identity"]["research_run_id"])
+    if not runs or set(runs[-1]["identity"]["protocol"]["account_ids"]) != set(expected_accounts):
+        raise ValueError("model research account scope changed")
+
+
+def _check_history_accounts(ledger, record, expected_accounts):
+    models = [
+        m
+        for m in ledger._read(trade_model_publish._NAME)
+        if m.get("event_id") == record["result"]["model_event_id"]
+    ]
+    if len(models) != 1:
+        raise ValueError("historical model unavailable")
+    _check_model_accounts(ledger, models[0], expected_accounts)
+
+
+def freeze_live_signal(live_session, prediction_id, policy, *, mode, expected_accounts):
     """每个预测及策略固定一次；后续模型更替仍返回原冻结历史。"""
     if mode != "local_forward":
         raise ValueError("local_forward mode required")
+    if (
+        not isinstance(expected_accounts, (list, tuple))
+        or not expected_accounts
+        or len(set(expected_accounts)) != len(expected_accounts)
+        or any(a not in ("frequency", "sentiment") for a in expected_accounts)
+    ):
+        raise ValueError("explicit unique strategy accounts required")
+    expected_accounts = tuple(expected_accounts)
     if not isinstance(prediction_id, str) or not prediction_id:
         raise ValueError("prediction identity required")
     policy = json.loads(trade_research._canonical(policy))
@@ -116,12 +141,14 @@ def freeze_live_signal(live_session, prediction_id, policy, *, mode):
             rows = _records(live_session.ledger, _instant(live_session.clock()))
             matching = next((r for r in rows if r["signal_id"] == signal_id), None)
             if matching:
+                _check_history_accounts(live_session.ledger, matching, expected_accounts)
                 return dict(matching, created=False, verification="frozen_history")
             if _source_hash() != _LOADED_SOURCE:
                 raise ValueError("signal source changed")
             _, features, registry, checked, deps, independence = trade_future_inference._freeze(
                 live_session, prediction_id, policy
             )
+            _check_model_accounts(live_session.ledger, registry, expected_accounts)
     result = trade_future_inference.predict_live_development(live_session, prediction_id, policy)
     if result.get("status") != "provisional":
         raise ValueError("inference unavailable: " + "; ".join(result.get("reasons", [])))
@@ -130,6 +157,7 @@ def freeze_live_signal(live_session, prediction_id, policy, *, mode):
             rows = _records(live_session.ledger, _instant(live_session.clock()))
             matching = next((r for r in rows if r["signal_id"] == signal_id), None)
             if matching:
+                _check_history_accounts(live_session.ledger, matching, expected_accounts)
                 if {k: v for k, v in matching["result"].items() if k != "checked_at"} != {
                     k: v for k, v in result.items() if k != "checked_at"
                 }:
@@ -140,6 +168,7 @@ def freeze_live_signal(live_session, prediction_id, policy, *, mode):
             _, current, current_registry, now, current_deps, current_independence = (
                 trade_future_inference._freeze(live_session, prediction_id, policy)
             )
+            _check_model_accounts(live_session.ledger, current_registry, expected_accounts)
 
             def stable(data):
                 return {k: v for k, v in data.items() if k != "generated_at"}

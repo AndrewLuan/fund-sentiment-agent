@@ -1062,3 +1062,17 @@ uv run python -m fund_research.official_announcement_cli --site huaan --fund-cod
 ```
 
 支持 `huaan`、`bosera` 和 `zofund` 对应的已配置基金。采集期间生成独立原件记录；持久化失败时状态为未知，覆盖结果始终为 `unknown`。
+
+`forward-publish-model` 对已有研究运行按本地 JSON 策略文件拟合并登记开发候选；显式账户集合须与该研究冻结的账户集合一致：
+
+```bash
+uv run fund-research forward-publish-model --account frequency --run-id <研究运行ID> --policy-file <策略JSON路径>
+```
+
+`forward-freeze-signal` 使用已登记模型冻结指定前向预测的开发概率，账户集合须与模型关联研究一致：
+
+```bash
+uv run fund-research forward-freeze-signal --account frequency --prediction-id <预测ID> --policy-file <策略JSON路径>
+```
+
+这两个命令由用户显式执行，使用既有配置及账户。信号截止后可读取已有 `frozen_history`；没有事前记录时返回错误。信号入口在推理前和写入前持周期锁核对模型和账户范围；推理在锁外执行。

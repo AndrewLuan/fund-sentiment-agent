@@ -421,6 +421,55 @@ def forward_signal_supervision(
     output(result)
 
 
+def _check_research_accounts(session, run_id, account):
+    from .trade_research import _read_runs
+
+    runs = _read_runs(session.ledger, run_id)
+    if not runs or set(runs[-1]["identity"]["protocol"]["account_ids"]) != set(account):
+        raise ValueError("账户范围与冻结研究不一致")
+
+
+@app.command("forward-publish-model")
+@friendly_errors
+def forward_publish_model(
+    ctx: typer.Context,
+    account: Annotated[list[str], typer.Option("--account", help="策略账户，可重复指定")] = ...,
+    run_id: Annotated[str, typer.Option("--run-id")] = ...,
+    policy_file: Annotated[Path, typer.Option("--policy-file")] = ...,
+    live_config: Path = Path("config/forward.json"),
+):
+    """登记本地开发候选模型。"""
+    from .trade_model_publish import publish_live_candidate
+
+    policy = json.loads(policy_file.read_bytes())
+    with _existing_research_session(ctx.obj["root"], live_config, account) as session:
+        with session.lock:
+            with session.ledger.lock:
+                _check_research_accounts(session, run_id, account)
+        result = publish_live_candidate(session, run_id, policy)
+    output(result)
+
+
+@app.command("forward-freeze-signal")
+@friendly_errors
+def forward_freeze_signal(
+    ctx: typer.Context,
+    account: Annotated[list[str], typer.Option("--account", help="策略账户，可重复指定")] = ...,
+    prediction_id: Annotated[str, typer.Option("--prediction-id")] = ...,
+    policy_file: Annotated[Path, typer.Option("--policy-file")] = ...,
+    live_config: Path = Path("config/forward.json"),
+):
+    """冻结前向研究概率，已冻结记录可在截止后恢复。"""
+    from .trade_forward_signals import freeze_live_signal
+
+    policy = json.loads(policy_file.read_bytes())
+    with _existing_research_session(ctx.obj["root"], live_config, account) as session:
+        result = freeze_live_signal(
+            session, prediction_id, policy, mode="local_forward", expected_accounts=account
+        )
+    output(result)
+
+
 @app.command("forward-elect-cash")
 @friendly_errors
 def forward_elect_cash(
