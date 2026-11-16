@@ -5,7 +5,10 @@ fixture 创建临时 SQLite 账户和可控时钟，不读取真实账户或访�
 除息应收、模拟到账、重开数据库以及跨账户失败回滚。
 """
 
+import json
+import sqlite3
 from datetime import datetime, timezone
+from decimal import localcontext
 
 import pytest
 
@@ -50,6 +53,8 @@ def test_dividend_conserves_equity_and_survives_restart(scenario):
     store, now, history, event, _ = scenario
     registered = store.register_cash_dividend("a", event)
     assert registered["entitlement"]["units_exact"] == "100"
+    assert registered["lot_entitlement"]["status"] == "known"
+    assert registered["lot_entitlement"]["lots"][0]["units_exact"] == "100"
     assert registered["amount_exact"] == "10.0"
     assert store.register_cash_dividend("a", event) == registered
     assert store.report("a", history)["dividend_receivable"] == 0
@@ -83,7 +88,8 @@ def test_dividend_conserves_equity_and_survives_restart(scenario):
     assert paid["equity"] == 100
     assert paid["cash_dividends"][0]["status"] == "paid"
     store.advance(history)
-    store.register_cash_dividend("a", event)
+    registered = store.register_cash_dividend("a", event)
+    assert registered["lot_entitlement"]["lots"][0]["units_exact"] == "100"
     assert store.report("a", history) == paid
     assert paid["provisional"]
 
@@ -107,6 +113,46 @@ def test_late_registration_retains_sold_entitlement_and_old_curve(scenario):
     assert report["equity"] == 100
     assert report["equity_curve"][: len(old_curve)] == old_curve
     assert report["cash_dividends"][0]["entitlement"]["units_exact"] == "100"
+
+
+def test_dividend_lot_entitlement_after_partial_sale_and_legacy_sale(scenario):
+    store, now, history, event, rules = scenario
+    store.submit_order("a", "sell", "f", "sell", "2026-11-06", rules, units=40)
+    now[0] = datetime(2026, 11, 6, 13, tzinfo=timezone.utc)
+    history.append(
+        dict(fund_code="f", nav_date="2026-11-06", nav="1", observed_at=now[0].isoformat())
+    )
+    store.advance(history)
+    now[0] = datetime(2026, 11, 10, 13, tzinfo=timezone.utc)
+    store.advance(history)
+    event.update(
+        record_date="2026-11-09",
+        ex_date="2026-11-10",
+        payment_date="2026-11-11",
+        observed_at=now[0].isoformat(),
+    )
+    registered = store.register_cash_dividend("a", event)
+    assert registered["entitlement"]["units_exact"] == "60"
+    assert registered["lot_entitlement"]["lots"][0]["units_exact"] == "60"
+    with sqlite3.connect(store.path) as db:
+        state = json.loads(db.execute("SELECT state FROM accounts WHERE id='a'").fetchone()[0])
+        next(order for order in state["orders"] if order["side"] == "sell").pop("allocations")
+        db.execute("UPDATE accounts SET state=? WHERE id='a'", (json.dumps(state),))
+    event["event_id"] = "second-reviewed-announcement"
+    event["amount_per_unit"] = "0.2"
+    legacy = store.register_cash_dividend("a", event)
+    assert legacy["amount_exact"] == "12.0"
+    assert legacy["lot_entitlement"] == {"status": "unknown", "reason": "missing_sale_allocations"}
+
+
+def test_dividend_registration_uses_stable_decimal_context(scenario):
+    store, _, _, event, _ = scenario
+    event["amount_per_unit"] = "0.123456"
+    with localcontext() as ctx:
+        ctx.prec = 3
+        registered = store.register_cash_dividend("a", event)
+    assert registered["amount_exact"] == "12.345600"
+    assert registered["lot_entitlement"]["status"] == "known"
 
 
 @pytest.mark.parametrize(

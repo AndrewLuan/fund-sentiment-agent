@@ -27,6 +27,8 @@ reconcile_advices 不依赖行情，在本地事务中恢复订单关联和已�
 新确认买入批次保存来源订单和含申购费的剩余成本；卖出按已有FIFO逐批保存份额、
 成本、赎回费和净额，使用固定28位半偶Decimal计算。旧批次缺成本时分配成本为空。
 订单分别留存净值获取和状态推进的实际时间；这些字段为模拟记录，不自动归因分红。
+现金分红登记时尝试根据确认订单和卖出分配重建登记日各买入批次的权益份额。
+缺少历史分配或核对不一致时保留未知；该重建沿用现有确认日权益假设。
 """
 
 from __future__ import annotations
@@ -851,10 +853,13 @@ class PaperStore:
                     )
                 return prior
         entitlement = cls._confirmed_units(state, event.fund_code, event.record_date, now)
+        with localcontext(ALLOCATION_CONTEXT):
+            amount = D(entitlement["units_exact"]) * event.amount_per_unit
         dividend = dict(
             event=payload,
             entitlement=entitlement,
-            amount_exact=str(D(entitlement["units_exact"]) * event.amount_per_unit),
+            lot_entitlement=cls._dividend_lot_entitlement(state, entitlement),
+            amount_exact=str(amount),
             registered_at=now.isoformat(),
             status="registered",
             recognized_at=None,
@@ -862,6 +867,44 @@ class PaperStore:
         )
         dividends.append(dividend)
         return dividend
+
+    @staticmethod
+    def _dividend_lot_entitlement(state, entitlement):
+        """按登记日确认订单复演份额；旧卖单缺少批次分配时保持未知。"""
+        orders = {order["order_id"]: order for order in state["orders"]}
+        units = {}
+        with localcontext(ALLOCATION_CONTEXT):
+            for contribution in entitlement["contributions"]:
+                order = orders[contribution["order_id"]]
+                if order["side"] == "buy":
+                    units[order["order_id"]] = D(order["units"])
+                    continue
+                allocations = order.get("allocations")
+                if not allocations:
+                    return {"status": "unknown", "reason": "missing_sale_allocations"}
+                allocated = D(0)
+                for allocation in allocations:
+                    buy_id = allocation.get("buy_order_id")
+                    quantity = D(allocation["units_exact"])
+                    if buy_id not in units or not quantity.is_finite() or quantity < 0:
+                        return {"status": "unknown", "reason": "invalid_sale_allocation"}
+                    units[buy_id] -= quantity
+                    allocated += quantity
+                    if units[buy_id] < 0:
+                        return {"status": "unknown", "reason": "invalid_sale_allocation"}
+                if allocated != D(order["units"]):
+                    return {"status": "unknown", "reason": "sale_allocation_mismatch"}
+            if sum(units.values(), D(0)) != D(entitlement["units_exact"]):
+                return {"status": "unknown", "reason": "entitlement_mismatch"}
+        return {
+            "status": "known",
+            "basis": "confirmation_date_fifo_allocations_v1",
+            "lots": [
+                {"buy_order_id": buy_id, "units_exact": str(quantity)}
+                for buy_id, quantity in units.items()
+                if quantity > 0
+            ],
+        }
 
     @staticmethod
     def _confirmed_units(state, fund_code, day, now):
@@ -884,8 +927,9 @@ class PaperStore:
             if _day(order["confirm_date"]) > day:
                 continue
             quantity = D(order["units"])
-            signed = quantity if order["side"] == "buy" else -quantity
-            units += signed
+            with localcontext(ALLOCATION_CONTEXT):
+                signed = quantity if order["side"] == "buy" else -quantity
+                units += signed
             contributions.append({"order_id": order["order_id"], "units_change": str(signed)})
         if units < 0:
             raise ValueError("negative reconstructed confirmed units")
