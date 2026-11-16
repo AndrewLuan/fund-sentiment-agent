@@ -1100,3 +1100,16 @@ uv run fund-research forward-daily-decision --account frequency
 ```
 
 当前公司行为覆盖保持待核验，输出 `notify: false`；命令只读账户和账本，并通过项目文件锁协调访问。
+
+### 日常研究交接
+
+Terra 运行子会话可在基线周期完成后登记一次交接计划。预算文件是包含 `search`、`open`、`read` 三个非负整数的 JSON；这些上限统计已登记交接的调用。计划使用现有配置中的基金和周期，核验快照及频率基线：
+
+```sh
+.venv/bin/fund-research forward-handoff-plan path/to/budget.json
+.venv/bin/fund-research --data-dir data/forward/ledger search-run path/to/search-run.json
+.venv/bin/fund-research forward-handoff-capture PLAN_ID SEARCH_RUN_ID path/to/raw.txt search
+.venv/bin/fund-research forward-handoff-status PLAN_ID
+```
+
+`search-run` 输入可由 `prepare-web-capture` 生成；`raw.txt` 保存账本 `raw_response` 的完整 UTF-8 字节。独立调用分别登记；同一 SearchRun 和原件的重试复用已有记录。失败及迟到状态保留。摘要分别列出登记证据、来源文件当前状态和预测依赖；来源声明与证据语义由运行子会话核对。`historical_or_unknown` 表示计划与当前周期的关系未能确认为当前周期。正式预测和模拟建议仍使用已有 `forward-apply` 校验。交接命令只使用已有前向目录与账户，由原生 Terra 子会话决定工具调用。

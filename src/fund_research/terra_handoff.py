@@ -157,12 +157,6 @@ def record_capture(ledger, *, plan_id, kind, search_run_id, path):
         detected_kind = _kind(run)
         if detected_kind is not None and detected_kind != kind:
             raise ValueError("capture kind conflicts with parameters")
-        temporal_status = (
-            "on_time"
-            if run.completed_at <= _instant(plan["cycle"]["deadline"])
-            and run.recorded_at <= _instant(plan["cycle"]["deadline"])
-            else "late"
-        )
         rows = [x for x in ledger._read(_CAPTURES) if x.get("plan_id") == plan_id]
         prior = [x for x in rows if x.get("search_run_id") == str(run.search_run_id)]
         identity = dict(
@@ -171,7 +165,6 @@ def record_capture(ledger, *, plan_id, kind, search_run_id, path):
             search_run_id=str(run.search_run_id),
             source=source,
             kind_status="parameters_matched" if detected_kind else "caller_declared_unknown",
-            temporal_status=temporal_status,
             source_binding="ledger_raw_response"
             if run.raw_response is not None
             else "caller_declared",
@@ -179,10 +172,29 @@ def record_capture(ledger, *, plan_id, kind, search_run_id, path):
         if prior:
             if len(prior) != 1 or any(prior[0].get(k) != v for k, v in identity.items()):
                 raise ValueError("capture identity conflict")
+            if path.read_bytes() != raw:
+                raise ValueError("capture source changed before retry")
             return prior[0]
         if sum(x.get("kind") == kind for x in rows) >= plan["budget"][kind]:
             raise ValueError("capture budget exhausted")
-        item = dict(identity, outcome=run.outcome, error=run.error, recorded_at=now.isoformat())
+        if path.read_bytes() != raw:
+            raise ValueError("capture source changed before recording")
+        recorded = _instant(ledger.clock())
+        if recorded < now:
+            raise ValueError("clock moved backwards")
+        deadline = _instant(plan["cycle"]["deadline"])
+        temporal_status = (
+            "on_time"
+            if max(_instant(run.completed_at), _instant(run.recorded_at), recorded) <= deadline
+            else "late"
+        )
+        item = dict(
+            identity,
+            outcome=run.outcome,
+            error=run.error,
+            temporal_status=temporal_status,
+            recorded_at=recorded.isoformat(),
+        )
         ledger._append(_CAPTURES, item)
         return item
 
@@ -210,10 +222,25 @@ def summarize(ledger, plan_id):
                 )
             except OSError:
                 valid = False
+            try:
+                temporal = (
+                    "on_time"
+                    if run is not None
+                    and max(
+                        _instant(run.completed_at),
+                        _instant(run.recorded_at),
+                        _instant(row["recorded_at"]),
+                    )
+                    <= _instant(plan["cycle"]["deadline"])
+                    else "late"
+                )
+            except (KeyError, TypeError, ValueError):
+                temporal = "unknown"
             output.append(
                 dict(
                     row,
                     source_status="matching" if valid else "unavailable_or_changed",
+                    effective_temporal_status=temporal,
                     run_status=run.outcome if run else "missing",
                 )
             )
@@ -224,7 +251,7 @@ def summarize(ledger, plan_id):
             for x in output
             if x["source_status"] == "matching"
             and x["run_status"] != "missing"
-            and x["temporal_status"] == "on_time"
+            and x["effective_temporal_status"] == "on_time"
             and x["source_binding"] == "ledger_raw_response"
             and x["kind_status"] == "parameters_matched"
         }

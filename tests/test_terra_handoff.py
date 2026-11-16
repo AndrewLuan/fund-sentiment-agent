@@ -198,3 +198,118 @@ def test_cycle_and_snapshot_are_rechecked(tmp_path, monkeypatch):
     cycle_path.write_text("{}")
     report = summarize(ledger, plan["plan_id"])
     assert report["cycle_source_status"] == report["snapshot_status"] == "unknown"
+
+
+def test_capture_recorded_after_deadline_and_old_row_summary(tmp_path):
+    ledger, clock, cycle, budget = setup(tmp_path)
+    plan = freeze_plan(ledger, cycle=cycle, fund_codes=list(cycle["fund_rules"]), budget=budget)
+    raw = tmp_path / "raw"
+    raw.write_text("abc")
+    run = ledger.add_search_run(
+        SearchRunInput(
+            provider="fixture",
+            query="q",
+            parameters={"search_query": [{"q": "q"}]},
+            started_at=clock[0],
+            completed_at=clock[0],
+            outcome="completed",
+            results=[],
+            raw_response="abc",
+        )
+    )
+    clock[0] += timedelta(minutes=16)
+    result = record_capture(
+        ledger, plan_id=plan["plan_id"], kind="search", search_run_id=run.search_run_id, path=raw
+    )
+    assert result["temporal_status"] == "late"
+    assert (
+        record_capture(
+            ledger,
+            plan_id=plan["plan_id"],
+            kind="search",
+            search_run_id=run.search_run_id,
+            path=raw,
+        )
+        == result
+    )
+    report = summarize(ledger, plan["plan_id"])
+    assert report["captures"][0]["effective_temporal_status"] == "late"
+
+
+def test_capture_source_mutation_before_append(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    ledger, clock, cycle, budget = setup(tmp_path)
+    plan = freeze_plan(ledger, cycle=cycle, fund_codes=list(cycle["fund_rules"]), budget=budget)
+    raw = tmp_path / "raw"
+    raw.write_text("abc")
+    run = ledger.add_search_run(
+        SearchRunInput(
+            provider="fixture",
+            query="q",
+            started_at=clock[0],
+            completed_at=clock[0],
+            outcome="completed",
+            results=[],
+            raw_response="abc",
+        )
+    )
+    original = Path.read_bytes
+
+    def replace(path):
+        data = original(path)
+        if path == raw:
+            path.write_text("changed")
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", replace)
+    with pytest.raises(ValueError, match="source changed"):
+        record_capture(
+            ledger,
+            plan_id=plan["plan_id"],
+            kind="search",
+            search_run_id=run.search_run_id,
+            path=raw,
+        )
+    assert ledger._read("terra_handoff_captures") == []
+
+
+def test_retry_capture_source_mutation_is_rejected(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    ledger, clock, cycle, budget = setup(tmp_path)
+    plan = freeze_plan(ledger, cycle=cycle, fund_codes=list(cycle["fund_rules"]), budget=budget)
+    raw = tmp_path / "raw"
+    raw.write_text("abc")
+    run = ledger.add_search_run(
+        SearchRunInput(
+            provider="fixture",
+            query="q",
+            started_at=clock[0],
+            completed_at=clock[0],
+            outcome="completed",
+            results=[],
+            raw_response="abc",
+        )
+    )
+    record_capture(
+        ledger, plan_id=plan["plan_id"], kind="search", search_run_id=run.search_run_id, path=raw
+    )
+    original = Path.read_bytes
+
+    def replace(path):
+        data = original(path)
+        if path == raw:
+            path.write_text("changed")
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", replace)
+    with pytest.raises(ValueError, match="source changed"):
+        record_capture(
+            ledger,
+            plan_id=plan["plan_id"],
+            kind="search",
+            search_run_id=run.search_run_id,
+            path=raw,
+        )
+    assert len(ledger._read("terra_handoff_captures")) == 1

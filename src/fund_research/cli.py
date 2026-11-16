@@ -383,6 +383,52 @@ def _existing_research_session(project_root, live_config, account, *, read_only=
         yield session
 
 
+@app.command("forward-handoff-plan")
+@friendly_errors
+def forward_handoff_plan(
+    ctx: typer.Context, budget: Path, live_config: Path = Path("config/forward.json")
+):
+    """绑定当前周期并固定已登记调用预算。"""
+    from .terra_handoff_live import freeze
+
+    with _existing_research_session(ctx.obj["root"], live_config, ["frequency"]) as session:
+        result = freeze(session, read_json(budget))
+    output(result)
+
+
+@app.command("forward-handoff-capture")
+@friendly_errors
+def forward_handoff_capture(
+    ctx: typer.Context,
+    plan_id: str,
+    search_run_id: str,
+    raw_path: Path,
+    kind: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """关联已有 SearchRun 及其原文文件。"""
+    from .terra_handoff_live import capture
+
+    with _existing_research_session(ctx.obj["root"], live_config, ["frequency"]) as session:
+        result = capture(session, plan_id, kind, search_run_id, raw_path)
+    output(result)
+
+
+@app.command("forward-handoff-status")
+@friendly_errors
+def forward_handoff_status(
+    ctx: typer.Context, plan_id: str, live_config: Path = Path("config/forward.json")
+):
+    """读取现有交接计划与缺口。"""
+    from .terra_handoff_live import status
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency"], read_only=True
+    ) as session:
+        result = status(session, plan_id)
+    output(result)
+
+
 @app.command("forward-trade-research")
 @friendly_errors
 def forward_trade_research(
