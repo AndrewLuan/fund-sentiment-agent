@@ -1,5 +1,7 @@
 # 复用与适配决策
 
+华安公告目录发现复用 BeautifulSoup、标准库 URL 解析和 SHA256。现有 `nav_audit.parse_event_page` 绑定天天基金表格，因此新增只解析已保存华安目录的薄适配；保留原始顺序和重复项，并将覆盖状态、获取时间认证状态分别标为未知。Terra 的单页实测记录位于 `data/research/huaan-directory-discovery-20261117/`；该页面的可见链接不能证明整个目录的覆盖范围。
+
 来源表示只读审计复用 `prepare_web_capture` 重建已登记页面调用的结果和序号映射，再将工具声明与 `Evidence.provenance` 对照。旧记录缺原串、引用搜索调用或需要人工边界解释时保留不可核验；重复URL按结果序号识别。入口只输出诊断，不改变登记契约或历史账本。真实隔离账本检查中，一个账本无证据，另一账本五条证据引用搜索调用，均报告不可核验；两账本文件哈希前后一致，记录见 `data/research/summary-trace-audit-20261116/real-validation/`。
 
 证据概览增加来源表示计数，直接复用已有 `Evidence.provenance.source_representation` 与 pandas 分组。`sentiment-report` 原有覆盖汇总自动继承同一统计，逐例来源字段保持原样；未声明的记录单列，重复不合并。独立合成账本复核了基础及离散度两种快照的报告和CLI只读行为。
