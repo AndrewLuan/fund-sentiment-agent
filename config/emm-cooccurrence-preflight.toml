@@ -1,0 +1,20 @@
+# 仅检查已标注来源和日期，不读取基金净值及金融结果。
+[scope]
+samples = "data/research/emm-contextual-risk-coverage/samples.json"
+annotations = "data/research/emm-contextual-risk-coverage/annotations-0715.json"
+verification = "data/research/emm-contextual-risk-coverage/verification-0715.json"
+time_notes = "data/research/emm-contextual-risk-coverage/time-context-notes-0700.json"
+time_protocol = "config/emm-relative-time-review.toml"
+output = "data/research/emm-cooccurrence-preflight/"
+target = "All fully annotated source dates in the 715-row prefix, each containing all ten planned stock samples."
+
+[feature]
+risk = "Current/prospective financial downside warning or loss-linked distress as defined in existing annotation."
+entry = "Existing low-price entry expression label, without inferring actual trade."
+value = "One if both types have a confirmed positive on the same source date; zero if at least one type has no confirmed positive and no unresolved row that could change that absence; otherwise unknown."
+semantics = "Sample-level co-occurrence, potentially different assets, speakers and horizons; not market consensus or disagreement. Preserve all duplicates and missing labels."
+
+[execution]
+freeze = "Before inspecting label distributions freeze all input bytes, code and this protocol. Preserve source identity and original judgments."
+audit = "Join by original record identity, verify ten source samples per included day and annotation alignment; report all label counts, per-date confirmed/unresolved counts and feature value. Check existing time notes for each selected row and preserve affected dates."
+boundary = "No NAV dataset or target outcomes, no financial experiment, model fit, score, web, formal ledger, account, order, schedule, additional LLM or nested Agent CLI. Result is development-reuse preparation, not proof of historical availability."
