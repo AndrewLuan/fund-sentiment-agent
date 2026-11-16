@@ -1,16 +1,17 @@
 """对 daily_supervision 返回的快照做离线逐买入批次盈亏统计。
 
 summarize 接收调用方从同一数据库一致视图读取的账户状态和快照列表，核验
-快照内账户、订单、时间及 policy，按每个买入订单的实际采集时间选择最新版本。
+快照内账户、订单、时间及 policy，按采集时间、估值日期及该日版本选择最新快照。
 按当前方法及冻结输入重新计算并核对指纹，只统计已完整平仓到账、无未知原因且 final_profit_exact 有限的记录；冲突、缺字段
 或账户身份不一致时拒绝整个输入。此模块不读取账户数据库、不发送提醒或修改记录。
+来源字段存在时纳入重算指纹；旧快照可沿用不含来源字段的指纹格式。
 """
 
 import hashlib
 from decimal import Decimal, InvalidOperation, localcontext
 
 from . import daily_supervision, lot_feedback
-from .paper import ALLOCATION_CONTEXT, _instant
+from .paper import ALLOCATION_CONTEXT, _day, _instant
 
 
 def _pending_payment(buy_id, buy, state):
@@ -173,13 +174,23 @@ def summarize(account_id, records, current_state):
                 profit = Decimal(str(result["final_profit_exact"]))
                 if not profit.is_finite():
                     raise ValueError("nonfinite profit")
-            key = (buy_id, captured)
+            valuation = result["valuation_date"]
+            if not isinstance(valuation, str) or _day(valuation).isoformat() != valuation:
+                raise ValueError("invalid valuation date")
+            version = record["version"]
+            if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+                raise ValueError("invalid supervision version")
+            key = (buy_id, captured, valuation, version)
             content = {k: v for k, v in record.items() if k != "created"}
             if key in seen and seen[key] != content:
                 raise ValueError("conflicting records at same capture time")
             seen[key] = content
             prior = latest.get(buy_id)
-            if prior is None or captured > prior[0]:
+            if prior is None or (captured, valuation, version) > (
+                prior[0],
+                prior[1]["result"]["valuation_date"],
+                prior[1]["version"],
+            ):
                 latest[buy_id] = (captured, record)
         except (KeyError, TypeError, InvalidOperation, AttributeError) as exc:
             raise ValueError("invalid supervision record") from exc
@@ -265,6 +276,8 @@ def summarize(account_id, records, current_state):
                 method_sha256=method,
                 result=comparable,
             )
+            if "source" in inputs:
+                content["source"] = inputs["source"]
             fingerprint = hashlib.sha256(
                 daily_supervision._json(content).encode("utf-8")
             ).hexdigest()

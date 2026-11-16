@@ -4,7 +4,8 @@ refresh 在 PaperStore 的 SQLite 写事务内读取时钟和账户状态，调�
 按账户、买入订单和估值日追加版本；相同输入和计算结果复用既有版本。输入、结果、
 真实采集时刻及三个模块导入时的磁盘文件联合 SHA256 都保存在同一事务中。
 运行期文件变化会拒绝写入；部署时应在源码稳定后启动进程并加载依赖。
-调用方提供净值和事件覆盖声明，负责其真实性；本模块也提供当前账本的快照记录。
+调用方提供净值、来源元数据和事件覆盖声明，负责其真实性；source 与其他输入一起冻结并参与指纹。
+read_account_snapshots 在只读事务返回账户与快照，list_snapshots 提供兼容列表接口。
 """
 
 import hashlib
@@ -35,11 +36,11 @@ def _method_hash():
 _LOADED_METHOD_SHA256 = _method_hash()
 
 
-def refresh(store, account_id, buy_order_id, valuation_date, nav, coverage):
+def refresh(store, account_id, buy_order_id, valuation_date, nav, coverage, source=None):
     """在写锁内读取当前账本和时钟，返回已有或新增的版本记录。"""
     day = _day(valuation_date).isoformat()
     # 固定调用方输入，避免等待写锁期间对象发生变化。
-    nav, coverage = json.loads(_json([nav, coverage]))
+    nav, coverage, source = json.loads(_json([nav, coverage, source]))
     with closing(store._connect()) as db:
         db.execute("BEGIN IMMEDIATE")
         captured_at = _instant(store.clock()).isoformat()
@@ -51,7 +52,12 @@ def refresh(store, account_id, buy_order_id, valuation_date, nav, coverage):
         comparable = dict(output)
         comparable.pop("snapshot_at", None)
         content = dict(
-            state=state, nav=nav, coverage=coverage, method_sha256=method, result=comparable
+            state=state,
+            nav=nav,
+            coverage=coverage,
+            source=source,
+            method_sha256=method,
+            result=comparable,
         )
         fingerprint = hashlib.sha256(_json(content).encode("utf-8")).hexdigest()
         db.execute("""CREATE TABLE IF NOT EXISTS daily_supervision (
@@ -77,7 +83,7 @@ def refresh(store, account_id, buy_order_id, valuation_date, nav, coverage):
                 created=False,
             )
         version = row[0] + 1 if row else 1
-        inputs = dict(state=state, nav=nav, coverage=coverage)
+        inputs = dict(state=state, nav=nav, coverage=coverage, source=source)
         db.execute(
             "INSERT INTO daily_supervision VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (

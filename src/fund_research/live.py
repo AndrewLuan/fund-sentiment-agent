@@ -57,6 +57,7 @@ from .paper import (
     FundRules,
     PaperStore,
     _close,
+    _instant,
     _offset,
     policy_sha256,
 )
@@ -90,6 +91,7 @@ class LiveSettings(Record):
     root: str = "data/forward"
     automation_id: str | None = None
     refresh_automation_id: str | None = None
+    daily_supervision_enabled: bool = False
     shadow_enabled: bool = False
     shadow_version: str = "1"
     shadow_buy_amounts: dict[str, str] = Field(default_factory=dict)
@@ -335,14 +337,17 @@ class LiveSession:
         """更新净值、既有订单和结果；不产生新预测或交易申请。"""
         with self.lock:
             self._shadow_error = None
+            self._daily_errors = []
             self.initialize()
             try:
                 self.paper.reconcile_advices()
                 self._recover_preparing_intents()
                 self._recover_existing_shadow_associations()
-                _, history = self._fetch()
+                market_path, history = self._fetch()
                 self.paper.advance(self._paper_history(history))
                 self._advance_existing_shadow(history)
+                if self.settings.daily_supervision_enabled:
+                    self._refresh_daily_supervision(market_path, history)
                 settle_previous(
                     self.ledger,
                     history,
@@ -1282,6 +1287,206 @@ class LiveSession:
         except (sqlite3.Error, ValueError, OSError) as exc:
             return {"accounts": [], "scenarios": [], "error": f"{type(exc).__name__}: {exc}"}
 
+    def _refresh_daily_supervision(self, market_path, history):
+        """对建议关联的既有买单保存反馈，不产生交易或覆盖声明。"""
+        from .daily_supervision import refresh as save_feedback
+        from .shadow import ShadowStore
+
+        self._daily_errors = []
+        try:
+            market_path = Path(market_path).resolve(strict=True)
+            payload = market_path.read_bytes()
+            digest = sha256(payload).hexdigest()
+            manifest = json.loads((self.root / "market-latest.json").read_bytes())
+            if (
+                (self.root / manifest["path"]).resolve() != market_path
+                or manifest["sha256"] != digest
+                or history.to_csv(index=False).encode() != payload
+            ):
+                raise ValueError("supervision market snapshot mismatch")
+            source = {"path": str(market_path), "sha256": digest}
+        except Exception as exc:
+            self._daily_errors.append(
+                {"account_id": None, "buy_order_id": None, "error": f"{type(exc).__name__}: {exc}"}
+            )
+            return
+        stores = [("strategy", self.paper, ["frequency", "sentiment"])]
+        shadow_path = self.root / "shadow.sqlite3"
+        if shadow_path.is_file():
+            try:
+                shadow = ShadowStore(shadow_path, clock=self.clock).paper
+                stores.append(("shadow", shadow, shadow.accounts()))
+            except Exception as exc:
+                self._daily_errors.append(
+                    {
+                        "account_id": None,
+                        "buy_order_id": None,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+        day = self.clock().astimezone(SHANGHAI).date()
+        for kind, store, account_ids in stores:
+            for account_id in account_ids:
+                try:
+                    with closing(store._connect()) as db:
+                        db.execute("BEGIN")
+                        state = store._load(db, account_id)
+                        requests = dict(
+                            db.execute(
+                                "SELECT request, order_id FROM requests WHERE account=?",
+                                (account_id,),
+                            ).fetchall()
+                        )
+                    orders = {o["order_id"]: o for o in state["orders"]}
+                    pairs = []
+                    for advice in state.get("advices", []):
+                        intent = advice["intent"]
+                        order = orders.get(requests.get(intent["request_id"]))
+                        if (
+                            intent["action"] == "buy"
+                            and order is not None
+                            and order["side"] == "buy"
+                            and order["fund_code"] == intent["fund_code"]
+                            and order["prediction_id"] == intent["prediction_id"]
+                        ):
+                            pairs.append(
+                                (
+                                    order["order_id"],
+                                    order["fund_code"],
+                                    date.fromisoformat(order["execution_date"]),
+                                )
+                            )
+                except Exception as exc:
+                    self._record_daily_failure(store, kind, account_id, None, source, exc)
+                    continue
+                for buy_id, code, execution_day in pairs:
+                    candidates = history[(history.fund_code == code) & (history.nav_date <= day)]
+                    dates = [day]
+                    if not candidates.empty:
+                        latest_day = candidates.nav_date.max()
+                        if execution_day <= latest_day < day:
+                            dates.insert(0, latest_day)
+                    for valuation_day in dates:
+                        try:
+                            rows = candidates[candidates.nav_date == valuation_day]
+                            nav = None
+                            if len(rows) == 1:
+                                row = rows.iloc[0]
+                                nav = dict(
+                                    fund_code=code,
+                                    nav_date=valuation_day.isoformat(),
+                                    nav=str(row.unit_nav),
+                                    observed_at=pd.Timestamp(row.observed_at).isoformat(),
+                                    source=row.source,
+                                )
+                            save_feedback(
+                                store, account_id, buy_id, valuation_day, nav, None, source=source
+                            )
+                        except Exception as exc:
+                            self._record_daily_failure(store, kind, account_id, buy_id, source, exc)
+
+    def _record_daily_failure(self, store, kind, account_id, buy_id, source, exc):
+        """按批次保留反馈失败；账本不可写时保留当前报告错误。"""
+        error = dict(
+            kind=kind,
+            account_id=account_id,
+            buy_order_id=buy_id,
+            error=f"{type(exc).__name__}: {exc}",
+            recorded_at=self.clock().isoformat(),
+            source=source,
+        )
+        self._daily_errors.append(error)
+        try:
+            with closing(sqlite3.connect(store.path)) as db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS daily_supervision_failures (kind TEXT, account_id TEXT, buy_order_id TEXT, recorded_at TEXT, error TEXT, source_json TEXT)"
+                )
+                db.execute(
+                    "INSERT INTO daily_supervision_failures VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        kind,
+                        account_id,
+                        buy_id,
+                        error["recorded_at"],
+                        error["error"],
+                        json.dumps(source, sort_keys=True),
+                    ),
+                )
+                db.commit()
+        except sqlite3.Error:
+            pass
+
+    def _daily_supervision_report(self):
+        """只读展示每个买入批次最新快照和当前反馈错误。"""
+        from .daily_supervision import read_account_snapshots
+
+        result = {
+            "enabled": self.settings.daily_supervision_enabled,
+            "strategy": [],
+            "shadow": [],
+            "errors": list(getattr(self, "_daily_errors", [])),
+        }
+        paths = [("strategy", self.paper.path, ["frequency", "sentiment"])]
+        shadow_path = self.root / "shadow.sqlite3"
+        if shadow_path.is_file():
+            try:
+                with closing(
+                    sqlite3.connect(shadow_path.resolve().as_uri() + "?mode=ro", uri=True)
+                ) as db:
+                    if db.execute("SELECT value FROM shadow_meta WHERE key='kind'").fetchone() != (
+                        "shadow-v1",
+                    ):
+                        raise ValueError("invalid shadow database")
+                    ids = [r[0] for r in db.execute("SELECT id FROM accounts")]
+                paths.append(("shadow", shadow_path, ids))
+            except (ValueError, sqlite3.Error, OSError) as exc:
+                result["errors"].append({"kind": "shadow", "error": str(exc)})
+        for kind, path, ids in paths:
+            for account_id in ids:
+                try:
+                    snapshots = read_account_snapshots(path, account_id)["snapshots"]
+                    latest = {}
+                    seen = {}
+                    for item in snapshots:
+                        buy_id = item["result"]["buy_order_id"]
+                        when = _instant(item["captured_at"])
+                        valuation = item["result"]["valuation_date"]
+                        date.fromisoformat(valuation)
+                        version = item["version"]
+                        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+                            raise ValueError("invalid supervision version")
+                        key = (buy_id, when, valuation, version)
+                        if key in seen and item != seen[key]:
+                            raise ValueError("conflicting supervision version")
+                        seen[key] = item
+                        identity = (buy_id, valuation)
+                        prior = latest.get(identity)
+                        if (
+                            prior is None
+                            or when > prior[0]
+                            or (when == prior[0] and version > prior[1]["version"])
+                        ):
+                            latest[identity] = (when, item)
+                    for _, item in latest.values():
+                        result[kind].append(
+                            dict(
+                                account_id=account_id,
+                                version=item["version"],
+                                captured_at=item["captured_at"],
+                                source=item["inputs"].get("source"),
+                                result=item["result"],
+                            )
+                        )
+                except Exception as exc:
+                    result["errors"].append(
+                        {
+                            "kind": kind,
+                            "account_id": account_id,
+                            "error": f"{type(exc).__name__}: {exc}",
+                        }
+                    )
+        return result
+
     def write_report(self, history, *, error=None):
         if history is None:
             try:
@@ -1323,6 +1528,7 @@ class LiveSession:
             "warnings": list(dict.fromkeys(warnings)),
             "accounts": accounts,
             "shadow": self._shadow_report(rows),
+            "daily_supervision": self._daily_supervision_report(),
             "forecasts": forecasts,
             "prediction_scores": {**self.ledger.score(), "method_names": names},
             "market_data": []

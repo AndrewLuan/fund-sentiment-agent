@@ -612,3 +612,265 @@ def test_shadow_report_reads_single_wal_snapshot(rig, monkeypatch):
             ).fetchone()[0]
         )
     assert updated["concurrent_marker"] == "after"
+
+
+def test_daily_supervision_missing_late_and_independent_accounts(rig):
+    from datetime import date, timedelta
+
+    from fund_research.daily_supervision import read_account_snapshots
+
+    live, clock, source = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "daily_supervision_enabled": True,
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {c: "100" for c in codes},
+            "shadow_buy_sources": {c: "fixture" for c in codes},
+        }
+    )
+    live.cycle()
+    clock[0] += timedelta(days=1)
+    missing = live.refresh()
+    assert len(missing["daily_supervision"]["strategy"]) == 2
+    assert len(missing["daily_supervision"]["shadow"]) == 2
+    assert all(
+        x["result"]["buy_status"] == "pending" for x in missing["daily_supervision"]["strategy"]
+    )
+    first = missing["daily_supervision"]["strategy"][0]
+    import hashlib
+    from pathlib import Path
+
+    assert (
+        hashlib.sha256(Path(first["source"]["path"]).read_bytes()).hexdigest()
+        == first["source"]["sha256"]
+    )
+    state = read_account_snapshots(live.paper.path, "frequency")
+    assert all(x["inputs"]["nav"] is None for x in state["snapshots"])
+    source["last"] = date(2025, 3, 4)
+    clock[0] = clock[0].replace(hour=21)
+    late = live.refresh()
+    assert all(x["version"] == 2 for x in late["daily_supervision"]["strategy"])
+    assert all(
+        x["result"]["buy_status"] == "executed" for x in late["daily_supervision"]["strategy"]
+    )
+    source["last"] = date(2025, 3, 5)
+    clock[0] += timedelta(days=1)
+    report = live.refresh()
+    items = [
+        x
+        for x in report["daily_supervision"]["strategy"] + report["daily_supervision"]["shadow"]
+        if x["result"]["valuation_date"] == "2025-03-05"
+    ]
+    assert len(items) == 4
+    assert all("event_coverage_unknown" in x["result"]["reasons"] for x in items)
+    assert all(x["result"]["final_profit_exact"] is None for x in items)
+    assert all(x["result"]["provisional_price_direction"] != "unknown" for x in items)
+    assert all(len(a["orders"]) <= 2 for a in report["accounts"])
+    assert all(len(a["orders"]) == 1 for a in report["shadow"]["accounts"])
+
+
+def test_daily_failure_isolated_and_persisted(rig, monkeypatch):
+    import sqlite3
+
+    import fund_research.daily_supervision as daily
+
+    live, _, _ = rig
+    live.settings = live.settings.model_copy(update={"daily_supervision_enabled": True})
+    live.cycle()
+    original = daily.refresh
+    calls = []
+
+    def fail_one(store, account_id, buy_id, *args, **kwargs):
+        calls.append(buy_id)
+        if len(calls) == 1:
+            raise ValueError("synthetic batch failure")
+        return original(store, account_id, buy_id, *args, **kwargs)
+
+    monkeypatch.setattr(daily, "refresh", fail_one)
+    report = live.refresh()
+    assert len(report["daily_supervision"]["strategy"]) == 1
+    assert len(report["daily_supervision"]["errors"]) == 1
+    assert "synthetic batch failure" in report["daily_supervision"]["errors"][0]["error"]
+    with sqlite3.connect(live.paper.path) as db:
+        assert db.execute("SELECT count(*) FROM daily_supervision_failures").fetchone()[0] == 1
+
+
+def test_daily_supervision_rejects_modified_market_snapshot(rig, monkeypatch):
+    live, _, _ = rig
+    live.settings = live.settings.model_copy(update={"daily_supervision_enabled": True})
+    live.cycle()
+    fetch = live._fetch
+
+    def tamper():
+        path, history = fetch()
+        path.write_bytes(b"altered")
+        return path, history
+
+    monkeypatch.setattr(live, "_fetch", tamper)
+    report = live.refresh()
+    assert not report["daily_supervision"]["strategy"]
+    assert any("snapshot mismatch" in e["error"] for e in report["daily_supervision"]["errors"])
+
+
+def test_daily_report_selects_newest_version_at_same_capture_time(rig, monkeypatch):
+    import hashlib
+    from datetime import date, timedelta
+    from pathlib import Path
+
+    from fund_research.daily_supervision import read_account_snapshots
+
+    live, clock, market = rig
+    live.settings = live.settings.model_copy(update={"daily_supervision_enabled": True})
+    live.cycle()
+    clock[0] += timedelta(days=2)
+    market["last"] = date(2025, 3, 5)
+    first = live.refresh()
+    first_records = first["daily_supervision"]["strategy"]
+    assert len(first_records) == 2
+    fetch = live.fetcher
+
+    def changed(code):
+        frame = fetch(code)
+        frame.loc[frame.index[-1], "unit_nav"] += 0.25
+        return frame
+
+    live.fetcher = changed
+    second = live.refresh()
+    records = second["daily_supervision"]["strategy"]
+    assert len(records) == 2
+    assert all(item["version"] == 2 for item in records)
+    assert all(item["captured_at"] == first_records[0]["captured_at"] for item in records)
+    assert all(
+        hashlib.sha256(Path(item["source"]["path"]).read_bytes()).hexdigest()
+        == item["source"]["sha256"]
+        for item in records
+    )
+    assert all(item["source"]["sha256"] != first_records[0]["source"]["sha256"] for item in records)
+    snapshots = read_account_snapshots(live.paper.path, "frequency")["snapshots"]
+    assert len(snapshots) == 4
+    assert all(item["result"]["nav"]["nav"] == "1.49" for item in records)
+    import copy
+
+    import fund_research.daily_supervision as daily
+
+    original = daily.read_account_snapshots
+    for conflict_kind in ("date", "version"):
+
+        def conflicting(path, account_id):
+            data = original(path, account_id)
+            if account_id == "frequency":
+                duplicate = copy.deepcopy(data["snapshots"][-1])
+                if conflict_kind == "date":
+                    duplicate["result"]["valuation_date"] = "2025-03-04"
+                else:
+                    duplicate["result"]["final_profit_exact"] = "999"
+                data["snapshots"].append(duplicate)
+            return data
+
+        monkeypatch.setattr(daily, "read_account_snapshots", conflicting)
+        invalid = live._daily_supervision_report()
+        if conflict_kind == "date":
+            assert not invalid["errors"]
+        else:
+            assert any("conflicting supervision" in error["error"] for error in invalid["errors"])
+        monkeypatch.setattr(daily, "read_account_snapshots", original)
+
+
+def test_daily_supervision_cross_midnight_late_nav(rig):
+    from datetime import date, timedelta
+
+    from fund_research.daily_supervision import read_account_snapshots
+
+    live, clock, market = rig
+    live.settings = live.settings.model_copy(update={"daily_supervision_enabled": True})
+    live.cycle()
+    clock[0] += timedelta(days=1)
+    first = live.refresh()
+    assert all(
+        item["result"]["valuation_date"] == "2025-03-04"
+        for item in first["daily_supervision"]["strategy"]
+    )
+    assert all(
+        item["result"]["buy_status"] == "pending" for item in first["daily_supervision"]["strategy"]
+    )
+    clock[0] += timedelta(days=1)
+    market["last"] = date(2025, 3, 4)
+    report = live.refresh()
+    rows = report["daily_supervision"]["strategy"]
+    yesterday = [item for item in rows if item["result"]["valuation_date"] == "2025-03-04"]
+    today = [item for item in rows if item["result"]["valuation_date"] == "2025-03-05"]
+    assert len(yesterday) == len(today) == 2
+    assert all(item["version"] == 2 and item["result"]["nav"] is not None for item in yesterday)
+    assert all(item["captured_at"].startswith("2025-03-05") for item in yesterday)
+    assert all(item["result"]["nav"]["observed_at"].startswith("2025-03-05") for item in yesterday)
+    assert all(item["result"]["nav"] is None for item in today)
+    before = read_account_snapshots(live.paper.path, "frequency")["snapshots"]
+    live.refresh()
+    after = read_account_snapshots(live.paper.path, "frequency")["snapshots"]
+    assert len(after) == len(before)
+
+
+def test_historical_nav_observation_and_source_corrections_are_versioned(rig):
+    from datetime import date, timedelta
+
+    from fund_research.daily_supervision import read_account_snapshots
+
+    live, clock, market = rig
+    live.settings = live.settings.model_copy(update={"daily_supervision_enabled": True})
+    live.cycle()
+    clock[0] += timedelta(days=2)
+    market["last"] = date(2025, 3, 4)
+    fetch = live.fetcher
+    phase = ["early"]
+
+    def observed(code):
+        frame = fetch(code)
+        if phase[0] == "early":
+            frame.loc[frame["nav_date"].dt.date == date(2025, 3, 4), "observed_at"] = (
+                "2025-03-04T06:00:00+00:00"
+            )
+        if phase[0] == "source_changed":
+            frame["source"] = "corrected fixture source"
+        return frame
+
+    live.fetcher = observed
+    live.refresh()
+    initial = [
+        x
+        for x in read_account_snapshots(live.paper.path, "frequency")["snapshots"]
+        if x["result"]["valuation_date"] == "2025-03-04"
+    ]
+    assert len(initial) == 2
+    assert all(x["inputs"]["nav"]["observed_at"].startswith("2025-03-04") for x in initial)
+    clock[0] += timedelta(minutes=1)
+    phase[0] = "late"
+    live.refresh()
+    later = [
+        x
+        for x in read_account_snapshots(live.paper.path, "frequency")["snapshots"]
+        if x["result"]["valuation_date"] == "2025-03-04"
+    ]
+    assert len(later) == 4
+    assert all(
+        x["inputs"]["nav"]["observed_at"].startswith("2025-03-05")
+        for x in later
+        if x["version"] == 2
+    )
+    clock[0] += timedelta(minutes=1)
+    phase[0] = "source_changed"
+    live.refresh()
+    corrected = [
+        x
+        for x in read_account_snapshots(live.paper.path, "frequency")["snapshots"]
+        if x["result"]["valuation_date"] == "2025-03-04"
+    ]
+    assert len(corrected) == 6
+    assert all(
+        x["inputs"]["nav"]["source"] == "corrected fixture source"
+        for x in corrected
+        if x["version"] == 3
+    )
+    assert {x["inputs"]["source"]["sha256"] for x in corrected if x["version"] == 2} != {
+        x["inputs"]["source"]["sha256"] for x in corrected if x["version"] == 3
+    }

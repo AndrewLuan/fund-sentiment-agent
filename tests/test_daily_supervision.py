@@ -287,3 +287,18 @@ def test_account_snapshot_missing_and_isolation(tmp_path):
     refresh(store, "a", "b", "2026-11-10", nav, coverage)
     other = read_account_snapshots(store.path, "other")
     assert other["state"]["account_id"] == "other" and other["snapshots"] == []
+
+
+def test_source_without_nav_is_frozen_and_versioned(tmp_path):
+    store, now, _, coverage = fixture(tmp_path)
+    source = {"path": "synthetic.csv", "sha256": "a" * 64, "observed_at": now[0].isoformat()}
+    first = refresh(store, "a", "b", "2026-11-10", None, coverage, source=source)
+    assert first["inputs"]["nav"] is None and first["inputs"]["source"] == source
+    source["path"] = "changed.csv"
+    assert first["inputs"]["source"]["path"] == "synthetic.csv"
+    same = refresh(store, "a", "b", "2026-11-10", None, coverage, source=first["inputs"]["source"])
+    assert same["version"] == 1 and not same["created"]
+    changed = refresh(store, "a", "b", "2026-11-10", None, coverage, source=source)
+    assert changed["version"] == 2 and changed["fingerprint"] != first["fingerprint"]
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT count(*) FROM daily_supervision").fetchone()[0] == 2

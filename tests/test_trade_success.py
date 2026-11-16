@@ -77,6 +77,44 @@ def test_record_validation_and_threshold(tmp_path, winners):
     store.advance(buys + sales)
     assert summarize("a", pending, current())["stale_snapshot_count"] == 20
     records = snapshots()
+    import hashlib
+
+    from fund_research.daily_supervision import _json
+
+    legacy = copy.deepcopy(records[0])
+    legacy["inputs"].pop("source")
+    comparable = dict(legacy["result"])
+    comparable.pop("snapshot_at")
+    content = dict(**legacy["inputs"], method_sha256=legacy["method_sha256"], result=comparable)
+    legacy["fingerprint"] = hashlib.sha256(_json(content).encode()).hexdigest()
+    assert summarize("a", [legacy], current())["completed"] == 1
+    sourced = refresh(
+        store,
+        "a",
+        ids[0],
+        "2026-11-06",
+        records[0]["inputs"]["nav"],
+        records[0]["inputs"]["coverage"],
+        source={"path": "synthetic", "sha256": "a" * 64},
+    )
+    assert summarize("a", [sourced], current())["completed"] == 1
+    tampered_source = copy.deepcopy(sourced)
+    tampered_source["inputs"]["source"]["path"] = "altered"
+    assert summarize("a", [tampered_source], current())["completed"] == 0
+    later_day = refresh(store, "a", ids[0], "2026-11-09", None, records[0]["inputs"]["coverage"])
+    assert later_day["captured_at"] == sourced["captured_at"]
+    assert summarize("a", [later_day, sourced], current())["completed"] == 1
+    invalid_latest = copy.deepcopy(later_day)
+    invalid_latest["fingerprint"] = "0" * 64
+    assert summarize("a", [invalid_latest, sourced], current())["completed"] == 0
+    duplicate_conflict = copy.deepcopy(later_day)
+    duplicate_conflict["fingerprint"] = "f" * 64
+    with pytest.raises(ValueError, match="conflicting"):
+        summarize("a", [later_day, duplicate_conflict], current())
+    bad_date = copy.deepcopy(later_day)
+    bad_date["result"]["valuation_date"] = "20261109"
+    with pytest.raises(ValueError, match="valuation date"):
+        summarize("a", [bad_date], current())
     assert summarize("a", records, current())["completed"] == 20
     assert summarize("a", records, current())["threshold_met"] is (winners > 10)
     view = read_account_snapshots(store.path, "a")
