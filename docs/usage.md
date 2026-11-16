@@ -1052,3 +1052,13 @@ uv run fund-research forward-signal-supervision --account frequency --account se
 ```
 
 入口读取现有前向数据库和账本，文件锁可创建锁文件。目录身份检查与文件锁协调遵守项目锁约定的进程；研究信号输出用于开发监督。
+
+### 管理人公告发现
+
+显式指定管理人、基金、页码、预算和输出目录，入口按页保存原始响应并报告解析状态。实际采集由 Codex 原生子会话执行，覆盖和份额适用性保持待核验。
+
+```bash
+uv run python -m fund_research.official_announcement_cli --site huaan --fund-code 022653 --page 1 --output-dir data/research/official-notices --max-pages 1 --total-seconds 30 --page-seconds 20 --max-bytes 1048576 --connect-timeout 5 --read-timeout 10 --user-agent 'Mozilla/5.0'
+```
+
+支持 `huaan`、`bosera` 和 `zofund` 对应的已配置基金。采集期间生成独立原件记录；持久化失败时状态为未知，覆盖结果始终为 `unknown`。
