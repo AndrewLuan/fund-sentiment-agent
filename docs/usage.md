@@ -975,6 +975,8 @@ PYTHONPATH=src .venv/bin/python autoresearch/classic-261028-2237/run_current_coh
 
 本地只读看板可用 `.venv/bin/python -m streamlit run src/fund_research/dashboard.py --server.address 127.0.0.1 --server.port 8501 --server.headless true -- --report data/forward/report.json` 启动，每 30 秒读取报告，地址为 `http://127.0.0.1:8501`。它展示数据源提供的日频净值；主机和 Codex 必须可运行才能执行计划任务。
 
+逐建议每日反馈显示策略建议、最新估值日、关联批次的暂定价格变化与待核验原因；展开明细可查看各日记录和影子卖出假设。报告未包含该区块或来源核验失败时，页面会显示相应状态。
+
 账户收益对照前逐基金列出最新净值所属日；缺失日期显示“未知”。下方行情时效表的获取时间对应各基金最新净值日期的记录，报告生成时间单独显示。页面只展示已取得数据的时间，不推断基金应在何时公布净值。
 
 新生成报告的预测表包含账本原有预测理由和信息截止时间，便于结合概率理解当时依据。旧报告缺少这两个字段时显示“未记录”；下一次授权的正常报告更新会包含它们。

@@ -66,6 +66,70 @@ def test_legacy_report_does_not_invent_cycle(monkeypatch, tmp_path):
     assert any("报告未提供周期信息" in item.value for item in app.caption)
 
 
+def test_advice_daily_feedback_distinguishes_lot_and_shadow(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    observation = {
+        "result": {
+            "buy_order_id": "buy-1",
+            "valuation_date": "2026-11-16",
+            "nav": {"observed_at": "2026-11-16T09:00:00Z"},
+            "provisional_price_profit_before_distributions_conversions_future_exit_fees_exact": "12.50",
+            "reasons": ["coverage_verification_unavailable"],
+        }
+    }
+    report = {
+        "advice_view": {
+            "status": "available",
+            "supervision_enabled": True,
+            "strategy": [
+                {
+                    "account_id": "frequency",
+                    "fund_code": "003096",
+                    "request_id": "sale-1",
+                    "action": "sell",
+                    "status": "paid",
+                    "observations": [observation],
+                    "reasons": [],
+                }
+            ],
+            "shadow": [
+                {
+                    "account_id": "sentiment",
+                    "fund_code": "003096",
+                    "request_id": "shadow-1",
+                    "action": "sell",
+                    "status": "submitted",
+                    "observations": [],
+                    "assumptions": {"sell_assumption": {"units": "5", "cost": "10"}},
+                }
+            ],
+            "errors": [],
+        }
+    }
+    content = json.dumps(report)
+    path.write_text(content)
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    table = app.dataframe[0].value
+    assert table.iloc[0]["关联批次"] == "buy-1"
+    assert table.iloc[0]["关联批次价格变化（元）"] == "12.50"
+    assert "公司行为覆盖待核验" in table.iloc[0]["说明"]
+    assert any("卖出行展示关联买入批次" in text.value for text in app.caption)
+    assert any("频率策略" in text.value and "12.50" in text.value for text in app.markdown)
+    assert any("假设份额 5" in text.value for text in app.markdown)
+    assert path.read_text() == content
+
+
+def test_invalid_advice_rows_show_warning(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps({"advice_view": {"status": "available", "strategy": [], "shadow": ["invalid"]}})
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("逐建议反馈暂时无法核验" in warning.value for warning in app.warning)
+
+
 def test_prediction_scores_keep_groups_missing_values_and_one_shared_day(monkeypatch, tmp_path):
     path = tmp_path / "report.json"
     groups = {

@@ -5,6 +5,7 @@
 # 每条预测展示报告内保存的理由与信息截止；旧报告缺字段时显示未记录。
 # 收益对照前逐基金展示最新净值所属日；获取时刻在行情时效表中单独显示。
 # 最近预测周期显示目标日、截止及报告生成时的应用状态；旧报告保留未知或无记录，
+# 逐建议反馈展示各估值日价格观察、影子假设及未知原因，最终净收益以证据核验为准。
 # 数据错误优先显示未能核验，不推断计划任务状态或将净值刷新解释成新预测。
 # 不从页面预测明细重算分数；旧报告未附评分与没有预测分别提示，金额和方向成绩不混合。
 # 报告生成时间超过24小时则提示陈旧；此阈值只判断文件更新，不推断基金净值发布日历。
@@ -140,10 +141,75 @@ def started(account, market):
     )
 
 
+def advice_daily_rows(items):
+    """把报告中的每条建议与逐日观察展开为可比较的表格行。"""
+    action_names = {"buy": "买入", "sell": "卖出", "hold": "持有"}
+    status_names = {
+        "pending": "待成交",
+        "executed": "已成交",
+        "confirmed": "已确认",
+        "awaiting_payment": "待到账",
+        "paid": "已到账",
+        "submitted": "已提交",
+        "blocked": "受阻",
+        "skipped": "未下单",
+        "unknown": "未知",
+    }
+    reasons = {
+        "daily_feedback_unavailable": "暂无日度观察",
+        "coverage_verification_unavailable": "公司行为覆盖待核验",
+        "event_coverage_unknown": "公司行为覆盖待核验",
+        "snapshot_unverified": "来源或计算未能核验",
+        "sell_allocation_unknown": "卖出批次分配待核验",
+        "order_identity_mismatch": "订单身份未能核验",
+    }
+    rows = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        observations = item.get("observations") or [None]
+        for observation in observations:
+            observation = observation if isinstance(observation, dict) else {}
+            result = observation.get("result") or {}
+            if not isinstance(result, dict):
+                result = {}
+            nav = result.get("nav") if isinstance(result.get("nav"), dict) else {}
+            raw_reasons = []
+            for value in (item.get("reasons"), result.get("reasons"), result.get("price_reasons")):
+                if isinstance(value, list):
+                    raw_reasons.extend(value)
+            if item.get("advice_reason"):
+                raw_reasons.append(item["advice_reason"])
+            reason_text = "；".join(dict.fromkeys(reasons.get(str(x), str(x)) for x in raw_reasons))
+            amount_value = result.get(
+                "provisional_price_profit_before_distributions_conversions_future_exit_fees_exact"
+            )
+            action = item.get("action")
+            rows.append(
+                {
+                    "账户": item.get("account_id") or "未知",
+                    "基金": item.get("fund_code") or "未知",
+                    "建议": action_names.get(action, action or "未知"),
+                    "建议编号": item.get("request_id") or "未知",
+                    "状态": status_names.get(item.get("status"), item.get("status") or "未知"),
+                    "关联批次": result.get("buy_order_id")
+                    or result.get("initial_holding_id")
+                    or "待关联",
+                    "估值日": result.get("valuation_date") or "待观察",
+                    "净值获取时间": beijing(nav.get("observed_at")),
+                    "关联批次价格变化（元）": str(amount_value)
+                    if amount_value is not None
+                    else "未知",
+                    "说明": reason_text or "—",
+                }
+            )
+    return rows
+
+
 def render(path):
     st.set_page_config(layout="wide")
     st.title("基金模拟收益")
-    st.caption("模拟订单，不是实盘交易。收益按官方日频净值更新，不是盘中报价。")
+    st.caption("模拟订单与收益按数据源的日频净值更新。")
     report, error = load_report(path)
     if error:
         st.warning(error)
@@ -275,10 +341,10 @@ def render(path):
             st.write("累计收益率对照")
             st.line_chart(pd.DataFrame(points), x="时间", y="累计收益率 (%)", color="账户")
         else:
-            st.info("尚无可绘制的收益记录，等待官方净值。")
+            st.info("尚无可绘制的收益记录，等待净值。")
         for account in accounts:
             st.subheader(account.get("name") or account.get("account_id") or "账户")
-            st.write("持仓与官方净值")
+            st.write("持仓与日频净值")
             positions = account.get("positions", [])
             if positions:
                 st.dataframe(
@@ -320,6 +386,63 @@ def render(path):
                 )
             else:
                 st.caption("暂无订单。")
+    st.subheader("逐建议每日反馈")
+    advice_view = report.get("advice_view")
+    if not isinstance(advice_view, dict):
+        st.info("报告尚未包含逐建议反馈；等待下一次报告更新。")
+    elif advice_view.get("status") != "available" or any(
+        not isinstance(advice_view.get(key, []), list)
+        or any(not isinstance(item, dict) for item in advice_view.get(key, []))
+        for key in ("strategy", "shadow")
+    ):
+        st.warning("逐建议反馈暂时无法核验。")
+        for error in (
+            advice_view.get("errors", []) if isinstance(advice_view.get("errors", []), list) else []
+        ):
+            st.caption(str(error))
+    else:
+        st.caption(
+            "价格变化为暂定观察；公司行为及未来退出费用仍需核验。卖出行展示关联买入批次的观察。"
+        )
+        if not advice_view.get("supervision_enabled"):
+            st.info("日度监督尚未启用，现有建议状态仍可查看。")
+        strategy_rows = advice_daily_rows(advice_view.get("strategy", []))
+        if strategy_rows:
+            for item in advice_view.get("strategy", []):
+                rows = advice_daily_rows([item])
+                if not rows:
+                    continue
+                latest = max(
+                    rows, key=lambda row: row["估值日"] if row["估值日"] != "待观察" else ""
+                )
+                price = latest["关联批次价格变化（元）"]
+                account = {"frequency": "频率策略", "sentiment": "舆情策略"}.get(
+                    latest["账户"], latest["账户"]
+                )
+                st.write(
+                    f"{account} · {latest['基金']} · {latest['建议']} · {latest['状态']} · "
+                    f"关联批次价格变化 {price}{' 元' if price != '未知' else ''}"
+                )
+                st.caption(f"估值日：{latest['估值日']} · {latest['说明']}")
+            with st.expander("查看策略建议每日明细"):
+                st.dataframe(strategy_rows, hide_index=True, width="stretch")
+        else:
+            st.caption("暂无策略建议。")
+        shadow_items = advice_view.get("shadow", [])
+        if shadow_items:
+            with st.expander("查看影子模拟与持仓假设"):
+                st.caption("影子场景独立展示；卖出场景采用假设持仓。")
+                st.dataframe(advice_daily_rows(shadow_items), hide_index=True, width="stretch")
+                for item in shadow_items:
+                    assumptions = item.get("assumptions") or {}
+                    holding = assumptions.get("sell_assumption") or {}
+                    if holding:
+                        st.write(
+                            f"{item.get('fund_code') or '未知基金'} · 假设份额 {holding.get('units', '未知')} · "
+                            f"假设成本 {holding.get('cost', '未知')}"
+                        )
+        for error in advice_view.get("errors", []):
+            st.caption(f"反馈核验：{error}")
     st.subheader("前向预测")
     scores = report.get("prediction_scores")
     if scores is None:

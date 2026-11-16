@@ -35,6 +35,7 @@ import os
 import sqlite3
 import tempfile
 from contextlib import closing
+from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, localcontext
 from hashlib import sha256
@@ -1868,6 +1869,63 @@ class LiveSession:
                         result[output_key].append(entry)
         return result
 
+    def _advice_daily_report(self, rows):
+        """在项目锁内复核账户、影子和监督记录后构造建议视图。"""
+        from .advice_daily_view import build_advice_view
+        from .daily_supervision import read_account_snapshots
+
+        def fingerprint(value):
+            return sha256(
+                json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
+            ).hexdigest()
+
+        try:
+            with self.lock:
+                with self.ledger.lock:
+                    accounts = {
+                        account: read_account_snapshots(
+                            self.paper.path, account, include_requests=True
+                        )
+                        for account in ("frequency", "sentiment")
+                    }
+                    daily = self._daily_supervision_report()
+                    shadow = self._shadow_report(rows)
+                    view = build_advice_view(
+                        accounts, {"daily_supervision": daily, "shadow": shadow}
+                    )
+                    for item in view["strategy"] + view["shadow"]:
+                        for observation in item.get("observations", []):
+                            feedback = observation.get("result") or {}
+                            if feedback.get("final_profit_exact") is not None:
+                                feedback["final_profit_exact"] = None
+                                feedback.setdefault("reasons", []).append(
+                                    "coverage_verification_unavailable"
+                                )
+                    current_accounts = {
+                        account: read_account_snapshots(
+                            self.paper.path, account, include_requests=True
+                        )
+                        for account in ("frequency", "sentiment")
+                    }
+                    current_daily = self._daily_supervision_report()
+                    current_shadow = self._shadow_report(rows)
+                    if fingerprint([accounts, daily, shadow]) != fingerprint(
+                        [current_accounts, current_daily, current_shadow]
+                    ):
+                        raise ValueError("account, shadow or supervision changed")
+                    if shadow.get("error"):
+                        view["errors"].append(f"影子场景数据不可用: {shadow['error']}")
+                        return dict(status="unknown", **view)
+                    return dict(status="available", **view)
+        except Exception as exc:
+            return dict(
+                status="unknown",
+                strategy=[],
+                shadow=[],
+                supervision_enabled=False,
+                errors=[f"{type(exc).__name__}: {exc}"],
+            )
+
     def write_report(self, history, *, error=None):
         if history is None:
             try:
@@ -1926,5 +1984,13 @@ class LiveSession:
                 for code, frame in history.groupby("fund_code")
             ],
         }
+        report["daily_supervision"] = deepcopy(report["daily_supervision"])
+        for category in ("strategy", "shadow", "shadow_sell"):
+            for observation in report["daily_supervision"].get(category, []):
+                feedback = observation.get("result") or {}
+                if feedback.get("final_profit_exact") is not None:
+                    feedback["final_profit_exact"] = None
+                    feedback.setdefault("reasons", []).append("coverage_verification_unavailable")
+        report["advice_view"] = self._advice_daily_report(rows)
         atomic_json(self.root / "report.json", report)
         return report
