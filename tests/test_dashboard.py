@@ -30,10 +30,18 @@ def test_missing_report(monkeypatch, tmp_path):
     ("cycle", "expected"),
     [
         (None, "尚无周期记录"),
-        ({"target_nav_date": "2026-11-04", "deadline": "2026-11-03T12:45:00Z",
-          "sentiment_status": "applied"}, "目标净值日 2026-11-04 · 模拟申请已应用"),
-        ({"target_nav_date": "2026-11-04", "sentiment_status": "awaiting_codex_forecasts"},
-         "目标净值日 2026-11-04 · 等待舆情预测"),
+        (
+            {
+                "target_nav_date": "2026-11-04",
+                "deadline": "2026-11-03T12:45:00Z",
+                "sentiment_status": "applied",
+            },
+            "目标净值日 2026-11-04 · 模拟申请已应用",
+        ),
+        (
+            {"target_nav_date": "2026-11-04", "sentiment_status": "awaiting_codex_forecasts"},
+            "目标净值日 2026-11-04 · 等待舆情预测",
+        ),
         ({"sentiment_status": "applied", "error": "invalid"}, "状态未能核验"),
         ({"sentiment_status": []}, "状态未知"),
     ],
