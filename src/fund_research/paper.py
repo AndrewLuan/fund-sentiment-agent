@@ -261,34 +261,47 @@ class PaperStore:
             raise ValueError("duplicate advice request identity")
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            now = _instant(self.clock())
-            state = self._load(db, account_id)
-            records = state.setdefault("advices", [])
-            indexed = {row["intent"]["request_id"]: row for row in records}
-            if len(indexed) != len(records):
-                raise ValueError("duplicate stored advice identity")
-            changed = False
-            for intent in parsed:
-                payload = intent.model_dump(mode="json")
-                prior = indexed.get(intent.request_id)
-                if prior is not None:
-                    if prior["intent"] != payload:
-                        raise ValueError("advice identity reused with different intent")
-                    continue
-                row = {
-                    "intent": payload,
-                    "recorded_at": now.isoformat(),
-                    "status": "pending",
-                    "result": None,
-                }
-                records.append(row)
-                indexed[intent.request_id] = row
-                changed = True
-            changed = self._reconcile_advice_state(db, state, now) or changed
-            if changed:
-                self._save(db, state)
+            result = self._record_advice_batch_tx(db, account_id, parsed)
             db.commit()
-            return {item.request_id: indexed[item.request_id] for item in parsed}
+            return result
+
+    def _record_advice_batch_tx(self, db, account_id, parsed):
+        """调用者须使用本 store 的连接并先执行 BEGIN IMMEDIATE。
+
+        此处仅检查事务存在；数据库身份和写锁由调用者保证，连接和事务由调用者管理。
+        """
+        if not db.in_transaction:
+            raise ValueError("active transaction required")
+        parsed = [AdviceIntent.model_validate(item) for item in parsed]
+        if len({item.request_id for item in parsed}) != len(parsed):
+            raise ValueError("duplicate advice request identity")
+        now = _instant(self.clock())
+        state = self._load(db, account_id)
+        records = state.setdefault("advices", [])
+        indexed = {row["intent"]["request_id"]: row for row in records}
+        if len(indexed) != len(records):
+            raise ValueError("duplicate stored advice identity")
+        changed = False
+        for intent in parsed:
+            payload = intent.model_dump(mode="json")
+            prior = indexed.get(intent.request_id)
+            if prior is not None:
+                if prior["intent"] != payload:
+                    raise ValueError("advice identity reused with different intent")
+                continue
+            row = {
+                "intent": payload,
+                "recorded_at": now.isoformat(),
+                "status": "pending",
+                "result": None,
+            }
+            records.append(row)
+            indexed[intent.request_id] = row
+            changed = True
+        changed = self._reconcile_advice_state(db, state, now) or changed
+        if changed:
+            self._save(db, state)
+        return {item.request_id: indexed[item.request_id] for item in parsed}
 
     def find_order_by_request(self, account_id, request_id):
         """只读查找订单幂等键，用于恢复已提交但结果尚未记录的意图。"""
@@ -308,6 +321,21 @@ class PaperStore:
 
     def resolve_advice(self, account_id, request_id, *, status, reason, order_id=None):
         """记录意图处理结果；订单结果必须与现有请求和意图一致。"""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            result = self._resolve_advice_tx(
+                db, account_id, request_id, status=status, reason=reason, order_id=order_id
+            )
+            db.commit()
+            return result
+
+    def _resolve_advice_tx(self, db, account_id, request_id, *, status, reason, order_id=None):
+        """调用者须使用本 store 的连接并先执行 BEGIN IMMEDIATE。
+
+        此处仅检查事务存在；数据库身份和写锁由调用者保证，连接和事务由调用者管理。
+        """
+        if not db.in_transaction:
+            raise ValueError("active transaction required")
         if (
             status not in {"submitted", "blocked", "hold"}
             or not isinstance(reason, str)
@@ -316,61 +344,55 @@ class PaperStore:
             raise ValueError("invalid advice outcome")
         if (status == "submitted") != (order_id is not None):
             raise ValueError("submitted advice requires an order identity")
-        with closing(self._connect()) as db:
-            db.execute("BEGIN IMMEDIATE")
-            now = _instant(self.clock()).isoformat()
-            state = self._load(db, account_id)
-            matches = [
-                a for a in state.get("advices", []) if a["intent"]["request_id"] == request_id
-            ]
-            if len(matches) != 1:
-                raise ValueError("advice request must identify one intent")
-            advice = matches[0]
-            intent = AdviceIntent.model_validate(advice["intent"])
-            if status == "submitted":
-                request_row = db.execute(
-                    "SELECT order_id FROM requests WHERE account=? AND request=?",
-                    (account_id, request_id),
-                ).fetchone()
-                orders = [o for o in state["orders"] if o["order_id"] == order_id]
-                if request_row is None or request_row[0] != order_id or len(orders) != 1:
-                    raise ValueError("advice order does not match request")
-                order = orders[0]
-                if (
-                    order["fund_code"],
-                    order["side"],
-                    order["execution_date"],
-                    order["prediction_id"],
-                ) != (
-                    intent.fund_code,
-                    intent.action,
-                    intent.execution_date.isoformat(),
-                    intent.prediction_id,
-                ):
-                    raise ValueError("advice order does not match intent")
-            elif status == "hold" and intent.action != "hold":
-                raise ValueError("hold outcome requires a hold intent")
+        now = _instant(self.clock()).isoformat()
+        state = self._load(db, account_id)
+        matches = [a for a in state.get("advices", []) if a["intent"]["request_id"] == request_id]
+        if len(matches) != 1:
+            raise ValueError("advice request must identify one intent")
+        advice = matches[0]
+        intent = AdviceIntent.model_validate(advice["intent"])
+        if status == "submitted":
+            request_row = db.execute(
+                "SELECT order_id FROM requests WHERE account=? AND request=?",
+                (account_id, request_id),
+            ).fetchone()
+            orders = [o for o in state["orders"] if o["order_id"] == order_id]
+            if request_row is None or request_row[0] != order_id or len(orders) != 1:
+                raise ValueError("advice order does not match request")
+            order = orders[0]
             if (
-                status != "submitted"
-                and db.execute(
-                    "SELECT 1 FROM requests WHERE account=? AND request=?", (account_id, request_id)
-                ).fetchone()
+                order["fund_code"],
+                order["side"],
+                order["execution_date"],
+                order["prediction_id"],
+            ) != (
+                intent.fund_code,
+                intent.action,
+                intent.execution_date.isoformat(),
+                intent.prediction_id,
             ):
-                raise ValueError("advice has an order; reconcile before recording a blocked result")
-            result = {"status": status, "reason": reason, "order_id": order_id}
-            if advice["result"] is not None:
-                old = {key: advice["result"][key] for key in result}
-                if old != result or advice["status"] != status:
-                    raise ValueError("advice outcome conflicts with existing result")
-                db.commit()
-                return advice
-            if advice["status"] != "pending":
-                raise ValueError("advice state is inconsistent")
-            advice["status"] = status
-            advice["result"] = {**result, "recorded_at": now}
-            self._save(db, state)
-            db.commit()
+                raise ValueError("advice order does not match intent")
+        elif status == "hold" and intent.action != "hold":
+            raise ValueError("hold outcome requires a hold intent")
+        if (
+            status != "submitted"
+            and db.execute(
+                "SELECT 1 FROM requests WHERE account=? AND request=?", (account_id, request_id)
+            ).fetchone()
+        ):
+            raise ValueError("advice has an order; reconcile before recording a blocked result")
+        result = {"status": status, "reason": reason, "order_id": order_id}
+        if advice["result"] is not None:
+            old = {key: advice["result"][key] for key in result}
+            if old != result or advice["status"] != status:
+                raise ValueError("advice outcome conflicts with existing result")
             return advice
+        if advice["status"] != "pending":
+            raise ValueError("advice state is inconsistent")
+        advice["status"] = status
+        advice["result"] = {**result, "recorded_at": now}
+        self._save(db, state)
+        return advice
 
     @staticmethod
     def _reconcile_advice_state(db, state, now):
@@ -489,6 +511,42 @@ class PaperStore:
         units=None,
         prediction_id=None,
     ):
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            result = self._submit_order_tx(
+                db,
+                account_id,
+                request_id,
+                fund_code,
+                side,
+                execution_date,
+                rules,
+                amount,
+                units,
+                prediction_id,
+            )
+            db.commit()
+            return result
+
+    def _submit_order_tx(
+        self,
+        db,
+        account_id,
+        request_id,
+        fund_code,
+        side,
+        execution_date,
+        rules,
+        amount=None,
+        units=None,
+        prediction_id=None,
+    ):
+        """调用者须使用本 store 的连接并先执行 BEGIN IMMEDIATE。
+
+        此处仅检查事务存在；数据库身份和写锁由调用者保证，连接和事务由调用者管理。
+        """
+        if not db.in_transaction:
+            raise ValueError("active transaction required")
         rules = FundRules.model_validate(rules)
         execution_date = _day(execution_date)
         amount = D(str(amount)) if amount is not None else None
@@ -515,82 +573,77 @@ class PaperStore:
             sort_keys=True,
         )
         now = _instant(self.clock())
-        with closing(self._connect()) as db:
-            db.execute("BEGIN IMMEDIATE")
-            existing = db.execute(
-                "SELECT payload, order_id FROM requests WHERE account=? AND request=?",
-                (account_id, request_id),
-            ).fetchone()
-            if existing:
-                if existing[0] != payload:
-                    raise ValueError("idempotency key reused with different payload")
-                state = self._load(db, account_id)
-                return next(o for o in state["orders"] if o["order_id"] == existing[1])
+        existing = db.execute(
+            "SELECT payload, order_id FROM requests WHERE account=? AND request=?",
+            (account_id, request_id),
+        ).fetchone()
+        if existing:
+            if existing[0] != payload:
+                raise ValueError("idempotency key reused with different payload")
             state = self._load(db, account_id)
-            advice = next(
-                (a for a in state.get("advices", []) if a["intent"]["request_id"] == request_id),
-                None,
+            return next(o for o in state["orders"] if o["order_id"] == existing[1])
+        state = self._load(db, account_id)
+        advice = next(
+            (a for a in state.get("advices", []) if a["intent"]["request_id"] == request_id),
+            None,
+        )
+        if advice is not None:
+            intent = AdviceIntent.model_validate(advice["intent"])
+            if advice["status"] != "pending":
+                raise ValueError("resolved advice cannot create a new order")
+            if (
+                intent.fund_code,
+                intent.action,
+                intent.execution_date,
+                intent.prediction_id,
+            ) != (fund_code, side, execution_date, prediction_id):
+                raise ValueError("order does not match advice intent")
+            now = _instant(self.clock())
+            if now > _instant(intent.deadline):
+                raise ValueError("advice deadline has passed")
+        if execution_date != _offset(now.astimezone(timezone(timedelta(hours=8))).date(), 1, rules):
+            raise ValueError("execution date must be a future open session")
+        if not (rules.subscription_allowed if side == "buy" else rules.redemption_allowed):
+            raise ValueError("fund is closed to this transaction")
+        if any(
+            o["fund_code"] == fund_code and o["status"] not in ("paid", "confirmed")
+            for o in state["orders"]
+        ):
+            raise ValueError("fund has a pending order")
+        if side == "buy":
+            if D(state["cash"]) < amount:
+                raise ValueError("insufficient cash")
+            state["cash"] = str(D(state["cash"]) - amount)
+        else:
+            available = sum(
+                (
+                    D(lot["units"])
+                    for lot in state["lots"]
+                    if lot["fund_code"] == fund_code
+                    and _day(lot.get("available_date", lot["confirm_date"]))
+                    <= now.astimezone(timezone(timedelta(hours=8))).date()
+                ),
+                D(0),
             )
-            if advice is not None:
-                intent = AdviceIntent.model_validate(advice["intent"])
-                if advice["status"] != "pending":
-                    raise ValueError("resolved advice cannot create a new order")
-                if (
-                    intent.fund_code,
-                    intent.action,
-                    intent.execution_date,
-                    intent.prediction_id,
-                ) != (fund_code, side, execution_date, prediction_id):
-                    raise ValueError("order does not match advice intent")
-                now = _instant(self.clock())
-                if now > _instant(intent.deadline):
-                    raise ValueError("advice deadline has passed")
-            if execution_date != _offset(
-                now.astimezone(timezone(timedelta(hours=8))).date(), 1, rules
-            ):
-                raise ValueError("execution date must be a future open session")
-            if not (rules.subscription_allowed if side == "buy" else rules.redemption_allowed):
-                raise ValueError("fund is closed to this transaction")
-            if any(
-                o["fund_code"] == fund_code and o["status"] not in ("paid", "confirmed")
-                for o in state["orders"]
-            ):
-                raise ValueError("fund has a pending order")
-            if side == "buy":
-                if D(state["cash"]) < amount:
-                    raise ValueError("insufficient cash")
-                state["cash"] = str(D(state["cash"]) - amount)
-            else:
-                available = sum(
-                    (
-                        D(lot["units"])
-                        for lot in state["lots"]
-                        if lot["fund_code"] == fund_code
-                        and _day(lot.get("available_date", lot["confirm_date"]))
-                        <= now.astimezone(timezone(timedelta(hours=8))).date()
-                    ),
-                    D(0),
-                )
-                if available < units:
-                    raise ValueError("insufficient confirmed units")
-            order = dict(
-                json.loads(payload),
-                order_id=uuid.uuid4().hex,
-                submitted_at=now.isoformat(),
-                status="pending",
-                fee=None,
-                nav=None,
-                confirm_date=None,
-                payment_date=None,
-            )
-            state["orders"].append(order)
-            db.execute(
-                "INSERT INTO requests VALUES (?,?,?,?)",
-                (account_id, request_id, payload, order["order_id"]),
-            )
-            self._save(db, state)
-            db.commit()
-            return order
+            if available < units:
+                raise ValueError("insufficient confirmed units")
+        order = dict(
+            json.loads(payload),
+            order_id=uuid.uuid4().hex,
+            submitted_at=now.isoformat(),
+            status="pending",
+            fee=None,
+            nav=None,
+            confirm_date=None,
+            payment_date=None,
+        )
+        state["orders"].append(order)
+        db.execute(
+            "INSERT INTO requests VALUES (?,?,?,?)",
+            (account_id, request_id, payload, order["order_id"]),
+        )
+        self._save(db, state)
+        return order
 
     @staticmethod
     def _load(db, account_id):

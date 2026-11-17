@@ -348,3 +348,78 @@ def test_historical_confirmed_units_survive_later_sale(tmp_path):
     result = store.confirmed_units_at("a", "f", "2026-11-09")
     assert result["units_exact"] == "0"
     assert result["contributions"][-1] == {"order_id": sell["order_id"], "units_change": "-100"}
+
+
+def test_transaction_helpers_compose_and_rollback(tmp_path):
+    from contextlib import closing
+
+    now = datetime(2026, 11, 3, 12, tzinfo=timezone.utc)
+    store = PaperStore(tmp_path / "paper.db", clock=lambda: now)
+    for account in ("a", "b"):
+        store.create_account(account, account, 100)
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate="0",
+        redemption_fee_bands=[dict(fee_rate="0")],
+        confirmation_sessions=1,
+        redemption_available_sessions=1,
+        redemption_payment_sessions=1,
+    )
+
+    def intent(request):
+        return dict(
+            request_id=request,
+            fund_code="f",
+            prediction_id="p",
+            action="buy",
+            execution_date="2026-11-04",
+            deadline="2026-11-03T13:00:00+00:00",
+            probability=0.6,
+        )
+
+    with closing(store._connect()) as db:
+        before = list(db.iterdump())
+        with pytest.raises(ValueError, match="active transaction"):
+            store._record_advice_batch_tx(db, "a", [intent("r")])
+        db.execute("BEGIN IMMEDIATE")
+        store._record_advice_batch_tx(db, "a", [intent("r")])
+        order = store._submit_order_tx(
+            db, "a", "r", "f", "buy", "2026-11-04", rules, amount="10", prediction_id="p"
+        )
+        store._resolve_advice_tx(
+            db, "a", "r", status="submitted", reason="order_submitted", order_id=order["order_id"]
+        )
+        store._record_advice_batch_tx(db, "b", [intent("r")])
+        with pytest.raises(ValueError, match="insufficient cash"):
+            store._submit_order_tx(
+                db, "b", "r", "f", "buy", "2026-11-04", rules, amount="101", prediction_id="p"
+            )
+        assert db.in_transaction
+        db.rollback()
+        assert list(db.iterdump()) == before
+        db.execute("BEGIN IMMEDIATE")
+        store._record_advice_batch_tx(db, "a", [intent("r")])
+        committed = store._submit_order_tx(
+            db, "a", "r", "f", "buy", "2026-11-04", rules, amount="10", prediction_id="p"
+        )
+        store._resolve_advice_tx(
+            db,
+            "a",
+            "r",
+            status="submitted",
+            reason="order_submitted",
+            order_id=committed["order_id"],
+        )
+        db.commit()
+    assert (
+        store.submit_order(
+            "a", "r", "f", "buy", "2026-11-04", rules, amount="10", prediction_id="p"
+        )["order_id"]
+        == committed["order_id"]
+    )
+    assert (
+        store.resolve_advice(
+            "a", "r", status="submitted", reason="order_submitted", order_id=committed["order_id"]
+        )["status"]
+        == "submitted"
+    )
