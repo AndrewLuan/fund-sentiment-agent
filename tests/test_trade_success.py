@@ -171,10 +171,15 @@ def test_record_validation_and_threshold(tmp_path, winners):
         o for o in forged["inputs"]["state"]["orders"] if o["side"] != "sell"
     ]
     assert summarize("a", [forged], current())["unresolved"] == 20
-    shadow = copy.deepcopy(records[0])
-    shadow["inputs"]["state"]["policy"] = {"kind": "shadow"}
-    with pytest.raises(ValueError):
-        summarize("a", [shadow], current())
+    for kind in ("shadow", "paired"):
+        excluded = copy.deepcopy(records[0])
+        excluded["inputs"]["state"]["policy"] = {"kind": kind}
+        with pytest.raises(ValueError):
+            summarize("a", [excluded], current())
+        excluded_state = current()
+        excluded_state["policy"] = {"kind": kind}
+        with pytest.raises(ValueError):
+            audit_batches("a", [], excluded_state)
     with pytest.raises(ValueError):
         summarize("wrong", records, current())
     with pytest.raises(ValueError):

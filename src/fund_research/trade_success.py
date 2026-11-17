@@ -139,8 +139,8 @@ def audit_batches(account_id, records, current_state):
         if current_state["account_id"] != account_id:
             raise ValueError("current account identity mismatch")
         policy = current_state["policy"]
-        if not isinstance(policy, dict) or policy.get("kind") == "shadow":
-            raise ValueError("shadow or invalid current policy")
+        if not isinstance(policy, dict) or policy.get("kind") in ("shadow", "paired"):
+            raise ValueError("shadow, paired or invalid current policy")
         current_orders = current_state["orders"]
         if not isinstance(current_orders, list) or not isinstance(current_state["lots"], list):
             raise ValueError("invalid current ledger")
@@ -159,8 +159,8 @@ def audit_batches(account_id, records, current_state):
             snapshot = _instant(result["snapshot_at"])
             buy_id = result["buy_order_id"]
             policy = state["policy"]
-            if not isinstance(policy, dict) or policy.get("kind") == "shadow":
-                raise ValueError("shadow or invalid policy")
+            if not isinstance(policy, dict) or policy.get("kind") in ("shadow", "paired"):
+                raise ValueError("shadow, paired or invalid policy")
             if state["account_id"] != account_id or result["account_id"] != account_id:
                 raise ValueError("account identity mismatch")
             if not isinstance(buy_id, str) or not buy_id.strip() or captured != snapshot:
