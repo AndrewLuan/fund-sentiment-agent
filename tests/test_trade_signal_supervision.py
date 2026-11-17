@@ -15,6 +15,8 @@ def setup_views(live, clock, monkeypatch):
     clock[0] = datetime(2027, 1, 4, tzinfo=timezone.utc)
     prediction = dict(prediction_id="p", fund_code="000001", target_nav_date="2027-01-04", p_up=0.6)
     signal = dict(
+        timing_verification="verified",
+        signal_completed_at="2027-01-03T00:30:00+00:00",
         signal_id="s",
         event_id="e",
         identity={"prediction_id": "p"},
@@ -168,6 +170,10 @@ def test_real_temporary_paper_holding(rig, monkeypatch):
     live.cycle()
     prediction = live.ledger.records("predictions")[0]
     signal = dict(
+        timing_verification="verified",
+        signal_completed_at=(
+            datetime.fromisoformat(prediction["issued_at"]) - timedelta(microseconds=1)
+        ).isoformat(),
         signal_id="s",
         event_id="e",
         identity={"prediction_id": prediction["prediction_id"]},
@@ -190,3 +196,14 @@ def test_real_temporary_paper_holding(rig, monkeypatch):
     assert len(result["batches"]) == 1
     assert result["batches"][0]["status"] == "holding", result["batches"][0]["reason"]
     assert result["batches"][0]["label"] == "unknown"
+
+
+def test_signal_persistence_must_strictly_precede_order(rig, monkeypatch):
+    live, clock, _ = rig
+    signal, _, _ = setup_views(live, clock, monkeypatch)
+    signal["signal_completed_at"] = "2027-01-03T01:00:00+00:00"
+    batch = module.supervise_live_signals(live, ["frequency"])["signals"][0]["batches"][0]
+    assert batch["status"] == "unknown" and "persistence must precede" in batch["reason"]
+    signal["signal_completed_at"] = "2027-01-03T00:59:59+00:00"
+    batch = module.supervise_live_signals(live, ["frequency"])["signals"][0]["batches"][0]
+    assert batch["status"] == "completed" and batch["label"] == "positive"

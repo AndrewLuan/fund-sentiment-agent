@@ -81,6 +81,11 @@ def supervise_live_signals(live_session, account_ids):
                                 <= _instant(signal["deadline"])
                             ):
                                 raise ValueError("order identity or timing mismatch")
+                            if signal.get("timing_verification") == "verified" and not (
+                                _instant(signal["signal_completed_at"])
+                                < _instant(order["submitted_at"])
+                            ):
+                                raise ValueError("signal persistence must precede order")
                             advice = [
                                 a
                                 for a in state.get("advices", [])
@@ -143,7 +148,10 @@ def supervise_live_signals(live_session, account_ids):
                             if case is None:
                                 raise ValueError("batch audit unavailable")
                             batch["status"] = case["status"]
-                            if signal["result"]["source_independence"] == "unknown":
+                            if signal.get("timing_verification") != "verified":
+                                batch["status"] = "unknown"
+                                batch["reason"] = "signal_timing_unverified"
+                            elif signal["result"]["source_independence"] == "unknown":
                                 batch["reason"] = "source_independence_unknown"
                             elif case["status"] == "completed" and case["label"] in (
                                 "positive",

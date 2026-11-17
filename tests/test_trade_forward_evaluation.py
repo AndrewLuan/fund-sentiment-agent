@@ -24,7 +24,9 @@ def row(i, day, label, p):
     signal = dict(
         signal_id=sid,
         status="committed",
-        identity=dict(mode="local_forward", prediction_id=pred),
+        identity=dict(mode="local_forward", prediction_id=pred, protocol="development_signal_v3"),
+        timing_verification="verified",
+        baseline_verification="verified",
         result=result,
         recorded_at="2026-01-01T00:00:00+00:00",
     )
@@ -84,7 +86,7 @@ def test_equal_date_metrics_and_training_baseline():
         probability=0.5,
     )
     for signal in signals:
-        signal["identity"]["protocol"] = "development_signal_v2"
+        signal["identity"]["protocol"] = "development_signal_v3"
         signal["baseline_verification"] = "verified"
         signal["baseline"] = dict(
             identity=baseline_identity, baseline_id=_digest(baseline_identity)
@@ -173,6 +175,6 @@ def test_unavailable_baseline_excluded_from_paired_metrics(monkeypatch):
 
     monkeypatch.setattr(evaluation, "_baseline", forbidden)
     output = evaluate([signal], [case], [link], models=[model])
-    assert output["metrics"]["n"] == 1
+    assert output["metrics"] is None and output["exclusions"]["unknown"] == 1
     assert output["baseline"]["status"] == "unavailable"
-    assert output["eligible"][0]["baseline_probability"] is None
+    assert output["eligible"] == []

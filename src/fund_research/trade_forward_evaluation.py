@@ -105,6 +105,12 @@ def evaluate(signals, cases, associations, *, models=()):
                 or signal["identity"]["prediction_id"] != result["prediction_id"]
             ):
                 raise ValueError("invalid signal")
+            if (
+                signal["identity"].get("protocol") != "development_signal_v3"
+                or signal.get("timing_verification") != "verified"
+                or signal.get("baseline_verification") != "verified"
+            ):
+                raise ValueError("signal timing or baseline unverified")
             if result["source_independence"] == "overlap":
                 counts["overlap"] += 1
                 continue
@@ -155,7 +161,7 @@ def evaluate(signals, cases, associations, *, models=()):
             base = None
             if (
                 model
-                and signal["identity"].get("protocol") == "development_signal_v2"
+                and signal["identity"].get("protocol") == "development_signal_v3"
                 and signal.get("baseline_verification") == "verified"
             ):
                 paired = signal.get("baseline") or {}

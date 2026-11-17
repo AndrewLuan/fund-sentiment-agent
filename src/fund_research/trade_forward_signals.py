@@ -8,7 +8,17 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import trade_future_inference, trade_model_publish, trade_paired_baseline, trade_research
+from . import (
+    paired_portfolio_protocol,
+    trade_baseline_registry,
+    trade_case_archive,
+    trade_future_inference,
+    trade_model_publish,
+    trade_paired_baseline,
+    trade_research,
+    trusted_model_bytes,
+)
+from .daily_supervision import read_account_snapshots, verify_snapshot, verify_source
 from .paper import _instant
 
 
@@ -18,11 +28,42 @@ def _source_hash():
 
 _LOADED_SOURCE = _source_hash()
 _NAME = "trade_forward_signals"
+_RECEIPTS = "trade_forward_signal_receipts"
+
+
+def _receipts(ledger, records, now):
+    targets = {r["event_id"]: r for r in records}
+    found, seen = {}, set()
+    for receipt in ledger._read(_RECEIPTS):
+        try:
+            row = targets[receipt["event_id_ref"]]
+            observed = _instant(receipt["observed_at"])
+            if (
+                receipt["receipt_id"] in seen
+                or receipt["event_id_ref"] in found
+                or row["identity"].get("protocol") != "development_signal_v3"
+                or receipt["signal_sha256"] != row["event_sha256"]
+                or receipt["receipt_sha256"]
+                != trade_research._digest(
+                    {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+                )
+                or receipt["durability"] != "file_and_ancestor_fsync_pinned_v1"
+                or not _instant(row["recorded_at"]) <= observed < _instant(row["deadline"])
+                or observed > now
+            ):
+                raise ValueError("invalid signal receipt")
+            uuid.UUID(receipt["receipt_id"])
+            seen.add(receipt["receipt_id"])
+            found[receipt["event_id_ref"]] = receipt
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError("invalid signal receipt") from exc
+    return found
 
 
 def _records(ledger, now):
     records = ledger._read(_NAME)
     registry = ledger._read(trade_model_publish._NAME)
+    receipts = _receipts(ledger, records, now)
     predictions = ledger.records("predictions")
     ids, events, logical_ids = set(), set(), set()
     verified_records = []
@@ -60,10 +101,14 @@ def _records(ledger, now):
         model, forecast = models[0], forecasts[0]
         trade_model_publish._validate_registry_item(model, now)
         protocol = row["identity"].get("protocol")
-        if protocol not in ("development_signal_v1", "development_signal_v2"):
+        if protocol not in (
+            "development_signal_v1",
+            "development_signal_v2",
+            "development_signal_v3",
+        ):
             raise ValueError("invalid signal protocol")
         baseline_verification = "legacy_unpaired"
-        if protocol == "development_signal_v2":
+        if protocol in ("development_signal_v2", "development_signal_v3"):
             baseline = row.get("baseline") or {}
             baseline_identity = baseline.get("identity") or {}
             if (
@@ -94,6 +139,38 @@ def _records(ledger, now):
                 if calculated != baseline_identity["probability"]:
                     raise ValueError("invalid paired baseline")
                 baseline_verification = "verified"
+            else:
+                baseline_verification = "baseline_method_unavailable"
+        timing_verification = "unverified"
+        if protocol == "development_signal_v3":
+            baseline_rows = trade_baseline_registry._read_validated(ledger, now)
+            matching = [b for b in baseline_rows if b["event_id"] == row.get("baseline_event_id")]
+            model_receipt = trade_model_publish._read_receipts(ledger, registry, now).get(
+                model["event_id"]
+            )
+            if len(matching) == 1 and model_receipt:
+                registered = matching[0]
+                proof = registered.get("durability_receipt")
+                started = _instant(row["started_at"])
+                if (
+                    proof
+                    and registered["baseline_id"] == baseline["baseline_id"]
+                    and registered["event_sha256"] == row.get("baseline_event_sha256")
+                    and proof["receipt_sha256"] == row.get("baseline_receipt_sha256")
+                    and model_receipt["receipt_sha256"] == row.get("model_receipt_sha256")
+                    and _instant(proof["observed_at"]) < started
+                    and _instant(model_receipt["observed_at"])
+                    < started
+                    <= _instant(row["recorded_at"])
+                    and registered["baseline_verification"] == "verified"
+                    and registered["identity"] == baseline["identity"]
+                    and row["event_id"] in receipts
+                    and _current_v3_sources(ledger, row, model, forecast)
+                    and _historical_training_sources(ledger, model)
+                ):
+                    timing_verification = "verified"
+                else:
+                    baseline_verification = "baseline_method_unavailable"
             else:
                 baseline_verification = "baseline_method_unavailable"
         if (
@@ -139,8 +216,110 @@ def _records(ledger, now):
             raise ValueError("invalid frozen signal semantics")
         ids.add(row["signal_id"])
         events.add(row["event_id"])
-        verified_records.append(dict(row, baseline_verification=baseline_verification))
+        verified_records.append(
+            dict(
+                row,
+                baseline_verification=baseline_verification,
+                timing_verification=timing_verification,
+                signal_completed_at=(
+                    receipts[row["event_id"]]["observed_at"]
+                    if timing_verification == "verified"
+                    else None
+                ),
+            )
+        )
     return verified_records
+
+
+def _current_v3_sources(ledger, row, model, forecast):
+    """验证可重放来源；缺失或变化不能赋予可信时序状态。"""
+    try:
+        if _source_hash() != _LOADED_SOURCE or row["signal_source_sha256"] != _LOADED_SOURCE:
+            return False
+        if (
+            trade_future_inference._source_hash() != trade_future_inference._LOADED_SOURCE
+            or row["inference_method_sha256"] != trade_future_inference._LOADED_SOURCE
+        ):
+            return False
+        data = trusted_model_bytes.read_bytes(
+            ledger.root.parent / "trade-models", model["model_sha256"]
+        )
+        if hashlib.sha256(data).hexdigest() != model["model_sha256"]:
+            return False
+        snapshot = ledger.root / "snapshots" / (forecast["data_snapshot_sha256"] + ".csv")
+        if hashlib.sha256(snapshot.read_bytes()).hexdigest() != forecast["data_snapshot_sha256"]:
+            return False
+        names = ("predictions", "evidence", "methods", "sentiment_snapshots", "annotations")
+        counts = row["dependency_counts"]
+        if set(counts) != set(names) or any(
+            type(counts[name]) is not int or counts[name] < 0 for name in names
+        ):
+            return False
+        dependencies = {}
+        for name in names:
+            current = ledger.records(name)
+            if len(current) < counts[name]:
+                return False
+            dependencies[name] = current[: counts[name]]
+        return trade_research._digest(dependencies) == row["dependency_sha256"]
+    except (KeyError, TypeError, ValueError, OSError):
+        return False
+
+
+def _historical_training_sources(ledger, model):
+    """重放冻结训练引用；覆盖证明未实现时保持未知。"""
+    try:
+        runs = trade_research._read_runs(ledger, model["identity"]["research_run_id"])
+        if (
+            not runs
+            or runs[-1]["event_id"] != model["identity"]["research_event_id"]
+            or runs[-1]["status"] != "completed"
+        ):
+            return False
+        run = runs[-1]
+        events, _ = trade_case_archive._validated_events(ledger)
+        index = {e["event_id"]: e for e in events}
+        manifest = run["result"]["case_input_manifest"]
+        refs = run["identity"]["case_events"]
+        if (
+            len(manifest["event_ids"]) != len(set(manifest["event_ids"]))
+            or set(manifest["event_ids"]) != {ref["event_id"] for ref in refs}
+            or len(refs) != len(manifest["event_ids"])
+        ):
+            return False
+        output = dict(
+            generated_at=manifest["generated_at"],
+            cases=[index[event_id]["case"] for event_id in manifest["event_ids"]],
+        )
+        if (
+            trade_research._digest(output) != manifest["input_sha256"]
+            or run["result"].get("input_sha256") != manifest["input_sha256"]
+        ):
+            return False
+        for ref in refs:
+            event = index[ref["event_id"]]
+            case = event["case"]
+            if any(
+                event[k] != ref[k]
+                for k in ("event_id", "account_id", "buy_order_id", "content_sha256")
+            ):
+                return False
+            snapshot = case["verified_snapshot"]
+            if not verify_snapshot("buy", snapshot, case["account_id"])["verified"]:
+                return False
+            if verify_source(snapshot["inputs"].get("source")) != "verified":
+                return False
+            forecast_source = case["forecast_snapshot"]
+            if (
+                forecast_source["sha256"] != case["prediction"]["data_snapshot_sha256"]
+                or hashlib.sha256(Path(forecast_source["path"]).read_bytes()).hexdigest()
+                != forecast_source["sha256"]
+            ):
+                return False
+        # 公司行为覆盖的可信认证尚未提供，来源齐全也不能推断训练标签可信。
+        return False
+    except (KeyError, TypeError, ValueError, OSError, AttributeError):
+        return False
 
 
 def _check_model_accounts(ledger, model, expected_accounts):
@@ -180,7 +359,7 @@ def freeze_live_signal(live_session, prediction_id, policy, *, mode, expected_ac
         prediction_id=prediction_id,
         policy_sha256=trade_research._digest(policy),
         mode=mode,
-        protocol="development_signal_v2",
+        protocol="development_signal_v3",
     )
     signal_id = trade_research._digest(identity)
     with live_session.lock:
@@ -200,18 +379,60 @@ def freeze_live_signal(live_session, prediction_id, policy, *, mode, expected_ac
                 return dict(matching, created=False, verification="frozen_history")
             if _source_hash() != _LOADED_SOURCE:
                 raise ValueError("signal source changed")
+            started = _instant(live_session.clock())
+            accounts_before = {
+                account: read_account_snapshots(
+                    live_session.paper.path, account, include_requests=True
+                )
+                for account in expected_accounts
+            }
             _, features, registry, checked, deps, independence = trade_future_inference._freeze(
                 live_session, prediction_id, policy
             )
+            dependency_names = (
+                "predictions",
+                "evidence",
+                "methods",
+                "sentiment_snapshots",
+                "annotations",
+            )
+            captured_dependencies = {
+                name: live_session.ledger.records(name) for name in dependency_names
+            }
+            if trade_research._digest(captured_dependencies) != deps:
+                raise ValueError("signal dependencies changed during capture")
+            dependency_counts = {
+                name: len(captured_dependencies[name]) for name in dependency_names
+            }
             _check_model_accounts(live_session.ledger, registry, expected_accounts)
-            baseline = trade_paired_baseline.derive_live_baseline(live_session, policy)
-            if baseline["identity"]["model_id"] != registry["model_id"]:
-                raise ValueError("baseline model changed")
+            baseline_rows = trade_baseline_registry._read_validated(live_session.ledger, started)
+            candidates = [
+                b
+                for b in baseline_rows
+                if b["identity"]["model_event_id"] == registry["event_id"]
+                and b["baseline_verification"] == "verified"
+                and b.get("durability_receipt")
+            ]
+            model_rows = live_session.ledger._read(trade_model_publish._NAME)
+            model_receipt = trade_model_publish._read_receipts(
+                live_session.ledger, model_rows, started
+            ).get(registry["event_id"])
+            if len(candidates) != 1 or not model_receipt:
+                raise ValueError("certified baseline or model receipt unavailable")
+            baseline = candidates[0]
+            if (
+                _instant(baseline["durability_receipt"]["observed_at"]) >= started
+                or _instant(model_receipt["observed_at"]) >= started
+            ):
+                raise ValueError("model and baseline must precede signal start")
     result = trade_future_inference.predict_live_development(live_session, prediction_id, policy)
     if result.get("status") != "provisional":
         raise ValueError("inference unavailable: " + "; ".join(result.get("reasons", [])))
     with live_session.lock:
-        with live_session.ledger.lock:
+        with (
+            live_session.ledger.lock,
+            paired_portfolio_protocol._pinned_root(live_session.ledger) as check_root,
+        ):
             rows = _records(live_session.ledger, _instant(live_session.clock()))
             matching = next(
                 (
@@ -235,7 +456,15 @@ def freeze_live_signal(live_session, prediction_id, policy, *, mode, expected_ac
                 trade_future_inference._freeze(live_session, prediction_id, policy)
             )
             _check_model_accounts(live_session.ledger, current_registry, expected_accounts)
-            current_baseline = trade_paired_baseline.derive_live_baseline(live_session, policy)
+            current_baselines = trade_baseline_registry._read_validated(live_session.ledger, now)
+            current_baseline = next(
+                (b for b in current_baselines if b["event_id"] == baseline["event_id"]), None
+            )
+            current_model_receipt = trade_model_publish._read_receipts(
+                live_session.ledger, live_session.ledger._read(trade_model_publish._NAME), now
+            ).get(registry["event_id"])
+            if current_baseline != baseline or current_model_receipt != model_receipt:
+                raise ValueError("signal baseline or model receipt changed")
             final_now = _instant(live_session.clock())
             if final_now < now or final_now < _instant(current_baseline["checked_at"]):
                 raise ValueError("signal clock moved backwards")
@@ -280,12 +509,81 @@ def freeze_live_signal(live_session, prediction_id, policy, *, mode, expected_ac
                 forecast_sha256=trade_research._digest(forecasts[0]),
                 model_sha256=registry["model_sha256"],
                 dependency_sha256=deps,
+                dependency_counts=dependency_counts,
                 signal_source_sha256=_LOADED_SOURCE,
                 inference_method_sha256=result["method_sha256"],
                 baseline=current_baseline,
+                baseline_event_id=baseline["event_id"],
+                baseline_event_sha256=baseline["event_sha256"],
+                baseline_receipt_sha256=baseline["durability_receipt"]["receipt_sha256"],
+                model_receipt_sha256=model_receipt["receipt_sha256"],
+                started_at=started.isoformat(),
                 result=result,
                 result_sha256=trade_research._digest(result),
             )
             event["event_sha256"] = trade_research._digest(event)
+            check_root()
             live_session.ledger._append(name, event)
-            return dict(event, created=True)
+            check_root()
+            paired_portfolio_protocol._sync_ledger_directory(live_session.ledger)
+            check_root()
+            observed = _instant(live_session.clock())
+            if observed < now or observed >= _instant(event["deadline"]):
+                raise ValueError("signal persistence observation outside deadline")
+            _, after_features, after_registry, after_checked, after_deps, after_independence = (
+                trade_future_inference._freeze(live_session, prediction_id, policy)
+            )
+            after_baselines = trade_baseline_registry._read_validated(
+                live_session.ledger, after_checked
+            )
+            after_accounts = {
+                account: read_account_snapshots(
+                    live_session.paper.path, account, include_requests=True
+                )
+                for account in expected_accounts
+            }
+            if (
+                trade_research._digest(stable(after_features))
+                != trade_research._digest(stable(current))
+                or after_registry != registry
+                or after_deps != deps
+                or after_independence != independence
+                or baseline not in after_baselines
+                or trade_research._digest(accounts_before) != trade_research._digest(after_accounts)
+                or after_checked < observed
+            ):
+                raise ValueError("signal dependencies changed after persistence")
+            observed = _instant(live_session.clock())
+            if observed < after_checked or observed >= _instant(event["deadline"]):
+                raise ValueError("signal persistence observation outside deadline")
+            check_root()
+            receipt = dict(
+                receipt_id=uuid.uuid4().hex,
+                event_id_ref=event["event_id"],
+                signal_sha256=event["event_sha256"],
+                observed_at=observed.isoformat(),
+                durability="file_and_ancestor_fsync_pinned_v1",
+            )
+            receipt["receipt_sha256"] = trade_research._digest(receipt)
+            live_session.ledger._append(_RECEIPTS, receipt)
+            check_root()
+            finished = _instant(live_session.clock())
+            if finished < observed:
+                raise ValueError("signal clock moved backwards after receipt")
+            validated = _records(live_session.ledger, finished)
+            final_accounts = {
+                account: read_account_snapshots(
+                    live_session.paper.path, account, include_requests=True
+                )
+                for account in expected_accounts
+            }
+            selected = next((r for r in validated if r["event_id"] == event["event_id"]), None)
+            check_root()
+            if (
+                selected is None
+                or event["event_id"]
+                not in _receipts(live_session.ledger, live_session.ledger._read(_NAME), finished)
+                or trade_research._digest(accounts_before) != trade_research._digest(final_accounts)
+            ):
+                raise ValueError("signal receipt or dependencies changed")
+            return dict(selected, created=True)

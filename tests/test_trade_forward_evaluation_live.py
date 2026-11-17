@@ -128,7 +128,7 @@ def test_real_temporary_ledger_and_holding(rig, monkeypatch, tmp_path):
         ]
     )
     result = module.evaluate_live(live, ["frequency"])
-    assert result["exclusions"]["pending"] == 1
+    assert result["exclusions"]["unknown"] == 1
     assert result["eligible"] == [] and result["metrics"] is None
     with sqlite3.connect(live.paper.path) as db:
         db.execute("UPDATE requests SET order_id='invalid' WHERE account='frequency'")

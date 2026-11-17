@@ -11,6 +11,13 @@ from test_trade_future_features import fixture_forecast
 from fund_research import trade_forward_signals as signals
 
 rig = test_live.rig
+_REAL_HISTORICAL_CHECK = signals._historical_training_sources
+
+
+@pytest.fixture(autouse=True)
+def synthetic_historical_sources(monkeypatch):
+    """纯合成训练案例缺少真实原件；其余测试仅隔离信号机制。"""
+    monkeypatch.setattr(signals, "_historical_training_sources", lambda *args: True)
 
 
 def patch_clock(monkeypatch, clock):
@@ -36,7 +43,8 @@ def test_synthetic_idempotent_after_deadline(rig, monkeypatch, tmp_path):
     )
     assert first["created"] and not second["created"] and first["event_id"] == second["event_id"]
     assert first["clock_provenance"] == "local_system_crosscheck"
-    assert first["identity"]["protocol"] == "development_signal_v2"
+    assert first["identity"]["protocol"] == "development_signal_v3"
+    assert first["timing_verification"] == "verified"
     assert first["baseline"]["identity"]["model_id"] == first["result"]["model_id"]
     assert second["verification"] == "frozen_history"
     assert Path(live.paper.path).read_bytes() == before
@@ -58,6 +66,7 @@ def test_existing_v1_remains_unpaired_history(rig, monkeypatch, tmp_path):
     item["identity"]["protocol"] = "development_signal_v1"
     item["signal_id"] = trade_research._digest(item["identity"])
     item.pop("baseline")
+    (live.ledger.root / "trade_forward_signal_receipts.jsonl").unlink()
     item["event_sha256"] = trade_research._digest(
         {k: v for k, v in item.items() if k != "event_sha256"}
     )
@@ -136,7 +145,7 @@ def test_tampered_model_even_with_rehashed_record_rejected(rig, monkeypatch, tmp
         {k: v for k, v in row.items() if k != "event_sha256"}
     )
     path.write_text(json.dumps(row) + "\n")
-    with pytest.raises(ValueError, match="semantics|paired baseline"):
+    with pytest.raises(ValueError, match="semantics|paired baseline|receipt"):
         signals.freeze_live_signal(
             live,
             forecast.prediction_id,
@@ -200,7 +209,7 @@ def test_rehashed_semantic_mismatch_is_rejected(rig, monkeypatch, tmp_path, dama
         {k: v for k, v in row.items() if k != "event_sha256"}
     )
     path.write_text(json.dumps(row) + "\n")
-    with pytest.raises(ValueError, match="semantics"):
+    with pytest.raises(ValueError, match="semantics|receipt"):
         signals.freeze_live_signal(
             live,
             forecast.prediction_id,
@@ -364,7 +373,7 @@ def test_tampered_paired_probability_rejected_even_when_rehashed(rig, monkeypatc
         {k: v for k, v in row.items() if k != "event_sha256"}
     )
     path.write_text(json.dumps(row) + "\n")
-    with pytest.raises(ValueError, match="paired baseline"):
+    with pytest.raises(ValueError, match="paired baseline|receipt"):
         signals.freeze_live_signal(
             live,
             forecast.prediction_id,
@@ -397,3 +406,203 @@ def test_old_baseline_method_remains_readable_without_recalculation(rig, monkeyp
     assert recovered["event_id"] == first["event_id"]
     assert recovered["baseline_verification"] == "baseline_method_unavailable"
     assert path.read_bytes() == before
+
+
+def test_v3_missing_receipt_never_retroactively_certified(rig, monkeypatch, tmp_path):
+    live, clock, _ = rig
+    _, forecast = fixture_forecast(live, clock, monkeypatch, tmp_path)
+    patch_clock(monkeypatch, clock)
+    original = live.ledger._append
+
+    def stop(name, item):
+        if name == signals._RECEIPTS:
+            raise OSError("receipt failure")
+        return original(name, item)
+
+    monkeypatch.setattr(live.ledger, "_append", stop)
+    with pytest.raises(OSError, match="receipt failure"):
+        signals.freeze_live_signal(
+            live,
+            forecast.prediction_id,
+            POLICY,
+            mode="local_forward",
+            expected_accounts=["frequency"],
+        )
+    monkeypatch.setattr(live.ledger, "_append", original)
+    result = signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    assert not result["created"] and result["timing_verification"] == "unverified"
+    assert not (live.ledger.root / "trade_forward_signal_receipts.jsonl").exists()
+
+
+def test_v3_persistence_crossing_deadline_never_receipted(rig, monkeypatch, tmp_path):
+    live, clock, _ = rig
+    _, forecast = fixture_forecast(live, clock, monkeypatch, tmp_path)
+    patch_clock(monkeypatch, clock)
+    original = live.ledger._append
+
+    def crossing(name, item):
+        result = original(name, item)
+        if name == signals._NAME:
+            clock[0] = forecast.deadline
+        return result
+
+    monkeypatch.setattr(live.ledger, "_append", crossing)
+    with pytest.raises(ValueError, match="outside deadline"):
+        signals.freeze_live_signal(
+            live,
+            forecast.prediction_id,
+            POLICY,
+            mode="local_forward",
+            expected_accounts=["frequency"],
+        )
+    assert not (live.ledger.root / "trade_forward_signal_receipts.jsonl").exists()
+    result = signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    assert not result["created"] and result["timing_verification"] == "unverified"
+
+
+def test_v3_legacy_v2_has_no_trusted_timing(rig, monkeypatch, tmp_path):
+    import json
+
+    from fund_research import trade_research
+
+    live, clock, _ = rig
+    _, forecast = fixture_forecast(live, clock, monkeypatch, tmp_path)
+    patch_clock(monkeypatch, clock)
+    signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    path = live.ledger.root / "trade_forward_signals.jsonl"
+    row = json.loads(path.read_text())
+    row["identity"]["protocol"] = "development_signal_v2"
+    row["signal_id"] = trade_research._digest(row["identity"])
+    row["event_sha256"] = trade_research._digest(
+        {k: v for k, v in row.items() if k != "event_sha256"}
+    )
+    path.write_text(json.dumps(row) + "\n")
+    (live.ledger.root / "trade_forward_signal_receipts.jsonl").unlink()
+    restored = signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    assert not restored["created"] and restored["timing_verification"] == "unverified"
+    assert len(live.ledger._read(signals._NAME)) == 1
+
+
+def test_v3_baseline_receipt_missing_and_same_time_rejected(rig, monkeypatch, tmp_path):
+    import json
+
+    from fund_research import trade_research
+
+    live, clock, _ = rig
+    _, forecast = fixture_forecast(live, clock, monkeypatch, tmp_path)
+    patch_clock(monkeypatch, clock)
+    path = live.ledger.root / "trade_baseline_registry_receipts.jsonl"
+    original = path.read_bytes()
+    path.unlink()
+    with pytest.raises(ValueError, match="receipt unavailable"):
+        signals.freeze_live_signal(
+            live,
+            forecast.prediction_id,
+            POLICY,
+            mode="local_forward",
+            expected_accounts=["frequency"],
+        )
+    receipt = json.loads(original)
+    receipt["observed_at"] = clock[0].isoformat()
+    receipt["receipt_sha256"] = trade_research._digest(
+        {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+    )
+    path.write_text(json.dumps(receipt) + "\n")
+    with pytest.raises(ValueError, match="precede signal"):
+        signals.freeze_live_signal(
+            live,
+            forecast.prediction_id,
+            POLICY,
+            mode="local_forward",
+            expected_accounts=["frequency"],
+        )
+    assert live.ledger._read(signals._NAME) == []
+
+
+def test_v3_dependency_change_during_event_write_rejected(rig, monkeypatch, tmp_path):
+    live, clock, _ = rig
+    _, forecast = fixture_forecast(live, clock, monkeypatch, tmp_path)
+    patch_clock(monkeypatch, clock)
+    original = live.ledger._append
+
+    def change(name, item):
+        result = original(name, item)
+        if name == signals._NAME:
+            (live.ledger.root / "snapshots" / f"{forecast.data_snapshot_sha256}.csv").write_bytes(
+                b"changed"
+            )
+        return result
+
+    monkeypatch.setattr(live.ledger, "_append", change)
+    with pytest.raises(ValueError):
+        signals.freeze_live_signal(
+            live,
+            forecast.prediction_id,
+            POLICY,
+            mode="local_forward",
+            expected_accounts=["frequency"],
+        )
+    assert not (live.ledger.root / "trade_forward_signal_receipts.jsonl").exists()
+
+
+def test_v3_later_unrelated_evidence_preserves_frozen_dependency_prefix(rig, monkeypatch, tmp_path):
+    from fund_research.models import EvidenceInput
+
+    live, clock, _ = rig
+    _, forecast = fixture_forecast(live, clock, monkeypatch, tmp_path)
+    patch_clock(monkeypatch, clock)
+    first = signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    clock[0] += timedelta(minutes=2)
+    live.ledger.add_evidence(
+        EvidenceInput(
+            url="https://example.org/later",
+            content="later",
+            query="later",
+            observed_at=clock[0],
+            related_funds=["000001"],
+        )
+    )
+    restored = signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    assert (
+        restored["event_id"] == first["event_id"] and restored["timing_verification"] == "verified"
+    )
+
+
+def test_historical_training_sources_missing_remain_unverified(rig, monkeypatch, tmp_path):
+    from fund_research import trade_candidate_live
+
+    live, clock, _ = rig
+    _, forecast = fixture_forecast(live, clock, monkeypatch, tmp_path)
+    patch_clock(monkeypatch, clock)
+    monkeypatch.setattr(signals, "_historical_training_sources", _REAL_HISTORICAL_CHECK)
+    first = signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    assert (
+        first["timing_verification"] == "unverified"
+        and first["baseline_verification"] != "verified"
+    )
+    monkeypatch.setattr(
+        trade_candidate_live,
+        "build_live_trade_cases",
+        lambda *a: (_ for _ in ()).throw(ValueError("source unavailable")),
+    )
+    restored = signals.freeze_live_signal(
+        live, forecast.prediction_id, POLICY, mode="local_forward", expected_accounts=["frequency"]
+    )
+    assert (
+        restored["timing_verification"] == "unverified"
+        and restored["baseline_verification"] != "verified"
+    )

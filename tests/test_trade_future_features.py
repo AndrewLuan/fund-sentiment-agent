@@ -18,9 +18,14 @@ rig = test_live.rig
 
 
 def fixture_forecast(live, clock, monkeypatch, tmp_path):
+    live.initialize()
     run, _, _ = setup_run(live, clock, monkeypatch)
     registered = trade_model_publish.publish_live_candidate(live, run["run_id"], POLICY)
     clock[0] += timedelta(days=1)
+    from fund_research.trade_baseline_registry import register_live_baseline
+
+    register_live_baseline(live, POLICY)
+    clock[0] += timedelta(microseconds=1)
     method = live.ledger.add_method(name="future", hypothesis="synthetic", files={"m": "p"})
     evidence = [
         live.ledger.add_evidence(
