@@ -3071,3 +3071,9 @@ Terra／medium于11月13日06:47:18—06:47:20调用现有 `action-case-review` 
 进一步检查博时页面后，发现其通过 `/column/infoList.json` 的 POST 请求加载公告。针对023520保存的前两页各含15条，响应声明共62条、5页；请求和响应原件、时间及哈希保存在 `data/research/bosera-discovery-20261117/`。页面级解析保留公告顺序和重复项，完整覆盖状态保持 `unknown`。
 
 三处入口当前均作为事件发现材料，覆盖状态保持 `unknown`。后续可复用项目的 `requests` 原字节采集、BeautifulSoup和pandas解析，以及 `nav_audit.parse_event_page` 的原件哈希和生命周期窗口核验思路；官方页面需按各自结构建立适配规则。
+
+### 证监会披露站的份额代码查询案例
+
+[证监会平台上线公告](https://www.csrc.gov.cn/csrc/c100028/c1000699/content.shtml)介绍了电子披露平台的公开查询入口。本地保存的[访问核验](../data/research/csrc-disclosure-access-20261117/README.md)、[动态查询](../data/research/csrc-disclosure-query-20261117/README.md)和[已知案例](../data/research/csrc-disclosure-knowncase-20261118/README.md)分别记录 4 条搜索与 8 次 HTTP GET、12 次 HTTP 请求、6 次公开 GET；后两轮请求均返回 HTTP 200。查询使用明文 HTTP 和按旧版页面脚本重建的参数，网络及缓存环境限制来源认证，完整浏览器实时参数和覆盖范围仍待核验。
+
+管理人[2021 年分红公告](https://www.zofund.com/tempdir/minisite/20210113/2ab15ef9-21a3-42d0-b10c-c5ffb98b7b07_1610538347540.pdf)列明基金主代码 003095、C 类代码 003096。2021 年临时公告查询中，003096 返回 0 条，003095 返回 7 条，其中包括与该公告名称及送出日期对应的分红记录；分红分类查询分别返回 0 条和 2 条。该案例支持逐份额核实主代码映射，并分别核对公告正文中的适用份额和金额。查询为零只描述对应代码、类型及日期条件下的返回结果；事件存在与否应结合主代码映射及管理人原文核验。
