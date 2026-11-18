@@ -314,10 +314,361 @@ def test_interrupt_after_shadow_order_refresh_recovers_only_existing(rig, monkey
     monkeypatch.setattr(adapter, "prepare", original)
     clock[0] = clock[0].replace(hour=21)
     report = live.refresh()
-    assert len(report["shadow"]["scenarios"]) == 1
-    assert report["shadow"]["scenarios"][0]["status"] == "submitted"
+    statuses = [row["status"] for row in report["shadow"]["scenarios"]]
+    assert statuses.count("submitted") == 1
+    assert statuses.count("expired_unsubmitted") == 1
     assert len(report["shadow"]["accounts"]) == 1
     assert len(report["shadow"]["accounts"][0]["orders"]) == 1
+    again = live.refresh()
+    assert [row["status"] for row in again["shadow"]["scenarios"]] == statuses
+    assert len(again["shadow"]["accounts"][0]["orders"]) == 1
+
+
+def test_expired_shadow_diagnostics_preserve_preparation_and_deadline(rig, monkeypatch):
+    import json
+    import sqlite3
+    from datetime import datetime, timedelta
+
+    import pytest
+
+    import fund_research.shadow_advice as adapter
+    from fund_research.shadow import ShadowStore, scenario_identity
+
+    class Interrupted(BaseException):
+        pass
+
+    live, clock, _ = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {code: "100" for code in codes},
+            "shadow_buy_sources": {code: "fixture" for code in codes},
+        }
+    )
+    monkeypatch.setattr(adapter, "prepare", lambda *a, **kw: (_ for _ in ()).throw(Interrupted()))
+    with pytest.raises(Interrupted):
+        live.cycle()
+    cycle = json.loads((live.root / "cycle-latest.json").read_bytes())
+    with live.paper._connect() as db:
+        state = live.paper._load(db, "frequency")
+    intents = [a["intent"] for a in state["advices"] if a["intent"]["action"] in ("buy", "sell")]
+    assert len(intents) == 2
+    store = ShadowStore(live.root / "shadow.sqlite3", clock=live.clock)
+    ids = [
+        scenario_identity("frequency", x["request_id"], cycle["shadow_config"]["version"])
+        for x in intents
+    ]
+    with sqlite3.connect(store.path) as db:
+        db.execute(
+            "CREATE TABLE shadow_advice (id TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL, detail TEXT, updated_at TEXT NOT NULL)"
+        )
+        db.execute(
+            "INSERT INTO shadow_advice VALUES (?, '{}', 'prepared', NULL, 'fixture')", (ids[0],)
+        )
+    clock[0] = datetime.fromisoformat(cycle["deadline"])
+    live._record_expired_shadow_advice()
+    with sqlite3.connect(store.path) as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM sqlite_master WHERE name='shadow_live_status'"
+            ).fetchone()[0]
+            == 0
+        )
+    clock[0] += timedelta(microseconds=1)
+    live._record_expired_shadow_advice()
+    live._record_expired_shadow_advice()
+    with sqlite3.connect(store.path) as db:
+        rows = db.execute(
+            "SELECT id, status, detail FROM shadow_live_status ORDER BY id"
+        ).fetchall()
+        assert len(rows) == 2 and all(row[1] == "expired_unsubmitted" for row in rows)
+        assert any("prepared" in row[2] for row in rows)
+        assert any("no shadow preparation before deadline" in row[2] for row in rows)
+        assert db.execute("SELECT count(*) FROM requests").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM scenarios").fetchone()[0] == 0
+
+
+def test_old_cycle_diagnostics_survive_switch_interruption(rig, monkeypatch):
+    import json
+    import sqlite3
+    from datetime import date, timedelta
+
+    import pytest
+
+    import fund_research.shadow_advice as adapter
+
+    class Interrupted(BaseException):
+        pass
+
+    live, clock, source = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {code: "100" for code in codes},
+            "shadow_buy_sources": {code: "fixture" for code in codes},
+        }
+    )
+    original_prepare = adapter.prepare
+    monkeypatch.setattr(adapter, "prepare", lambda *a, **kw: (_ for _ in ()).throw(Interrupted()))
+    with pytest.raises(Interrupted):
+        live.cycle()
+    monkeypatch.setattr(adapter, "prepare", original_prepare)
+    cycle_path = live.root / "cycle-latest.json"
+    old = cycle_path.read_bytes()
+    assert json.loads(old)["baseline_status"] == "ready"
+    clock[0] += timedelta(days=1)
+    source["last"] = date(2025, 3, 4)
+    original_fetch = live._fetch
+    monkeypatch.setattr(
+        live, "_fetch", lambda: (_ for _ in ()).throw(RuntimeError("interrupted after diagnostics"))
+    )
+    with pytest.raises(RuntimeError, match="interrupted after diagnostics"):
+        live.cycle()
+    assert cycle_path.read_bytes() == old
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        before = db.execute(
+            "SELECT id, status, detail FROM shadow_live_status ORDER BY id"
+        ).fetchall()
+        assert len(before) == 2 and all(row[1] == "expired_unsubmitted" for row in before)
+        assert db.execute("SELECT count(*) FROM requests").fetchone()[0] == 0
+    monkeypatch.setattr(live, "_fetch", original_fetch)
+    live.cycle()
+    assert json.loads(cycle_path.read_bytes())["target_nav_date"] == "2025-03-05"
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        for identity, status, detail in before:
+            assert db.execute(
+                "SELECT status, detail FROM shadow_live_status WHERE id=?", (identity,)
+            ).fetchone() == (status, detail)
+
+
+def test_cycle_switch_rejects_unexpired_previous(rig, monkeypatch):
+    import json
+    from datetime import timedelta
+
+    import pytest
+
+    import fund_research.live as live_module
+
+    live, clock, _ = rig
+    live.cycle()
+    path = live.root / "cycle-latest.json"
+    old = json.loads(path.read_bytes())
+    old["deadline"] = (clock[0] + timedelta(days=1)).isoformat()
+    path.write_text(json.dumps(old))
+    before = path.read_bytes()
+    base = clock[0].date()
+    monkeypatch.setattr(live_module, "valuation_dates", lambda *_: (base, base + timedelta(days=2)))
+    with pytest.raises(ValueError, match="尚未超过截止"):
+        live.cycle()
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("config", [None, {}, {"enabled": None}])
+def test_strict_expired_diagnostics_reject_unknown_frozen_config(rig, config):
+    import json
+    from datetime import timedelta
+
+    import pytest
+
+    live, clock, _ = rig
+    live.cycle()
+    path = live.root / "cycle-latest.json"
+    cycle = json.loads(path.read_bytes())
+    if config is None:
+        cycle.pop("shadow_config")
+    else:
+        cycle["shadow_config"] = config
+    path.write_text(json.dumps(cycle))
+    clock[0] += timedelta(days=1)
+    with pytest.raises(ValueError, match="影子配置无法核验"):
+        live._record_expired_shadow_advice(strict=True)
+
+
+def test_strict_expired_diagnostics_reject_clock_rollback(rig):
+    import pytest
+
+    live, _, _ = rig
+    live.cycle()
+    with pytest.raises(ValueError, match="尚未超过截止"):
+        live._record_expired_shadow_advice(strict=True)
+
+
+@pytest.mark.parametrize("field", ["account_id", "fund_code", "frozen_config"])
+@pytest.mark.parametrize("status", ["submitted", "expired_unsubmitted", "unknown"])
+def test_existing_shadow_diagnostic_identity_mismatch_is_not_overwritten(rig, field, status):
+    import sqlite3
+    from datetime import timedelta
+
+    import pytest
+
+    live, clock, _ = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {code: "100" for code in codes},
+            "shadow_buy_sources": {code: "fixture" for code in codes},
+        }
+    )
+    live.cycle()
+    path = live.root / "shadow.sqlite3"
+    with sqlite3.connect(path) as db:
+        identity = db.execute("SELECT id FROM shadow_live_status LIMIT 1").fetchone()[0]
+        value = "{}" if field == "frozen_config" else "wrong"
+        db.execute("UPDATE shadow_live_status SET status=? WHERE id=?", (status, identity))
+        db.execute(f"UPDATE shadow_live_status SET {field}=? WHERE id=?", (value, identity))
+        before = db.execute("SELECT * FROM shadow_live_status ORDER BY id").fetchall()
+    clock[0] += timedelta(days=1)
+    with pytest.raises(ValueError, match="identity conflict"):
+        live._record_expired_shadow_advice(strict=True)
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT * FROM shadow_live_status ORDER BY id").fetchall() == before
+
+
+def test_missing_shadow_database_remains_unknown_after_retry(rig, monkeypatch):
+    from datetime import date, timedelta
+
+    import fund_research.shadow_advice as adapter
+
+    class Interrupted(BaseException):
+        pass
+
+    live, clock, source = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {code: "100" for code in codes},
+            "shadow_buy_sources": {code: "fixture" for code in codes},
+        }
+    )
+    original_prepare = adapter.prepare
+    monkeypatch.setattr(adapter, "prepare", lambda *a, **kw: (_ for _ in ()).throw(Interrupted()))
+    with pytest.raises(Interrupted):
+        live.cycle()
+    path = live.root / "shadow.sqlite3"
+    path.unlink()
+    clock[0] += timedelta(days=1)
+    original_append = live.ledger._append
+
+    def interrupt_after_write(name, item):
+        result = original_append(name, item)
+        if name == "shadow_missing_diagnostics":
+            raise OSError("interrupted after diagnostic write")
+        return result
+
+    monkeypatch.setattr(live.ledger, "_append", interrupt_after_write)
+    with pytest.raises(OSError, match="interrupted after diagnostic write"):
+        live._record_expired_shadow_advice(strict=True)
+    assert not path.exists()
+    monkeypatch.setattr(live.ledger, "_append", original_append)
+    for _ in range(2):
+        live._record_expired_shadow_advice()
+        assert not path.exists()
+        live._record_expired_shadow_advice(strict=True)
+        assert not path.exists()
+    report = live._shadow_report([])
+    assert len(report["missing_database_diagnostics"]) == 1
+    assert all(
+        x["status"] == "unknown" for x in report["missing_database_diagnostics"][0]["intents"]
+    )
+    monkeypatch.setattr(adapter, "prepare", original_prepare)
+    source["last"] = date(2025, 3, 4)
+    report = live.cycle()
+    assert path.exists()
+    assert len(report["shadow"]["missing_database_diagnostics"]) == 1
+    assert all(
+        x["status"] == "unknown"
+        for x in report["shadow"]["missing_database_diagnostics"][0]["intents"]
+    )
+
+
+def test_shadow_diagnostic_conflict_rolls_back_prior_updates(rig):
+    import sqlite3
+    from datetime import timedelta
+
+    from fund_research.shadow import scenario_identity
+
+    live, clock, _ = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {code: "100" for code in codes},
+            "shadow_buy_sources": {code: "fixture" for code in codes},
+        }
+    )
+    live.cycle()
+    with live.paper._connect() as db:
+        state = live.paper._load(db, "frequency")
+    intents = [a["intent"] for a in state["advices"] if a["intent"]["action"] in ("buy", "sell")]
+    assert len(intents) == 2
+    ids = [
+        scenario_identity("frequency", item["request_id"], live.settings.shadow_version)
+        for item in intents
+    ]
+    path = live.root / "shadow.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM requests WHERE account IN (?, ?)", ids)
+        db.execute(
+            "UPDATE shadow_advice SET status='prepared', detail='first' WHERE id=?", (ids[0],)
+        )
+        db.execute(
+            "UPDATE shadow_live_status SET status='prepared', detail='first' WHERE id=?", (ids[0],)
+        )
+        db.execute("UPDATE shadow_live_status SET fund_code='wrong' WHERE id=?", (ids[1],))
+        before = db.execute("SELECT * FROM shadow_live_status ORDER BY id").fetchall()
+    clock[0] += timedelta(days=1)
+    with pytest.raises(ValueError, match="identity conflict"):
+        live._record_expired_shadow_advice(strict=True)
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT * FROM shadow_live_status ORDER BY id").fetchall() == before
+
+
+@pytest.mark.parametrize("change", ["delete", "replace"])
+def test_shadow_database_changed_before_diagnostic_open_fails_closed(rig, monkeypatch, change):
+    import os
+    import shutil
+    import sqlite3
+    from datetime import timedelta
+
+    live, clock, _ = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {code: "100" for code in codes},
+            "shadow_buy_sources": {code: "fixture" for code in codes},
+        }
+    )
+    live.cycle()
+    path = live.root / "shadow.sqlite3"
+    replacement = live.root / "replacement.sqlite3"
+    shutil.copyfile(path, replacement)
+    before = replacement.read_bytes()
+    original = sqlite3.connect
+    changed = []
+
+    def interrupt(database, *args, **kwargs):
+        if not changed and str(database).endswith("?mode=rw"):
+            changed.append(True)
+            if change == "delete":
+                path.unlink()
+            else:
+                os.replace(replacement, path)
+        return original(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", interrupt)
+    clock[0] += timedelta(days=1)
+    with pytest.raises((OSError, sqlite3.Error, ValueError)):
+        live._record_expired_shadow_advice(strict=True)
+    assert changed
+    if change == "delete":
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == before
 
 
 def test_shadow_valuation_and_error_cleared_with_history(rig, monkeypatch):
@@ -488,6 +839,12 @@ def test_explicit_sell_snapshot_binding(rig):
     assert codes[0] not in live._freeze_shadow_sell_assumptions(
         history, clock[0].date() + timedelta(days=1), clock[0]
     )
+    clock[0] = clock[0].replace(hour=21)
+    live._record_expired_shadow_advice()
+    report = live._shadow_report(live._paper_history(history))
+    missing = next(s for s in report["scenarios"] if s["fund_code"] == codes[1])
+    assert missing["status"] == "expired_unsubmitted"
+    assert "missing_sell_assumption" in missing["detail"]
 
 
 def test_bad_shadow_account_json_is_isolated(rig):

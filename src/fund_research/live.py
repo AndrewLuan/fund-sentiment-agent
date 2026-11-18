@@ -7,6 +7,7 @@ paper_factory 和 ledger_factory 可供研究入口注入既有存储访问器�
 _orders 先为整轮策略预测保存买入、卖出或持有意图，再记录提交或受阻结果；订单与
 结果记录之间发生中断时使用原请求键恢复，不补造未发生的订单。买入持有账户保留原流程。
 refresh 先在本地恢复建议关联，再请求行情，因此取数失败也能报告已提交或过期状态。
+截止后刷新逐条记录已冻结建议的影子未执行诊断；该过程不创建影子场景或订单。
 未完成基线周期在刷新或归档前，按冻结行情和方法核验已保存预测并补登记建议；
 登记时间是真实恢复时间，截止后的建议只标记受阻，不生成订单。
 舆情申请必须引用该轮基线冻结的行情快照；不同输入在创建应用记录和订单前拒绝。
@@ -354,6 +355,7 @@ class LiveSession:
                 self.paper.reconcile_advices()
                 self._recover_preparing_intents()
                 self._recover_existing_shadow_associations()
+                self._record_expired_shadow_advice()
                 market_path, history = self._fetch()
                 self.paper.advance(self._paper_history(history))
                 self._advance_existing_shadow(history)
@@ -642,10 +644,14 @@ class LiveSession:
                                 previous, previous_bytes, target
                             )
                         else:
+                            if _instant(self.clock()) <= _instant(previous["deadline"]):
+                                raise ValueError("已有周期尚未超过截止时间")
                             previous_path, _ = self._cycle_history(previous)
                             self._baseline_predictions(
                                 previous, sha256(previous_path.read_bytes()).hexdigest()
                             )
+                        self._recover_existing_shadow_associations()
+                        self._record_expired_shadow_advice(strict=True)
                     path, history = self._fetch() if fetch else self._history()
                     if (
                         history.empty
@@ -1201,6 +1207,188 @@ class LiveSession:
         except Exception as exc:
             self._record_shadow_error(exc)
 
+    def _record_expired_shadow_advice(self, *, strict=False):
+        """为当前冻结周期的截止后建议留存诊断，不提交订单或创建场景。"""
+        import stat
+
+        from .shadow import scenario_identity
+
+        try:
+            cycle_path = self.root / "cycle-latest.json"
+            if not cycle_path.is_file():
+                if strict:
+                    raise ValueError("冻结周期不存在")
+                return
+            cycle_bytes = cycle_path.read_bytes()
+            cycle = json.loads(cycle_bytes)
+            deadline = _instant(cycle["deadline"])
+            if _instant(self.clock()) <= deadline:
+                if strict:
+                    raise ValueError("已有周期尚未超过截止时间")
+                return
+            config = cycle.get("shadow_config")
+            if not isinstance(config, dict) or type(config.get("enabled")) is not bool:
+                if strict:
+                    raise ValueError("冻结周期影子配置无法核验")
+                return
+            if not config["enabled"]:
+                return
+            target = cycle["target_nav_date"]
+            intents = []
+            with closing(self.paper._connect()) as db:
+                for account in ("frequency", "sentiment"):
+                    state = self.paper._load(db, account)
+                    for advice in state.get("advices", []):
+                        intent = advice["intent"]
+                        if (
+                            intent["action"] in ("buy", "sell")
+                            and intent["execution_date"] == target
+                            and _instant(intent["deadline"]) == deadline
+                        ):
+                            intents.append((account, intent))
+            if not intents:
+                return
+            from .paired_portfolio_protocol import _sync_ledger_directory
+
+            diagnostic = dict(
+                cycle_sha256=sha256(cycle_bytes).hexdigest(),
+                frozen_config=config,
+                intents=[
+                    dict(account_id=account, intent=intent, status="unknown")
+                    for account, intent in intents
+                ],
+                reason="shadow_database_unavailable",
+            )
+            with self.ledger.lock:
+                records = self.ledger._read("shadow_missing_diagnostics")
+                matches = [
+                    r for r in records if r.get("cycle_sha256") == diagnostic["cycle_sha256"]
+                ]
+                if len(matches) > 1 or (matches and matches[0] != diagnostic):
+                    raise ValueError("shadow missing diagnostic conflict")
+                shadow_path = self.root / "shadow.sqlite3"
+                try:
+                    expected_file = os.lstat(shadow_path)
+                except FileNotFoundError:
+                    expected_file = None
+                if matches or expected_file is None:
+                    if not matches:
+                        self.ledger._append("shadow_missing_diagnostics", diagnostic)
+                    diagnostic_path = self.ledger.root / "shadow_missing_diagnostics.jsonl"
+                    fd = os.open(diagnostic_path, os.O_RDONLY | os.O_NOFOLLOW)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                    _sync_ledger_directory(self.ledger)
+                    return
+            shadow_path = self.root / "shadow.sqlite3"
+            if not hasattr(os, "O_NOFOLLOW") or not stat.S_ISREG(expected_file.st_mode):
+                raise ValueError("existing shadow database required")
+            fd = os.open(shadow_path, os.O_RDONLY | os.O_NOFOLLOW)
+            with (
+                closing(os.fdopen(fd, "rb")) as pinned,
+                closing(
+                    sqlite3.connect(
+                        shadow_path.absolute().as_uri() + "?mode=rw", uri=True, isolation_level=None
+                    )
+                ) as db,
+            ):
+
+                def check_file():
+                    current = os.lstat(shadow_path)
+                    opened = os.fstat(pinned.fileno())
+
+                    def identity(s):
+                        return s.st_dev, s.st_ino
+
+                    if (
+                        not stat.S_ISREG(current.st_mode)
+                        or identity(current) != identity(expected_file)
+                        or identity(opened) != identity(expected_file)
+                    ):
+                        raise ValueError("shadow database identity changed")
+
+                check_file()
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT value FROM shadow_meta WHERE key='kind'").fetchone() != (
+                    "shadow-v1",
+                ):
+                    raise ValueError("dedicated shadow database required")
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS shadow_live_status (id TEXT PRIMARY KEY, account_id TEXT, fund_code TEXT, status TEXT, detail TEXT, updated_at TEXT, frozen_config TEXT)"
+                )
+                tables = {
+                    r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                }
+                for account, intent in intents:
+                    identity = scenario_identity(account, intent["request_id"], config["version"])
+                    row = db.execute(
+                        "SELECT account_id, fund_code, status, detail, frozen_config FROM shadow_live_status WHERE id=?",
+                        (identity,),
+                    ).fetchone()
+                    prior = None
+                    if row:
+                        if (
+                            row[0] != account
+                            or row[1] != intent["fund_code"]
+                            or json.loads(row[4]) != config
+                        ):
+                            raise ValueError("existing shadow status identity conflict")
+                        prior = (row[2], row[3])
+                    if prior and prior[0] in ("submitted", "expired_unsubmitted", "unknown"):
+                        continue
+                    saved = (
+                        db.execute(
+                            "SELECT status, detail FROM shadow_advice WHERE id=?", (identity,)
+                        ).fetchone()
+                        if "shadow_advice" in tables
+                        else None
+                    )
+                    order = db.execute(
+                        "SELECT order_id FROM requests WHERE account=? AND request=?",
+                        (identity, identity),
+                    ).fetchone()
+                    if order:
+                        status, detail = "unknown", "existing order requires verified association"
+                    elif saved and saved[0] not in (
+                        "prepared",
+                        "dependency_verification_pending",
+                        "failed",
+                        "expired",
+                        "missing_sell_assumption",
+                        "missing_buy_amount",
+                        "fund_closed",
+                    ):
+                        status, detail = "unknown", f"existing advice status: {saved[0]}"
+                    else:
+                        status = "expired_unsubmitted"
+                        previous = saved or prior
+                        detail = (
+                            f"previous status: {previous[0]}; {previous[1]}"
+                            if previous
+                            else "no shadow preparation before deadline"
+                        )
+                    db.execute(
+                        "INSERT OR REPLACE INTO shadow_live_status VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            identity,
+                            account,
+                            intent["fund_code"],
+                            status,
+                            detail,
+                            self.clock().isoformat(),
+                            json.dumps(config, ensure_ascii=False, sort_keys=True),
+                        ),
+                    )
+                check_file()
+                db.commit()
+                check_file()
+        except Exception as exc:
+            if strict:
+                raise
+            self._record_shadow_error(exc)
+
     def _advance_existing_shadow(self, history):
         """只推进已存在的影子订单；缺失影子库时不创建。"""
         path = self.root / "shadow.sqlite3"
@@ -1214,9 +1402,24 @@ class LiveSession:
 
     def _shadow_report(self, rows):
         """只读列出影子场景假设、状态与账户，不接入主账户统计。"""
+        try:
+            with self.ledger.lock:
+                missing_diagnostics = self.ledger._read("shadow_missing_diagnostics")
+        except Exception as exc:
+            return {
+                "accounts": [],
+                "scenarios": [],
+                "missing_database_diagnostics": [],
+                "error": f"{type(exc).__name__}: {exc}",
+            }
         path = self.root / "shadow.sqlite3"
         if not path.is_file():
-            return {"accounts": [], "scenarios": [], "error": getattr(self, "_shadow_error", None)}
+            return {
+                "accounts": [],
+                "scenarios": [],
+                "missing_database_diagnostics": missing_diagnostics,
+                "error": getattr(self, "_shadow_error", None),
+            }
         try:
             with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
                 db.execute("BEGIN")
@@ -1293,10 +1496,16 @@ class LiveSession:
                 return {
                     "accounts": accounts,
                     "scenarios": scenarios,
+                    "missing_database_diagnostics": missing_diagnostics,
                     "error": getattr(self, "_shadow_error", None),
                 }
         except (sqlite3.Error, ValueError, OSError) as exc:
-            return {"accounts": [], "scenarios": [], "error": f"{type(exc).__name__}: {exc}"}
+            return {
+                "accounts": [],
+                "scenarios": [],
+                "missing_database_diagnostics": missing_diagnostics,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
 
     def _refresh_daily_supervision(self, market_path, history):
         """对建议关联的既有买单保存反馈，不产生交易或覆盖声明。"""
