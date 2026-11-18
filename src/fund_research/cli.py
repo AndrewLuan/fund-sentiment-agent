@@ -1450,6 +1450,45 @@ def experiment(
     save_experiment_result(store, result)
 
 
+@app.command("evaluate-versioned-nav")
+@friendly_errors
+def evaluate_versioned_nav_cli(
+    versions: Path,
+    predictions: Path,
+    selection_cutoff: str,
+    evaluation_as_of: str,
+    n_splits: Annotated[int, typer.Option(min=2)] = 3,
+    test_fraction: Annotated[float, typer.Option(min=0.01, max=0.49)] = 0.2,
+    min_train_dates: Annotated[int, typer.Option(min=2)] = 2,
+):
+    """离线评价版本化净值样本；不保存模型。"""
+    from .versioned_nav_evaluation import evaluate_versioned_folds
+
+    version_bytes, prediction_bytes = versions.read_bytes(), predictions.read_bytes()
+    version_rows = pd.read_csv(
+        BytesIO(version_bytes),
+        dtype={"fund_code": str, "version_id": str, "previous_version_id": str},
+    )
+    prediction_rows = pd.read_csv(
+        BytesIO(prediction_bytes), dtype={"fund_code": str, "sample_id": str}
+    )
+    result = evaluate_versioned_folds(
+        version_rows,
+        prediction_rows,
+        selection_cutoff=selection_cutoff,
+        evaluation_as_of=evaluation_as_of,
+        n_splits=n_splits,
+        test_fraction=test_fraction,
+        min_train_dates=min_train_dates,
+    )
+    result["input_file_sha256"] = dict(
+        versions=sha256(version_bytes).hexdigest(), predictions=sha256(prediction_bytes).hexdigest()
+    )
+    output(result)
+    if result["status"] != "completed":
+        raise typer.Exit(1)
+
+
 @app.command("audit-label-times")
 @friendly_errors
 def audit_label_times_cli(

@@ -1170,4 +1170,16 @@ uv run fund-research audit-label-times data/label-times.csv \
 
 报告按基准日期分组，沿用开发折、间隔和跨界清除口径。每折训练标签以该折最早验证预测截止审计；验证标签及最终拟合候选标签以选择截止审计。输出保留纳入样本、排除样本和原因，并记录 CSV 字节哈希。观察与登记时间均为调用者声明，`as_of` 也是调用者声明；历史持久化及实际公布时刻待独立核验。该入口只审计，不执行拟合，报告不能单独证明训练过程满足时间约束。
 
-Python 函数 `versioned_nav_folds.build_versioned_folds` 是独立离线构造器：它按声明截止选择净值版本，分别生成开发折、最终拟合候选与测试样本，并保留版本身份及输入哈希。输出 `training_authorized=false`；它尚未接入拟合，来源真实性、历史持久化和净值日历完整性保持未知。
+Python 函数 `versioned_nav_folds.build_versioned_folds` 是独立离线构造器：它按声明截止选择净值版本，分别生成开发折、最终拟合候选与测试样本，并保留版本身份及输入哈希。构造器输出 `training_authorized=false`；下述独立评价入口可在离线开发研究中消费其结果。来源真实性、历史持久化和净值日历完整性保持未知。
+
+### 离线评价版本化净值
+
+```bash
+uv run fund-research evaluate-versioned-nav data/nav-versions.csv data/predictions.csv \
+  2026-11-18T14:00:00+08:00 2026-11-30T18:00:00+08:00 \
+  --n-splits 3 --test-fraction 0.2 --min-train-dates 2
+```
+
+位置参数依次为净值版本 CSV、预测样本 CSV、带时区的模型选择截止及评价时点。净值版本包含 `version_id`、`previous_version_id`、`fund_code`、`nav_date`、`unit_nav`、`observed_at`、`recorded_at`；预测样本包含 `sample_id`、`fund_code`、`base_nav_date`、`target_nav_date`、`prediction_cutoff`。入口重新构造版本链与开发折，固定逻辑回归候选和日期等权频率基线；输出输入与代码哈希、运行环境版本、逐例版本引用、排除原因、分折和独立测试结果。
+
+评分的 `metric_scope` 为 `eligible_subset`，基线与候选使用相同可用案例。`case_fraction` 是可用案例占总案例的比例；`target_date_fraction` 是至少有一例可用的目标日期占总目标日期的比例，基金与日期的完整覆盖需另行核验。来源真实性、历史持久化和净值日历完整性保持 `unknown`。该入口用于离线开发评价，不导出生产模型，也不自动晋升候选。
