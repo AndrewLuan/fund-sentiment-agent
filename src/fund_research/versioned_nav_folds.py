@@ -14,7 +14,14 @@ from .experiment import PRICE_FEATURES, _aware_timestamp, _date_column, _price_f
 
 
 def build_versioned_folds(
-    versions, predictions, *, selection_cutoff, evaluation_as_of, n_splits=3, test_fraction=0.2
+    versions,
+    predictions,
+    *,
+    selection_cutoff,
+    evaluation_as_of,
+    n_splits=3,
+    test_fraction=0.2,
+    include_test=True,
 ):
     """基于完整追加版本链构造折快照；缺失或时序不明的输入保留排除原因。"""
     as_of = _aware_timestamp(evaluation_as_of, "evaluation_as_of")
@@ -107,6 +114,9 @@ def build_versioned_folds(
         ]
         return available[-1] if available else None
 
+    all_dates = sorted(p.base_nav_date.unique())
+    heldout_count = max(1, math.ceil(len(all_dates) * test_fraction))
+    heldout_dates = set(all_dates[-heldout_count:])
     samples = []
     for row in p.to_dict("records"):
         cutoff = _aware_timestamp(row["prediction_cutoff"], "prediction_cutoff")
@@ -126,7 +136,11 @@ def build_versioned_folds(
             ),
             key=lambda x: x[1],
         )
-        selected = [select(key, cutoff) for key in keys]
+        selected = (
+            [select(key, cutoff) for key in keys]
+            if include_test or row["base_nav_date"] not in heldout_dates
+            else []
+        )
         entry = dict(
             sample_id=row["sample_id"],
             fund_code=row["fund_code"],
@@ -215,7 +229,8 @@ def build_versioned_folds(
         input_identity=input_identity,
         time_authority="caller_declared_no_clock_verification",
         final_fit=[attach(x, selection) for x in development],
-        test=[attach(x, as_of) for x in test_samples],
+        test=[attach(x, as_of) for x in test_samples] if include_test else [],
+        test_sample_ids=[x["sample_id"] for x in test_samples],
         historical_persistence_status="unknown",
         source_authentication="unknown",
         training_authorized=False,

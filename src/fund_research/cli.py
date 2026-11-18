@@ -1450,6 +1450,100 @@ def experiment(
     save_experiment_result(store, result)
 
 
+@app.command("evaluate-versioned-sentiment")
+@friendly_errors
+def evaluate_versioned_sentiment_cli(
+    ledger_dir: Path,
+    versions: Path,
+    predictions: Path,
+    snapshot_mapping: Path,
+    selection_cutoff: str,
+    evaluation_as_of: str,
+    delta: Annotated[float, typer.Option(min=0.000001, max=1.0)],
+    n_splits: Annotated[int, typer.Option(min=2)] = 3,
+    test_fraction: Annotated[float, typer.Option(min=0.01, max=0.49)] = 0.2,
+    min_train_dates: Annotated[int, typer.Option(min=2)] = 2,
+):
+    """只读已有账本，离线比较固定舆情修正，不保存模型。"""
+    import os
+
+    from filelock import FileLock
+
+    from . import paired_portfolio_protocol
+    from .versioned_sentiment_evaluation import evaluate_sentiment_contrasts
+
+    class ExistingReadOnlyLedger(Ledger):
+        def __init__(self, root):
+            self.root = root
+            self.clock = lambda: datetime.now(timezone.utc)
+            self.lock = FileLock(str(root / ".ledger.lock"), timeout=10)
+
+        def _append(self, name, item):
+            raise ValueError("read-only ledger")
+
+    if not hasattr(os, "O_DIRECTORY"):
+        raise ValueError("directory identity handle unavailable")
+    try:
+        directory_fd = os.open(ledger_dir, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        raise ValueError("existing ledger directory required") from exc
+    expected = os.fstat(directory_fd)
+
+    def check_original():
+        current = os.stat(ledger_dir)
+        if (current.st_dev, current.st_ino) != (expected.st_dev, expected.st_ino):
+            raise ValueError("ledger directory identity changed")
+
+    try:
+        payloads = [p.read_bytes() for p in (versions, predictions, snapshot_mapping)]
+        version_rows = pd.read_csv(
+            BytesIO(payloads[0]),
+            dtype={"fund_code": str, "version_id": str, "previous_version_id": str},
+        )
+        prediction_rows = pd.read_csv(
+            BytesIO(payloads[1]), dtype={"fund_code": str, "sample_id": str}
+        )
+
+        def unique_object(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate JSON object key: " + key)
+                result[key] = value
+            return result
+
+        mapping = json.loads(payloads[2], object_pairs_hook=unique_object)
+        store = ExistingReadOnlyLedger(ledger_dir)
+        with store.lock:
+            check_original()
+            with paired_portfolio_protocol._pinned_root(store) as check:
+                result = evaluate_sentiment_contrasts(
+                    store,
+                    version_rows,
+                    prediction_rows,
+                    mapping,
+                    delta=delta,
+                    selection_cutoff=selection_cutoff,
+                    evaluation_as_of=evaluation_as_of,
+                    n_splits=n_splits,
+                    test_fraction=test_fraction,
+                    min_train_dates=min_train_dates,
+                )
+                check()
+                check_original()
+        result["input_file_sha256"] = {
+            name: sha256(data).hexdigest()
+            for name, data in zip(
+                ("versions", "predictions", "snapshot_mapping"), payloads, strict=True
+            )
+        }
+        output(result)
+        if result["status"] != "completed":
+            raise typer.Exit(1)
+    finally:
+        os.close(directory_fd)
+
+
 @app.command("evaluate-versioned-nav")
 @friendly_errors
 def evaluate_versioned_nav_cli(

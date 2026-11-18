@@ -1,6 +1,7 @@
 # 功能概述：对声明时点的版本化净值折进行离线开发评价。
 # 主要职责：固定候选与频率基线，使用相同可用样本并保留逐例与排除原因。
 # 代码库关系：复用 versioned_nav_folds、experiment 的 sklearn 管道和日期等权评分。
+# 先构造开发折，完成后重建测试折并核对身份；原始输入整表读取和校验。
 # 数据源、日历和历史持久化保持未知；不保存模型或自动晋升。
 
 import hashlib
@@ -51,11 +52,13 @@ def evaluate_versioned_folds(
         evaluation_as_of=evaluation_as_of,
         n_splits=n_splits,
         test_fraction=test_fraction,
+        include_test=False,
     )
     result = dict(
         protocol="versioned_nav_evaluation_v1",
         status="running",
         evaluation_mode="development_and_heldout",
+        input_read_scope="full_input_validated_before_development",
         automatic_promotion=False,
         model_exported=False,
         source_authentication="unknown",
@@ -165,7 +168,28 @@ def evaluate_versioned_folds(
         return result
     # 候选与基线固定；测试始终独立呈现，不据测试结果调整选择。
     result["selection"] = "fixed_candidate_for_evaluation"
-    result["test"] = fit_and_score(frozen["final_fit"], frozen["test"])
+    test_frozen = versioned_nav_folds.build_versioned_folds(
+        versions,
+        predictions,
+        selection_cutoff=selection_cutoff,
+        evaluation_as_of=evaluation_as_of,
+        n_splits=n_splits,
+        test_fraction=test_fraction,
+        include_test=True,
+    )
+    for key in (
+        "input_identity",
+        "test_sample_ids",
+        "test_base_dates",
+        "selection_cutoff",
+        "evaluation_as_of",
+        "final_fit_cutoff",
+        "final_fit",
+        "folds",
+    ):
+        if test_frozen[key] != frozen[key]:
+            raise ValueError(f"frozen evaluation changed: {key}")
+    result["test"] = fit_and_score(test_frozen["final_fit"], test_frozen["test"])
     result["test_status"] = result["test"]["status"]
     result["status"] = "completed" if result["test_status"] == "completed" else "test_incomplete"
     return result

@@ -1182,4 +1182,19 @@ uv run fund-research evaluate-versioned-nav data/nav-versions.csv data/predictio
 
 位置参数依次为净值版本 CSV、预测样本 CSV、带时区的模型选择截止及评价时点。净值版本包含 `version_id`、`previous_version_id`、`fund_code`、`nav_date`、`unit_nav`、`observed_at`、`recorded_at`；预测样本包含 `sample_id`、`fund_code`、`base_nav_date`、`target_nav_date`、`prediction_cutoff`。入口重新构造版本链与开发折，固定逻辑回归候选和日期等权频率基线；输出输入与代码哈希、运行环境版本、逐例版本引用、排除原因、分折和独立测试结果。
 
+开发折全部完成并固定候选后，入口才构造测试特征和标签；开发评价失败时测试构造保持未开始。原始输入 CSV 在开发前仍整体读取、校验和哈希，输出的 `input_read_scope` 记录这一范围。
+
 评分的 `metric_scope` 为 `eligible_subset`，基线与候选使用相同可用案例。`case_fraction` 是可用案例占总案例的比例；`target_date_fraction` 是至少有一例可用的目标日期占总目标日期的比例，基金与日期的完整覆盖需另行核验。来源真实性、历史持久化和净值日历完整性保持 `unknown`。该入口用于离线开发评价，不导出生产模型，也不自动晋升候选。
+
+### 离线舆情方向对照
+
+```bash
+uv run fund-research evaluate-versioned-sentiment data/ledger \
+  data/nav-versions.csv data/predictions.csv data/sample-snapshots.json \
+  2026-11-18T14:00:00+08:00 2026-11-30T18:00:00+08:00 \
+  --delta 0.1 --n-splits 3 --test-fraction 0.2 --min-train-dates 2
+```
+
+位置参数为已有账本目录、净值版本 CSV、预测样本 CSV、`sample_id` 到 `snapshot_id` 的 JSON 对象，以及带时区的选择截止和评价时点；`--delta` 固定修正幅度。输入 CSV 字段沿用上一节。入口读取已有账本，文件锁可能按需创建锁文件；它不会创建账户或保存模型。调用方须控制账本及其祖先目录并遵守同一文件锁；目录身份检查对绕锁的外部替换只能尽力检测。
+
+开发前完整读取、校验和哈希原始输入表及映射；开发折全部完成并固定候选后，才构造测试特征、标签和舆情。每折在共同可用案例上比较价格、同向、反向及同幅常数修正，缺失舆情保留未知。来源、语义、日历和历史持久化保持 `unknown`；结果不自动晋升。
