@@ -1680,3 +1680,227 @@ def test_daily_report_revalidates_source_independently(rig, tmp_path, mode, fail
         "source_hash_mismatch" if failure == "modified" else "source_unavailable"
     )
     assert good["verified"]
+
+
+def test_shadow_order_status_is_separate_and_requires_request_identity(rig):
+    import sqlite3
+
+    live, _, _ = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {x: "100" for x in codes},
+            "shadow_buy_sources": {x: "fixture" for x in codes},
+        }
+    )
+    live.cycle()
+    report = live._shadow_report([])
+    submitted = next(x for x in report["scenarios"] if x["status"] == "submitted")
+    assert submitted["order_status"] == "pending"
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        db.execute("UPDATE requests SET order_id='wrong' WHERE account=?", (submitted["id"],))
+    changed = next(x for x in live._shadow_report([])["scenarios"] if x["id"] == submitted["id"])
+    assert changed["status"] == "submitted" and changed["order_status"] == "unknown"
+
+
+def test_shadow_order_status_advances_from_real_paper_state(rig):
+    from datetime import date, timedelta
+
+    live, clock, market = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {x: "100" for x in codes},
+            "shadow_buy_sources": {x: "fixture" for x in codes},
+        }
+    )
+    initial = live.cycle()
+    assert {x["order_status"] for x in initial["shadow"]["scenarios"]} == {"pending"}
+    clock[0] += timedelta(days=1)
+    market["last"] = date(2025, 3, 4)
+    executed = live.refresh()
+    assert {x["order_status"] for x in executed["shadow"]["scenarios"]} == {"executed"}
+    import json
+    import sqlite3
+
+    identity = executed["shadow"]["scenarios"][0]["id"]
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        original = db.execute("SELECT state FROM accounts WHERE id=?", (identity,)).fetchone()[0]
+    for key, value in (("nav", "NaN"), ("nav", "999"), ("units", "-1"), ("fee", "-1")):
+        state = json.loads(original)
+        state["orders"][0][key] = value
+        with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+            db.execute("UPDATE accounts SET state=? WHERE id=?", (json.dumps(state), identity))
+        assert (
+            next(x for x in live._shadow_report([])["scenarios"] if x["id"] == identity)[
+                "order_status"
+            ]
+            == "unknown"
+        )
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        db.execute("UPDATE accounts SET state=? WHERE id=?", (original, identity))
+    clock[0] += timedelta(days=1)
+    market["last"] = date(2025, 3, 5)
+    confirmed = live.refresh()
+    assert {x["order_status"] for x in confirmed["shadow"]["scenarios"]} == {"confirmed"}
+
+
+def test_shadow_sell_status_advances_from_real_paper_state(rig):
+    from datetime import date, timedelta
+
+    live, clock, market = rig
+    fetch = live.fetcher
+
+    def falling(code):
+        frame = fetch(code)
+        frame["unit_nav"] = list(reversed(frame["unit_nav"].tolist()))
+        return frame
+
+    live.fetcher = falling
+    codes = list(live.funds)
+    policies = {
+        c: dict(
+            units="10",
+            holding_days=10,
+            cost_basis="units_times_latest_nav",
+            assumption_source="fixture",
+            nav_source="fixture",
+        )
+        for c in codes
+    }
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {x: "100" for x in codes},
+            "shadow_buy_sources": {x: "fixture" for x in codes},
+            "shadow_sell_policies": policies,
+        }
+    )
+    initial = live.cycle()
+    assert {x["order_status"] for x in initial["shadow"]["scenarios"]} == {"pending"}
+    import json
+    import sqlite3
+
+    scenario_id = initial["shadow"]["scenarios"][0]["id"]
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        original = db.execute(
+            "SELECT payload FROM scenarios WHERE id=?", (scenario_id,)
+        ).fetchone()[0]
+        altered = json.loads(original)
+        altered["initial"]["cost"] = "999"
+        db.execute("UPDATE scenarios SET payload=? WHERE id=?", (json.dumps(altered), scenario_id))
+    assert (
+        next(x for x in live._shadow_report([])["scenarios"] if x["id"] == scenario_id)[
+            "order_status"
+        ]
+        == "unknown"
+    )
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        db.execute("UPDATE scenarios SET payload=? WHERE id=?", (original, scenario_id))
+    clock[0] += timedelta(days=1)
+    market["last"] = date(2025, 3, 4)
+    executed = live.refresh()
+    assert {x["order_status"] for x in executed["shadow"]["scenarios"]} == {"executed"}
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        saved_state = db.execute(
+            "SELECT state FROM accounts WHERE id=?", (scenario_id,)
+        ).fetchone()[0]
+        damaged = json.loads(saved_state)
+        damaged["lots"][0]["units"] = "1"
+        db.execute("UPDATE accounts SET state=? WHERE id=?", (json.dumps(damaged), scenario_id))
+    assert (
+        next(x for x in live._shadow_report([])["scenarios"] if x["id"] == scenario_id)[
+            "order_status"
+        ]
+        == "unknown"
+    )
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        db.execute("UPDATE accounts SET state=? WHERE id=?", (saved_state, scenario_id))
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        original_state = db.execute(
+            "SELECT state FROM accounts WHERE id=?", (scenario_id,)
+        ).fetchone()[0]
+        altered_state = json.loads(original_state)
+        altered_state["orders"][0]["allocations"][0]["net_exact"] = "999"
+        db.execute(
+            "UPDATE accounts SET state=? WHERE id=?", (json.dumps(altered_state), scenario_id)
+        )
+    assert (
+        next(x for x in live._shadow_report([])["scenarios"] if x["id"] == scenario_id)[
+            "order_status"
+        ]
+        == "unknown"
+    )
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        db.execute("UPDATE accounts SET state=? WHERE id=?", (original_state, scenario_id))
+    clock[0] += timedelta(days=1)
+    market["last"] = date(2025, 3, 5)
+    confirmed = live.refresh()
+    assert {x["order_status"] for x in confirmed["shadow"]["scenarios"]} == {"awaiting_payment"}
+    clock[0] += timedelta(days=1)
+    market["last"] = date(2025, 3, 6)
+    paid = live.refresh()
+    assert {x["order_status"] for x in paid["shadow"]["scenarios"]} == {"paid"}
+
+
+def test_shadow_status_rejects_forged_state_and_sell_assumptions(rig):
+    import json
+    import sqlite3
+    from datetime import timedelta
+
+    live, clock, _ = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {x: "100" for x in codes},
+            "shadow_buy_sources": {x: "fixture" for x in codes},
+        }
+    )
+    live.cycle()
+    path = live.root / "shadow.sqlite3"
+    identity = live._shadow_report([])["scenarios"][0]["id"]
+    with sqlite3.connect(path) as db:
+        original = db.execute("SELECT state FROM accounts WHERE id=?", (identity,)).fetchone()[0]
+    for mutation in ("cross_side", "missing_execution", "future"):
+        state = json.loads(original)
+        order = state["orders"][0]
+        if mutation == "cross_side":
+            order["status"] = "paid"
+        elif mutation == "missing_execution":
+            order["status"] = "executed"
+        else:
+            order["submitted_at"] = (clock[0] + timedelta(days=1)).isoformat()
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE accounts SET state=? WHERE id=?", (json.dumps(state), identity))
+        item = next(x for x in live._shadow_report([])["scenarios"] if x["id"] == identity)
+        assert item["order_status"] == "unknown"
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE accounts SET state=? WHERE id=?", (original, identity))
+
+
+def test_shadow_order_status_rejects_tampered_request_payload(rig):
+    import json
+    import sqlite3
+
+    live, _, _ = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {x: "100" for x in codes},
+            "shadow_buy_sources": {x: "fixture" for x in codes},
+        }
+    )
+    live.cycle()
+    identity = live._shadow_report([])["scenarios"][0]["id"]
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        payload = json.loads(
+            db.execute("SELECT payload FROM requests WHERE account=?", (identity,)).fetchone()[0]
+        )
+        payload["amount"] = "999"
+        db.execute("UPDATE requests SET payload=? WHERE account=?", (json.dumps(payload), identity))
+    item = next(x for x in live._shadow_report([])["scenarios"] if x["id"] == identity)
+    assert item["order_status"] == "unknown"

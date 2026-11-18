@@ -284,6 +284,9 @@ def build_advice_view(account_views, report):
                 action=intent.get("action"),
                 fund_code=scenario.get("fund_code"),
                 status="unknown" if lookup_failed else scenario.get("status", "unknown"),
+                order_status="unknown"
+                if lookup_failed
+                else scenario.get("order_status", "unknown"),
                 detail="shadow_intent_unavailable_or_ambiguous"
                 if lookup_failed
                 else scenario.get("detail"),
@@ -300,7 +303,12 @@ def build_advice_view(account_views, report):
             and x.get("request_id") == item["request_id"]
         ]
         item["shadow_statuses"] = [
-            dict(status=x["status"], detail=x.get("detail"), cycle_sha256=x.get("cycle_sha256"))
+            dict(
+                status=x["status"],
+                detail=x.get("detail"),
+                cycle_sha256=x.get("cycle_sha256"),
+                order_status=x.get("order_status", "unknown"),
+            )
             for x in matches
         ]
     return dict(

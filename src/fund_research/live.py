@@ -1493,6 +1493,226 @@ class LiveSession:
                 for row in scenarios:
                     row["assumptions"] = assumptions.get(row["id"])
                     row["frozen_config"] = json.loads(row["frozen_config"])
+                    row["order_status"] = "unknown"
+                    try:
+                        from types import SimpleNamespace
+
+                        from .paper import AdviceIntent, FundRules
+                        from .shadow_advice import find_verified_order
+
+                        identity = row["id"]
+                        advice = db.execute(
+                            "SELECT payload, status, detail FROM shadow_advice WHERE id=?",
+                            (identity,),
+                        ).fetchone()
+                        if not advice or advice[1] != "submitted":
+                            continue
+                        payload = json.loads(advice[0])
+                        intent = AdviceIntent.model_validate(payload["intent"])
+                        order_id = find_verified_order(
+                            db,
+                            store=SimpleNamespace(paper=PaperStore),
+                            scenario_id=identity,
+                            payload=advice[0],
+                            strategy_account=payload["strategy_account"],
+                            intent=intent,
+                            scenario_version=payload["scenario_version"],
+                            snapshot_sha256=payload["snapshot_sha256"],
+                            method_id=payload["method_id"],
+                            rules=FundRules.model_validate(payload["rules"]),
+                            buy_amount=payload["buy_amount"],
+                            sell_assumption=payload["sell_assumption"],
+                        )
+                        if (
+                            order_id is None
+                            or advice[2] != order_id
+                            or row["account_id"] != payload["strategy_account"]
+                            or row["fund_code"] != intent.fund_code
+                        ):
+                            continue
+                        state = PaperStore._load(db, identity)
+                        order = next(o for o in state["orders"] if o["order_id"] == order_id)
+                        request_row = db.execute(
+                            "SELECT payload FROM requests WHERE account=? AND request=?",
+                            (identity, identity),
+                        ).fetchone()
+                        request_payload = json.loads(request_row[0])
+                        if set(request_payload) != {
+                            "fund_code",
+                            "side",
+                            "execution_date",
+                            "rules",
+                            "amount",
+                            "units",
+                            "prediction_id",
+                        }:
+                            continue
+                        if any(
+                            request_payload[k] != order.get(k)
+                            for k in (
+                                "fund_code",
+                                "side",
+                                "execution_date",
+                                "rules",
+                                "amount",
+                                "prediction_id",
+                            )
+                        ):
+                            continue
+                        if intent.action == "buy":
+                            if (
+                                request_payload["units"] is not None
+                                or request_payload["amount"] != payload["buy_amount"]
+                            ):
+                                continue
+                        elif request_payload["amount"] is not None or request_payload[
+                            "units"
+                        ] != str(payload["sell_assumption"]["units"]):
+                            continue
+                        status = order["status"]
+                        allowed = {
+                            "buy": {"pending", "executed", "confirmed"},
+                            "sell": {"pending", "executed", "awaiting_payment", "paid"},
+                        }
+                        if status not in allowed[intent.action]:
+                            continue
+
+                        def finite(value, *, positive=False, maximum=None):
+                            number = Decimal(str(value))
+                            return (
+                                number.is_finite()
+                                and (number > 0 if positive else number >= 0)
+                                and (maximum is None or number < maximum)
+                            )
+
+                        if not finite(
+                            order["amount"] if intent.action == "buy" else order["units"],
+                            positive=True,
+                        ):
+                            continue
+                        timestamps = [_instant(order["submitted_at"])]
+                        if status != "pending":
+                            timestamps.extend(
+                                [
+                                    _instant(order["nav_observed_at"]),
+                                    _instant(order["executed_recorded_at"]),
+                                ]
+                            )
+                            if not all(order.get(k) is not None for k in ("nav", "units", "fee")):
+                                continue
+                            if (
+                                not finite(order["nav"], positive=True)
+                                or not finite(order["units"], positive=True)
+                                or not finite(order["fee"])
+                            ):
+                                continue
+                            if intent.action == "sell":
+                                if not finite(order["proceeds"]) or not order.get("allocations"):
+                                    continue
+                                if any(
+                                    not finite(a[k], positive=(k == "units_exact"))
+                                    for a in order["allocations"]
+                                    for k in (
+                                        "units_exact",
+                                        "gross_exact",
+                                        "fee_exact",
+                                        "net_exact",
+                                    )
+                                ):
+                                    continue
+                                if any(
+                                    not finite(a["fee_rate"], maximum=Decimal(1))
+                                    for a in order["allocations"]
+                                ):
+                                    continue
+                        if status != "pending":
+                            from .paper import _close, _day, _offset
+
+                            rules = FundRules.model_validate(order["rules"])
+                            execution_day = _day(order["execution_date"])
+                            if (
+                                _instant(order["nav_observed_at"]) < _close(execution_day)
+                                or _instant(order["nav_observed_at"])
+                                <= _instant(order["submitted_at"])
+                                or _day(order["confirm_date"])
+                                != _offset(execution_day, rules.confirmation_sessions, rules)
+                            ):
+                                continue
+                            if intent.action == "buy":
+                                with localcontext(ALLOCATION_CONTEXT):
+                                    amount = Decimal(order["amount"])
+                                    net = amount / (1 + rules.purchase_fee_rate)
+                                    if Decimal(order["fee"]) != amount - net or Decimal(
+                                        order["units"]
+                                    ) != net / Decimal(order["nav"]):
+                                        continue
+                            else:
+                                from .shadow_sell_feedback import sell_feedback
+
+                                feedback = sell_feedback(
+                                    state,
+                                    identity,
+                                    self.clock(),
+                                    self.clock().astimezone(SHANGHAI).date(),
+                                    None,
+                                    {},
+                                )
+                                sales = [
+                                    sale
+                                    for sale in feedback["sales"]
+                                    if sale["order_id"] == order_id
+                                ]
+                                lifecycle_errors = {
+                                    "initial_time_unknown",
+                                    "initial_nav_unknown_or_invalid",
+                                    "sale_time_unknown",
+                                    "sale_allocation_or_time_unknown",
+                                    "holding_conservation_unknown",
+                                }
+                                if (
+                                    {
+                                        "initial_lot_unknown",
+                                        "initial_time_unknown",
+                                        "initial_amount_unknown",
+                                    }.intersection(feedback["reasons"])
+                                    or lifecycle_errors.intersection(feedback["price_reasons"])
+                                    or len(sales) != 1
+                                    or sales[0]["status"] != status
+                                ):
+                                    continue
+                        if status in ("confirmed", "awaiting_payment", "paid"):
+                            timestamps.append(_instant(order["confirmed_recorded_at"]))
+                        if status == "paid":
+                            timestamps.append(_instant(order["paid_recorded_at"]))
+                        if status in ("confirmed", "awaiting_payment", "paid") and timestamps[
+                            -1 if status != "paid" else -2
+                        ].astimezone(SHANGHAI).date() < _day(order["confirm_date"]):
+                            continue
+                        if status == "paid" and (
+                            _day(order["payment_date"])
+                            != _offset(
+                                _day(order["execution_date"]),
+                                rules.redemption_payment_sessions,
+                                rules,
+                            )
+                            or timestamps[-1].astimezone(SHANGHAI).date()
+                            < _day(order["payment_date"])
+                        ):
+                            continue
+                        if timestamps != sorted(timestamps) or timestamps[-1] > _instant(
+                            self.clock()
+                        ):
+                            continue
+                        row["order_status"] = status
+                    except (
+                        KeyError,
+                        TypeError,
+                        ValueError,
+                        ArithmeticError,
+                        StopIteration,
+                        sqlite3.Error,
+                    ):
+                        pass
                 return {
                     "accounts": accounts,
                     "scenarios": scenarios,

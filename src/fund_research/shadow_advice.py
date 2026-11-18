@@ -1,6 +1,6 @@
 """将冻结的建议适配为独立影子库中的场景准备和结果。
 
-prepare 接收 AdviceIntent、可信策略账户和方法、周期快照路径及其 SHA256、规则和
+find_verified_order 只读核验场景、持仓、请求与订单关联；prepare 接收 AdviceIntent、可信策略账户和方法、周期快照路径及其 SHA256、规则和
 显式资金或持仓假设。它先核验文件字节，再在影子 SQLite 记录冻结输入及结果，
 复用 ShadowStore 的稳定身份；提供 LiveSession 时核对冻结周期、已登记预测及依赖，
 通过后创建场景。证据不足保持待核验状态；重复调用核对冻结输入，
@@ -41,6 +41,98 @@ def _select_unique(records, key, requested):
     if len(identities) != len(set(identities)) or set(identities) != set(requested):
         raise ValueError(f"missing or duplicate referenced {key}")
     return selected
+
+
+def find_verified_order(
+    db,
+    *,
+    store,
+    scenario_id,
+    payload,
+    strategy_account,
+    intent,
+    scenario_version,
+    snapshot_sha256,
+    method_id,
+    rules,
+    buy_amount,
+    sell_assumption,
+):
+    verified = db.execute(
+        "SELECT payload_sha256, verified_at FROM shadow_advice_verified WHERE id=?",
+        (scenario_id,),
+    ).fetchone()
+    request = db.execute(
+        "SELECT order_id FROM requests WHERE account=? AND request=?",
+        (scenario_id, scenario_id),
+    ).fetchone()
+    if not request:
+        return None
+    if not verified or verified[0] != hashlib.sha256(payload.encode()).hexdigest():
+        raise ValueError("order lacks verified preparation")
+    scenario = db.execute("SELECT payload FROM scenarios WHERE id=?", (scenario_id,)).fetchone()
+    if not scenario:
+        raise ValueError("order lacks scenario")
+    saved = json.loads(scenario[0])
+    identity = saved.get("identity", {})
+    if identity != dict(
+        strategy_account=strategy_account,
+        advice_request_id=intent.request_id,
+        scenario_version=scenario_version,
+        snapshot_sha256=snapshot_sha256,
+        method_id=method_id,
+    ):
+        raise ValueError("order scenario identity mismatch")
+    if (
+        saved.get("advice_id") != intent.prediction_id
+        or saved.get("fund_code") != intent.fund_code
+        or saved.get("execution_date") != intent.execution_date.isoformat()
+        or _instant(saved.get("cutoff")) != _instant(intent.deadline)
+        or saved.get("probability") != intent.probability
+        or saved.get("rules") != rules.model_dump(mode="json")
+    ):
+        raise ValueError("order scenario assumptions mismatch")
+    if intent.action == "buy" and saved.get("amount") != str(buy_amount):
+        raise ValueError("buy scenario amount mismatch")
+    if intent.action == "sell":
+        if (
+            saved.get("action") != "sell"
+            or saved.get("initial", {}).get("initial_holding_id") != scenario_id
+        ):
+            raise ValueError("sell scenario initial identity mismatch")
+        if saved.get("distribution_mode") != sell_assumption.get("distribution_mode"):
+            raise ValueError("distribution mode mismatch")
+        initial = saved.get("initial", {})
+        for key in ("units", "cost", "confirm_date", "available_date", "nav_source"):
+            if str(initial.get(key)) != str(sell_assumption[key]):
+                raise ValueError("initial holding assumptions mismatch")
+        nav = sell_assumption["nav_observation"]
+        if (
+            nav.get("fund_code") != intent.fund_code
+            or initial.get("fund_code") != intent.fund_code
+            or initial.get("nav") != str(nav["nav"])
+            or initial.get("nav_date") != str(nav["nav_date"])
+            or _instant(initial.get("observed_at")) != _instant(nav["observed_at"])
+        ):
+            raise ValueError("initial holding NAV mismatch")
+    state = store.paper._load(db, scenario_id)
+    matches = [o for o in state["orders"] if o["order_id"] == request[0]]
+    if len(matches) != 1:
+        raise ValueError("order identity mismatch")
+    order = matches[0]
+    if (
+        _instant(order["submitted_at"]) < _instant(verified[1])
+        or _instant(order["submitted_at"]) > _instant(intent.deadline)
+        or order["fund_code"] != intent.fund_code
+        or order["side"] != intent.action
+        or order["prediction_id"] != intent.prediction_id
+        or order["execution_date"] != intent.execution_date.isoformat()
+        or order["rules"] != rules.model_dump(mode="json")
+        or (intent.action == "buy" and order["amount"] != str(buy_amount))
+        or (intent.action == "sell" and order["units"] != str(sell_assumption["units"]))
+    ):
+        raise ValueError("order does not match verified preparation")
+    return order["order_id"]
 
 
 def _prepare_locked(
@@ -110,90 +202,26 @@ def _prepare_locked(
             )
         db.commit()
 
-    def find_verified_order(db):
-        verified = db.execute(
-            "SELECT payload_sha256, verified_at FROM shadow_advice_verified WHERE id=?",
-            (scenario_id,),
-        ).fetchone()
-        request = db.execute(
-            "SELECT order_id FROM requests WHERE account=? AND request=?",
-            (scenario_id, scenario_id),
-        ).fetchone()
-        if not request:
-            return None
-        if not verified or verified[0] != hashlib.sha256(payload.encode()).hexdigest():
-            raise ValueError("order lacks verified preparation")
-        scenario = db.execute("SELECT payload FROM scenarios WHERE id=?", (scenario_id,)).fetchone()
-        if not scenario:
-            raise ValueError("order lacks scenario")
-        saved = json.loads(scenario[0])
-        identity = saved.get("identity", {})
-        if identity != dict(
-            strategy_account=strategy_account,
-            advice_request_id=intent.request_id,
-            scenario_version=scenario_version,
-            snapshot_sha256=snapshot_sha256,
-            method_id=method_id,
-        ):
-            raise ValueError("order scenario identity mismatch")
-        if (
-            saved.get("advice_id") != intent.prediction_id
-            or saved.get("fund_code") != intent.fund_code
-            or saved.get("execution_date") != intent.execution_date.isoformat()
-            or _instant(saved.get("cutoff")) != _instant(intent.deadline)
-            or saved.get("probability") != intent.probability
-            or saved.get("rules") != rules.model_dump(mode="json")
-        ):
-            raise ValueError("order scenario assumptions mismatch")
-        if intent.action == "buy" and saved.get("amount") != str(buy_amount):
-            raise ValueError("buy scenario amount mismatch")
-        if intent.action == "sell":
-            if (
-                saved.get("action") != "sell"
-                or saved.get("initial", {}).get("initial_holding_id") != scenario_id
-            ):
-                raise ValueError("sell scenario initial identity mismatch")
-            if saved.get("distribution_mode") != sell_assumption.get("distribution_mode"):
-                raise ValueError("distribution mode mismatch")
-            initial = saved.get("initial", {})
-            for key in ("units", "cost", "confirm_date", "available_date", "nav_source"):
-                if str(initial.get(key)) != str(sell_assumption[key]):
-                    raise ValueError("initial holding assumptions mismatch")
-            nav = sell_assumption["nav_observation"]
-            if (
-                nav.get("fund_code") != intent.fund_code
-                or initial.get("fund_code") != intent.fund_code
-                or initial.get("nav") != str(nav["nav"])
-                or initial.get("nav_date") != str(nav["nav_date"])
-                or _instant(initial.get("observed_at")) != _instant(nav["observed_at"])
-            ):
-                raise ValueError("initial holding NAV mismatch")
-        state = store.paper._load(db, scenario_id)
-        matches = [o for o in state["orders"] if o["order_id"] == request[0]]
-        if len(matches) != 1:
-            raise ValueError("order identity mismatch")
-        order = matches[0]
-        if (
-            _instant(order["submitted_at"]) < _instant(verified[1])
-            or _instant(order["submitted_at"]) > _instant(intent.deadline)
-            or order["fund_code"] != intent.fund_code
-            or order["side"] != intent.action
-            or order["prediction_id"] != intent.prediction_id
-            or order["execution_date"] != intent.execution_date.isoformat()
-            or order["rules"] != rules.model_dump(mode="json")
-            or (intent.action == "buy" and order["amount"] != str(buy_amount))
-            or (intent.action == "sell" and order["units"] != str(sell_assumption["units"]))
-        ):
-            raise ValueError("order does not match verified preparation")
-        return order["order_id"]
-
     def finish(status, detail=None):
         with closing(sqlite3.connect(store.path, timeout=30, isolation_level=None)) as db:
             db.execute("BEGIN IMMEDIATE")
             prior = db.execute(
                 "SELECT status, detail FROM shadow_advice WHERE id=?", (scenario_id,)
             ).fetchone()
-            order_id = find_verified_order(db)
+            order_id = find_verified_order(
+                db,
+                store=store,
+                scenario_id=scenario_id,
+                payload=payload,
+                strategy_account=strategy_account,
+                intent=intent,
+                scenario_version=scenario_version,
+                snapshot_sha256=snapshot_sha256,
+                method_id=method_id,
+                rules=rules,
+                buy_amount=buy_amount,
+                sell_assumption=sell_assumption,
+            )
             if order_id is not None:
                 status, detail = "submitted", order_id
             elif (
@@ -224,7 +252,20 @@ def _prepare_locked(
 
     with closing(sqlite3.connect(store.path, timeout=30, isolation_level=None)) as db:
         db.execute("BEGIN IMMEDIATE")
-        existing = find_verified_order(db)
+        existing = find_verified_order(
+            db,
+            store=store,
+            scenario_id=scenario_id,
+            payload=payload,
+            strategy_account=strategy_account,
+            intent=intent,
+            scenario_version=scenario_version,
+            snapshot_sha256=snapshot_sha256,
+            method_id=method_id,
+            rules=rules,
+            buy_amount=buy_amount,
+            sell_assumption=sell_assumption,
+        )
         db.commit()
     if existing is not None:
         return finish("submitted", existing)

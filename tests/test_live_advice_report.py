@@ -72,7 +72,7 @@ def test_shadow_error_visible_in_advice_view(rig, monkeypatch, tmp_path):
     assert not app.exception
     assert any("影子模拟数据暂时无法核验" in x.value for x in app.warning)
     assert any("频率策略" in x.value for x in app.markdown)
-    assert any("影子模拟：未知" in x.value for x in app.caption)
+    assert any("影子建议：未知" in x.value for x in app.caption)
 
 
 def test_changed_view_unknown_without_breaking_report(rig, monkeypatch, tmp_path):
@@ -171,7 +171,7 @@ def test_unprepared_expired_advice_reaches_report_and_dashboard(rig, monkeypatch
     monkeypatch.setattr("sys.argv", [script, "--report", str(path)])
     app = AppTest.from_file(script).run()
     assert not app.exception
-    assert any("影子模拟：expired_unsubmitted" in x.value for x in app.caption)
+    assert any("影子建议：expired_unsubmitted" in x.value for x in app.caption)
 
 
 def test_missing_enabled_shadow_library_is_visible_without_creating_it(rig, monkeypatch, tmp_path):
@@ -207,7 +207,7 @@ def test_missing_enabled_shadow_library_is_visible_without_creating_it(rig, monk
     monkeypatch.setattr("sys.argv", [script, "--report", str(out)])
     app = AppTest.from_file(script).run()
     assert not app.exception
-    assert any("影子模拟：未知" in x.value for x in app.caption)
+    assert any("影子建议：未知" in x.value for x in app.caption)
     assert not path.exists()
 
 

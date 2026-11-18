@@ -437,7 +437,18 @@ def render(path):
                         if shadow_status.get("detail") == "shadow_database_unavailable"
                         else shadow_status.get("detail")
                     )
-                    st.caption(f"影子模拟：{label}" + (f" · {reason}" if reason else ""))
+                    order_labels = {
+                        "pending": "待成交",
+                        "executed": "已成交",
+                        "confirmed": "已确认",
+                        "awaiting_payment": "待到账",
+                        "paid": "已到账",
+                    }
+                    order_status = order_labels.get(shadow_status.get("order_status"), "未知")
+                    st.caption(
+                        f"影子建议：{label} · 模拟订单：{order_status}"
+                        + (f" · {reason}" if reason else "")
+                    )
             with st.expander("查看策略建议每日明细"):
                 st.dataframe(strategy_rows, hide_index=True, width="stretch")
         else:

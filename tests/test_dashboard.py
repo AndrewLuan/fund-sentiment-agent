@@ -401,4 +401,4 @@ def test_missing_shadow_status_visible_next_to_advice(monkeypatch, tmp_path):
     )
     app = run_app(monkeypatch, path)
     assert not app.exception
-    assert any("影子模拟：未知 · 影子数据库不可用" in x.value for x in app.caption)
+    assert any("影子建议：未知 · 模拟订单：未知 · 影子数据库不可用" in x.value for x in app.caption)
