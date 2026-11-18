@@ -390,7 +390,7 @@ def render(path):
     advice_view = report.get("advice_view")
     if not isinstance(advice_view, dict):
         st.info("报告尚未包含逐建议反馈；等待下一次报告更新。")
-    elif advice_view.get("status") != "available" or any(
+    elif advice_view.get("status") not in ("available", "partial") or any(
         not isinstance(advice_view.get(key, []), list)
         or any(not isinstance(item, dict) for item in advice_view.get(key, []))
         for key in ("strategy", "shadow")
@@ -401,6 +401,8 @@ def render(path):
         ):
             st.caption(str(error))
     else:
+        if advice_view.get("status") == "partial":
+            st.warning("影子模拟数据暂时无法核验，策略建议已保留。")
         st.caption(
             "价格变化为暂定观察；公司行为及未来退出费用仍需核验。卖出行展示关联买入批次的观察。"
         )

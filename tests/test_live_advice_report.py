@@ -47,21 +47,35 @@ def test_advice_report_masks_final_profit_and_preserves_price(rig, monkeypatch):
     assert daily["strategy"][0]["result"]["final_profit_exact"] == "999"
 
 
-def test_shadow_error_visible_in_advice_view(rig, monkeypatch):
+def test_shadow_error_visible_in_advice_view(rig, monkeypatch, tmp_path):
     live, _, _ = rig
     live.cycle()
     monkeypatch.setattr(
         live, "_shadow_report", lambda rows: {"accounts": [], "scenarios": [], "error": "broken db"}
     )
     report = live.write_report(None)
-    assert report["advice_view"]["status"] == "unknown"
+    assert report["advice_view"]["status"] == "partial"
     assert any(
         "影子场景数据不可用" in e and "broken db" in e for e in report["advice_view"]["errors"]
     )
     assert report["accounts"] and report["forecasts"]
+    import json
+    from pathlib import Path
+
+    from streamlit.testing.v1 import AppTest
+
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report, ensure_ascii=False))
+    script = str(Path(__file__).resolve().parents[1] / "src/fund_research/dashboard.py")
+    monkeypatch.setattr("sys.argv", [script, "--report", str(path)])
+    app = AppTest.from_file(script).run()
+    assert not app.exception
+    assert any("影子模拟数据暂时无法核验" in x.value for x in app.warning)
+    assert any("频率策略" in x.value for x in app.markdown)
+    assert any("影子模拟：未知" in x.value for x in app.caption)
 
 
-def test_changed_view_unknown_without_breaking_report(rig, monkeypatch):
+def test_changed_view_unknown_without_breaking_report(rig, monkeypatch, tmp_path):
     from fund_research import daily_supervision
 
     live, _, _ = rig
@@ -81,6 +95,19 @@ def test_changed_view_unknown_without_breaking_report(rig, monkeypatch):
     assert report["advice_view"]["status"] == "unknown"
     assert "changed" in report["advice_view"]["errors"][0]
     assert report["accounts"] and report["forecasts"]
+    import json
+    from pathlib import Path
+
+    from streamlit.testing.v1 import AppTest
+
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report, ensure_ascii=False))
+    script = str(Path(__file__).resolve().parents[1] / "src/fund_research/dashboard.py")
+    monkeypatch.setattr("sys.argv", [script, "--report", str(path)])
+    app = AppTest.from_file(script).run()
+    assert not app.exception
+    assert any("逐建议反馈暂时无法核验" in x.value for x in app.warning)
+    assert not any("频率策略 ·" in x.value for x in app.markdown)
 
 
 def test_advice_block_failure_isolated_and_no_network(rig, monkeypatch):
@@ -145,3 +172,78 @@ def test_unprepared_expired_advice_reaches_report_and_dashboard(rig, monkeypatch
     app = AppTest.from_file(script).run()
     assert not app.exception
     assert any("影子模拟：expired_unsubmitted" in x.value for x in app.caption)
+
+
+def test_missing_enabled_shadow_library_is_visible_without_creating_it(rig, monkeypatch, tmp_path):
+    import json
+    from pathlib import Path
+
+    from streamlit.testing.v1 import AppTest
+
+    live, _, _ = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {x: "100" for x in codes},
+            "shadow_buy_sources": {x: "fixture" for x in codes},
+        }
+    )
+    live.cycle()
+    path = live.root / "shadow.sqlite3"
+    path.unlink()
+    live._shadow_error = None
+    report = live.write_report(None)
+    assert not path.exists()
+    assert report["advice_view"]["status"] == "partial"
+    assert any(
+        x["shadow_statuses"][0]["status"] == "unknown"
+        for x in report["advice_view"]["strategy"]
+        if x["shadow_statuses"]
+    )
+    out = tmp_path / "report.json"
+    out.write_text(json.dumps(report, ensure_ascii=False))
+    script = str(Path(__file__).resolve().parents[1] / "src/fund_research/dashboard.py")
+    monkeypatch.setattr("sys.argv", [script, "--report", str(out)])
+    app = AppTest.from_file(script).run()
+    assert not app.exception
+    assert any("影子模拟：未知" in x.value for x in app.caption)
+    assert not path.exists()
+
+
+def test_disabled_shadow_without_database_is_not_error(rig):
+    live, _, _ = rig
+    live.cycle()
+    assert not (live.root / "shadow.sqlite3").exists()
+    assert live.write_report(None)["advice_view"]["status"] == "available"
+
+
+def test_unknown_frozen_shadow_config_preserves_verified_strategy(rig):
+    import json
+
+    live, _, _ = rig
+    live.cycle()
+    path = live.root / "cycle-latest.json"
+    original = path.read_bytes()
+    cycle = json.loads(original)
+    variants = [
+        None,
+        b"not json",
+        json.dumps({**cycle, "shadow_config": {}}).encode(),
+        json.dumps({**cycle, "shadow_config": {"enabled": "false"}}).encode(),
+    ]
+    for payload in variants:
+        if payload is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(payload)
+        view = live._advice_daily_report([])
+        assert view["status"] == "partial"
+        assert view["strategy"]
+        assert any("frozen shadow configuration unknown" in error for error in view["errors"])
+        assert all(
+            x["shadow_statuses"][0]["status"] == "unknown"
+            for x in view["strategy"]
+            if x["action"] in ("buy", "sell")
+        )
+    path.write_bytes(original)

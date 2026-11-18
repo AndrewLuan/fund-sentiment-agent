@@ -2122,9 +2122,48 @@ class LiveSession:
                         [current_accounts, current_daily, current_shadow]
                     ):
                         raise ValueError("account, shadow or supervision changed")
-                    if shadow.get("error"):
-                        view["errors"].append(f"影子场景数据不可用: {shadow['error']}")
-                        return dict(status="unknown", **view)
+                    shadow_error = shadow.get("error")
+                    affected = None
+                    cycle_path = self.root / "cycle-latest.json"
+                    try:
+                        cycle = json.loads(cycle_path.read_bytes())
+                        config = cycle["shadow_config"]
+                        if not isinstance(config, dict) or type(config.get("enabled")) is not bool:
+                            raise ValueError("invalid shadow configuration")
+                        if config["enabled"]:
+                            date.fromisoformat(cycle["target_nav_date"])
+                            _instant(cycle["deadline"])
+                        if config["enabled"] and not (self.root / "shadow.sqlite3").is_file():
+                            affected = {
+                                (account, advice["intent"]["request_id"])
+                                for account, snapshot in accounts.items()
+                                for advice in snapshot["state"].get("advices", [])
+                                if advice["intent"].get("action") in ("buy", "sell")
+                                and advice["intent"].get("execution_date")
+                                == cycle["target_nav_date"]
+                                and _instant(advice["intent"]["deadline"])
+                                == _instant(cycle["deadline"])
+                            }
+                            if affected:
+                                shadow_error = shadow_error or "shadow database unavailable"
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        shadow_error = (
+                            shadow_error
+                            or f"frozen shadow configuration unknown: {type(exc).__name__}"
+                        )
+                        affected = None
+                    if shadow_error:
+                        view["errors"].append(f"影子场景数据不可用: {shadow_error}")
+                        view["shadow"] = []
+                        for item in view["strategy"]:
+                            if item.get("action") in ("buy", "sell") and (
+                                affected is None
+                                or (item["account_id"], item["request_id"]) in affected
+                            ):
+                                item["shadow_statuses"] = [
+                                    dict(status="unknown", detail="影子数据不可用")
+                                ]
+                        return dict(status="partial", **view)
                     return dict(status="available", **view)
         except Exception as exc:
             return dict(
