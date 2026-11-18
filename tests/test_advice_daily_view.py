@@ -177,3 +177,91 @@ def test_sell_identity_and_allocation_errors_are_unknown():
         item = build_advice_view(views, report)["strategy"][1]
         assert item["status"] == "unknown" and item["order"] is None
         assert not item["observations"]
+
+
+def test_missing_database_diagnostic_links_each_advice_and_overrides_scenario():
+    from fund_research.shadow import scenario_identity
+
+    views, report = fixture()
+    intent = views["frequency"]["state"]["advices"][0]["intent"]
+    identity = scenario_identity("frequency", intent["request_id"], "v1")
+    report["shadow"]["missing_database_diagnostics"] = [
+        {
+            "cycle_sha256": "a" * 64,
+            "frozen_config": {"version": "v1"},
+            "intents": [{"account_id": "frequency", "intent": intent, "status": "unknown"}],
+            "reason": "shadow_database_unavailable",
+        }
+    ]
+    report["shadow"]["scenarios"].append({"id": identity, "status": "submitted"})
+    result = build_advice_view(views, report)
+    row = next(x for x in result["shadow"] if x["scenario_id"] == identity)
+    assert row["status"] == "unknown" and row["cycle_sha256"] == "a" * 64
+    assert result["strategy"][0]["shadow_statuses"][0]["detail"] == "shadow_database_unavailable"
+    report["shadow"]["missing_database_diagnostics"].append(
+        deepcopy(report["shadow"]["missing_database_diagnostics"][0])
+    )
+    import pytest
+
+    with pytest.raises(ValueError, match="duplicate"):
+        build_advice_view(views, report)
+
+
+def test_missing_diagnostic_rejects_tampering():
+    import pytest
+
+    views, report = fixture()
+    intent = views["frequency"]["state"]["advices"][0]["intent"]
+    base = {
+        "cycle_sha256": "a" * 64,
+        "frozen_config": {"version": "v1"},
+        "intents": [{"account_id": "frequency", "intent": deepcopy(intent), "status": "unknown"}],
+        "reason": "shadow_database_unavailable",
+    }
+    for mutation in ("hash", "reason", "status", "date"):
+        item = deepcopy(base)
+        if mutation == "hash":
+            item["cycle_sha256"] = "bad"
+        elif mutation == "reason":
+            item["reason"] = "other"
+        elif mutation == "status":
+            item["intents"][0]["status"] = "submitted"
+        else:
+            item["intents"][0]["intent"]["execution_date"] = "2026-01-09"
+        report["shadow"]["missing_database_diagnostics"] = [item]
+        with pytest.raises(ValueError):
+            build_advice_view(views, report)
+
+
+def test_shadow_reverse_lookup_is_account_scoped_and_ambiguous_is_unknown():
+    from fund_research.shadow import scenario_identity
+
+    views, report = fixture()
+    second = deepcopy(views["frequency"])
+    second["state"]["account_id"] = "sentiment"
+    views["sentiment"] = second
+    scenario = {
+        "id": scenario_identity("sentiment", "1", "v1"),
+        "account_id": "sentiment",
+        "fund_code": "000001",
+        "status": "expired_unsubmitted",
+        "frozen_config": {"version": "v1"},
+        "assumptions": {},
+    }
+    report["shadow"] = {"scenarios": [scenario]}
+    result = build_advice_view(views, report)
+    frequency = next(
+        x for x in result["strategy"] if x["account_id"] == "frequency" and x["request_id"] == "1"
+    )
+    sentiment = next(
+        x for x in result["strategy"] if x["account_id"] == "sentiment" and x["request_id"] == "1"
+    )
+    assert frequency["shadow_statuses"] == []
+    assert sentiment["shadow_statuses"][0]["status"] == "expired_unsubmitted"
+    assert "missing_database_diagnostics" not in report["shadow"]
+    second["state"]["advices"].append(deepcopy(second["state"]["advices"][0]))
+    row = build_advice_view(views, report)["shadow"][0]
+    assert row["status"] == "unknown" and row["request_id"] is None
+    second["state"]["advices"] = []
+    row = build_advice_view(views, report)["shadow"][0]
+    assert row["status"] == "unknown" and row["request_id"] is None

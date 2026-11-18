@@ -4,10 +4,12 @@
 分配来源批次；暂定价格观察、最终收益及影子假设保留原始限制与未知原因。
 """
 
+import re
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation, localcontext
 
 from .paper import ALLOCATION_CONTEXT
+from .shadow import scenario_identity
 
 
 def _observations(entries, account_id, key, identities):
@@ -185,10 +187,87 @@ def build_advice_view(account_views, report):
             if not item["observations"]:
                 item["reasons"].append("daily_feedback_unavailable")
             strategy.append(item)
-    for scenario in (report.get("shadow") or {}).get("scenarios", []):
+    shadow_report = report.get("shadow") or {}
+    missing = shadow_report.get("missing_database_diagnostics", [])
+    if not isinstance(missing, list):
+        raise ValueError("invalid missing shadow diagnostics")
+    missing_ids = set()
+    for diagnostic in missing:
+        config = diagnostic["frozen_config"]
+        cycle_hash = diagnostic["cycle_sha256"]
+        if (
+            not isinstance(cycle_hash, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", cycle_hash)
+            or diagnostic.get("reason") != "shadow_database_unavailable"
+        ):
+            raise ValueError("invalid missing shadow diagnostic")
+        for entry in diagnostic["intents"]:
+            intent = entry["intent"]
+            account = entry["account_id"]
+            if entry.get("status") != "unknown":
+                raise ValueError("invalid missing shadow status")
+            originals = [
+                a.get("intent")
+                for a in account_views.get(account, {}).get("state", {}).get("advices", [])
+                if (a.get("intent") or {}).get("request_id") == intent.get("request_id")
+            ]
+            if len(originals) != 1 or originals[0] != intent:
+                raise ValueError("missing shadow frozen intent mismatch")
+            identity = scenario_identity(account, intent["request_id"], config["version"])
+            if identity in missing_ids:
+                raise ValueError("duplicate missing shadow diagnostic")
+            missing_ids.add(identity)
+            matched = [
+                x
+                for x in strategy
+                if x["account_id"] == account and x["request_id"] == intent["request_id"]
+            ]
+            if len(matched) != 1 or any(
+                matched[0].get(k) != intent.get(k) for k in ("fund_code", "action", "prediction_id")
+            ):
+                raise ValueError("missing shadow diagnostic identity mismatch")
+            shadows.append(
+                dict(
+                    scenario_id=identity,
+                    account_id=account,
+                    request_id=intent["request_id"],
+                    action=intent["action"],
+                    fund_code=intent["fund_code"],
+                    status="unknown",
+                    detail="shadow_database_unavailable",
+                    cycle_sha256=cycle_hash,
+                    source="missing_database_diagnostic",
+                    assumptions={},
+                    observations=[],
+                    reasons=["shadow_database_unavailable"],
+                )
+            )
+    for scenario in shadow_report.get("scenarios", []):
         scenario_id = scenario.get("id")
+        if scenario_id in missing_ids:
+            continue
         assumptions = scenario.get("assumptions") or {}
         intent = assumptions.get("intent") or {}
+        lookup_failed = False
+        if not intent:
+            config = scenario.get("frozen_config") or {}
+            account = scenario.get("account_id")
+            candidates = []
+            if isinstance(config, dict) and isinstance(config.get("version"), str):
+                for advice in account_views.get(account, {}).get("state", {}).get("advices", []):
+                    original = advice.get("intent") or {}
+                    try:
+                        if (
+                            scenario_identity(account, original["request_id"], config["version"])
+                            == scenario_id
+                        ):
+                            candidates.append(original)
+                    except (KeyError, TypeError, ValueError):
+                        continue
+            if len(candidates) == 1 and candidates[0].get("fund_code") == scenario.get("fund_code"):
+                intent = candidates[0]
+            else:
+                lookup_failed = True
         observations = _observations(
             daily.get("shadow", []), scenario_id, "account_id", {scenario_id}
         )
@@ -204,13 +283,26 @@ def build_advice_view(account_views, report):
                 request_id=intent.get("request_id"),
                 action=intent.get("action"),
                 fund_code=scenario.get("fund_code"),
-                status=scenario.get("status", "unknown"),
-                detail=scenario.get("detail"),
+                status="unknown" if lookup_failed else scenario.get("status", "unknown"),
+                detail="shadow_intent_unavailable_or_ambiguous"
+                if lookup_failed
+                else scenario.get("detail"),
                 assumptions=deepcopy(assumptions),
                 observations=observations,
                 reasons=[] if observations else ["daily_feedback_unavailable"],
             )
         )
+    for item in strategy:
+        matches = [
+            x
+            for x in shadows
+            if x.get("account_id") == item["account_id"]
+            and x.get("request_id") == item["request_id"]
+        ]
+        item["shadow_statuses"] = [
+            dict(status=x["status"], detail=x.get("detail"), cycle_sha256=x.get("cycle_sha256"))
+            for x in matches
+        ]
     return dict(
         strategy=strategy,
         shadow=shadows,

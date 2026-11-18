@@ -424,6 +424,18 @@ def render(path):
                     f"关联批次价格变化 {price}{' 元' if price != '未知' else ''}"
                 )
                 st.caption(f"估值日：{latest['估值日']} · {latest['说明']}")
+                for shadow_status in item.get("shadow_statuses", []):
+                    label = (
+                        "未知"
+                        if shadow_status.get("status") == "unknown"
+                        else shadow_status.get("status", "未知")
+                    )
+                    reason = (
+                        "影子数据库不可用"
+                        if shadow_status.get("detail") == "shadow_database_unavailable"
+                        else shadow_status.get("detail")
+                    )
+                    st.caption(f"影子模拟：{label}" + (f" · {reason}" if reason else ""))
             with st.expander("查看策略建议每日明细"):
                 st.dataframe(strategy_rows, hide_index=True, width="stretch")
         else:

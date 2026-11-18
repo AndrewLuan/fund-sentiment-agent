@@ -370,3 +370,35 @@ def test_cash_strategy_starts_after_first_nav_day(monkeypatch, tmp_path, nav_dat
     app = run_app(monkeypatch, path)
     assert not app.exception
     assert app.dataframe[0].value.iloc[0]["累计收益率"] == expected
+
+
+def test_missing_shadow_status_visible_next_to_advice(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps(
+            {
+                "advice_view": {
+                    "status": "available",
+                    "strategy": [
+                        {
+                            "account_id": "frequency",
+                            "fund_code": "003096",
+                            "request_id": "r",
+                            "action": "buy",
+                            "status": "unknown",
+                            "observations": [],
+                            "reasons": [],
+                            "shadow_statuses": [
+                                {"status": "unknown", "detail": "shadow_database_unavailable"}
+                            ],
+                        }
+                    ],
+                    "shadow": [],
+                    "errors": [],
+                }
+            }
+        )
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("影子模拟：未知 · 影子数据库不可用" in x.value for x in app.caption)

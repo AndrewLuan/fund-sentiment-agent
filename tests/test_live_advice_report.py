@@ -101,3 +101,47 @@ def test_advice_block_failure_isolated_and_no_network(rig, monkeypatch):
     assert report["advice_view"]["status"] == "unknown"
     assert "synthetic bad view" in report["advice_view"]["errors"][0]
     assert report["forecasts"]
+
+
+def test_unprepared_expired_advice_reaches_report_and_dashboard(rig, monkeypatch, tmp_path):
+    import json
+    from datetime import timedelta
+    from pathlib import Path
+
+    import pytest
+    from streamlit.testing.v1 import AppTest
+
+    import fund_research.shadow_advice as adapter
+
+    class Interrupted(BaseException):
+        pass
+
+    live, clock, _ = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {x: "100" for x in codes},
+            "shadow_buy_sources": {x: "fixture" for x in codes},
+        }
+    )
+    monkeypatch.setattr(adapter, "prepare", lambda *a, **k: (_ for _ in ()).throw(Interrupted()))
+    with pytest.raises(Interrupted):
+        live.cycle()
+    clock[0] += timedelta(hours=1)
+    live._record_expired_shadow_advice(strict=True)
+    report = live.write_report(None)
+    assert report["advice_view"]["status"] == "available"
+    item = next(
+        x
+        for x in report["advice_view"]["strategy"]
+        if any(s["status"] == "expired_unsubmitted" for s in x["shadow_statuses"])
+    )
+    assert item["request_id"]
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report, ensure_ascii=False))
+    script = str(Path(__file__).resolve().parents[1] / "src/fund_research/dashboard.py")
+    monkeypatch.setattr("sys.argv", [script, "--report", str(path)])
+    app = AppTest.from_file(script).run()
+    assert not app.exception
+    assert any("影子模拟：expired_unsubmitted" in x.value for x in app.caption)
