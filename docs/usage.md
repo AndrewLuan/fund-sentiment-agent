@@ -1117,3 +1117,13 @@ Terra 运行子会话可在基线周期完成后登记一次交接计划。预�
 ### 逐基金只读观察
 
 `fund-research forward-daily-observation 2026-11-19 --live-config config/forward.json` 按配置列出指定目标日的冻结基础预测和研究信号状态。逐条展示不同方法的预测，同一基金同一方法存在多条记录时标记冲突。分别展示账本记录的 late、按发布时间和期限计算的 derived_late 及二者一致性。快照 `hash_matches` 表示当前文件与记录的哈希一致。训练标签公司行为覆盖保持 `unknown`，专库证明显示 `not_connected`，结果的 `execution_authorized` 为 false。该入口使用既有前向账户和账本的只读会话；FileLock 会按需创建周期和账本锁文件。
+
+### 离线解析证监会公告查询原件
+
+已保存的响应字节与同次请求元数据可交给离线入口，基金代码由调用者显式提供：
+
+```sh
+.venv/bin/python -m fund_research.csrc_discovery_cli path/to/open01.body path/to/open01.json --fund-code 003096
+```
+
+元数据使用已保存记录的 `method`、`status`、`url`、`parameters`、`completed_at` 和 `sha256` 字段。入口校验成功 GET、原件哈希及请求代码，输出 JSON；`position` 是零基页内位置，缺失链接与空字符串分别保留。代码关联为待核验候选，来源真实性、覆盖及公告份额适用性保持未知。
