@@ -196,6 +196,13 @@ def advice_daily_rows(items):
                     or result.get("initial_holding_id")
                     or "待关联",
                     "估值日": result.get("valuation_date") or "待观察",
+                    "最近观察估值日": item.get("latest_observation_date") or "未知",
+                    "本次观察": {
+                        "updated": "有新观察",
+                        "not_updated": "未更新",
+                        "unknown": "未知",
+                        "not_run": "未运行",
+                    }.get(item.get("observation_update_status"), "未知"),
                     "净值获取时间": beijing(nav.get("observed_at")),
                     "关联批次价格变化（元）": str(amount_value)
                     if amount_value is not None
@@ -406,6 +413,12 @@ def render(path):
         st.caption(
             "价格变化为暂定观察；公司行为及未来退出费用仍需核验。卖出行展示关联买入批次的观察。"
         )
+        run_status = {
+            "failed": "本次监督失败",
+            "attempted": "本次监督已尝试",
+            "not_run": "本次监督未运行",
+        }.get(advice_view.get("supervision_status"), "本次监督状态未知")
+        st.caption(f"报告生成：{beijing(advice_view.get('report_generated_at'))} · {run_status}")
         if not advice_view.get("supervision_enabled"):
             st.info("日度监督尚未启用，现有建议状态仍可查看。")
         strategy_rows = advice_daily_rows(advice_view.get("strategy", []))
@@ -425,7 +438,17 @@ def render(path):
                     f"{account} · {latest['基金']} · {latest['建议']} · {latest['状态']} · "
                     f"关联批次价格变化 {price}{' 元' if price != '未知' else ''}"
                 )
-                st.caption(f"估值日：{latest['估值日']} · {latest['说明']}")
+                freshness = {
+                    "updated": "本次有新观察",
+                    "not_updated": "本次未更新",
+                    "unknown": "本次更新未知",
+                    "not_run": "本次未运行",
+                }.get(item.get("observation_update_status"), "本次更新未知")
+                st.caption(
+                    f"最近观察估值日：{item.get('latest_observation_date') or latest['估值日']} · {freshness} · {latest['说明']}"
+                )
+                for reason in item.get("observation_update_reasons", []):
+                    st.caption(f"本次观察核验：{reason}")
                 for shadow_status in item.get("shadow_statuses", []):
                     label = (
                         "未知"

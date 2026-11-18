@@ -350,6 +350,7 @@ class LiveSession:
         with self.lock:
             self._shadow_error = None
             self._daily_errors = []
+            supervision_context = None
             self.initialize()
             try:
                 self.paper.reconcile_advices()
@@ -360,15 +361,17 @@ class LiveSession:
                 self.paper.advance(self._paper_history(history))
                 self._advance_existing_shadow(history)
                 if self.settings.daily_supervision_enabled:
+                    before = self._daily_supervision_report()
+                    supervision_context = {"started_at": self.clock().isoformat(), "before": before}
                     self._refresh_daily_supervision(market_path, history)
                 settle_previous(
                     self.ledger,
                     history,
                     before_target_date=self.clock().astimezone(SHANGHAI).date() + timedelta(days=1),
                 )
-                return self.write_report(history)
+                return self.write_report(history, supervision_context=supervision_context)
             except Exception as exc:
-                self.write_report(None, error=str(exc))
+                self.write_report(None, error=str(exc), supervision_context=supervision_context)
                 raise
 
     def _cycle_history(self, cycle):
@@ -599,6 +602,7 @@ class LiveSession:
             raise ValueError("前向配置尚未启用")
         with self.lock:
             self._shadow_error = None
+            self._daily_errors = []
             self.initialize()
             try:
                 base, target = valuation_dates(self.settings, self.clock())
@@ -904,6 +908,7 @@ class LiveSession:
             raise ValueError("前向配置尚未启用")
         with self.lock:
             self._shadow_error = None
+            self._daily_errors = []
             try:
                 return self._apply_sentiment(method_id)
             except Exception as exc:
@@ -2394,7 +2399,7 @@ class LiveSession:
                 errors=[f"{type(exc).__name__}: {exc}"],
             )
 
-    def write_report(self, history, *, error=None):
+    def write_report(self, history, *, error=None, supervision_context=None):
         if history is None:
             try:
                 _, history = self._history()
@@ -2460,5 +2465,86 @@ class LiveSession:
                     feedback["final_profit_exact"] = None
                     feedback.setdefault("reasons", []).append("coverage_verification_unavailable")
         report["advice_view"] = self._advice_daily_report(rows)
+        attempt = supervision_context.get("started_at") if supervision_context else None
+        before = supervision_context.get("before") if supervision_context else None
+
+        def observation_key(entry):
+            result = entry.get("result") or {}
+            identity = result.get("buy_order_id") or result.get("initial_holding_id")
+            date_value = result.get("valuation_date")
+            version = entry.get("version")
+            if (
+                not entry.get("account_id")
+                or not identity
+                or not date_value
+                or type(version) is not int
+            ):
+                return None
+            return (entry["account_id"], identity, date_value, version)
+
+        prior_keys = set()
+        if isinstance(before, dict):
+            for category in ("strategy", "shadow", "shadow_sell"):
+                prior_keys.update(observation_key(x) for x in before.get(category, []))
+        time_valid = bool(attempt and _instant(attempt) <= _instant(report["generated_at"]))
+        view = report["advice_view"]
+        view["report_generated_at"] = report["generated_at"]
+        view["supervision_attempted_at"] = attempt
+        view["supervision_status"] = (
+            "failed"
+            if error or getattr(self, "_daily_errors", [])
+            else "attempted"
+            if attempt
+            else "not_run"
+        )
+        for item in view.get("strategy", []) + view.get("shadow", []):
+            observations = item.get("observations", [])
+            dated = [
+                x
+                for x in observations
+                if isinstance(x.get("result"), dict)
+                and isinstance(x["result"].get("valuation_date"), str)
+            ]
+            latest = max(dated, key=lambda x: x["result"]["valuation_date"], default=None)
+            item["latest_observation_date"] = latest["result"]["valuation_date"] if latest else None
+            current = []
+            verification_errors = []
+            invalid_time = False
+            for observation in observations:
+                if not attempt or not observation.get("captured_at"):
+                    continue
+                try:
+                    captured = _instant(observation["captured_at"])
+                    if not time_valid or captured > _instant(report["generated_at"]):
+                        invalid_time = True
+                        continue
+                    key = observation_key(observation)
+                    if captured >= _instant(attempt) and key not in prior_keys:
+                        if key is None or observation.get("verified") is not True:
+                            verification_errors.append(
+                                observation.get("verification_error")
+                                or observation.get("source_status")
+                                or "observation_identity_or_verification_unknown"
+                            )
+                        else:
+                            current.append(observation)
+                except (ValueError, TypeError):
+                    invalid_time = True
+            item["observation_update_status"] = (
+                "unknown"
+                if view["supervision_status"] == "failed"
+                or invalid_time
+                or bool(verification_errors)
+                or (
+                    attempt
+                    and (not time_valid or not isinstance(before, dict) or before.get("errors"))
+                )
+                else "not_run"
+                if not attempt
+                else "updated"
+                if any(isinstance(x.get("result", {}).get("nav"), dict) for x in current)
+                else "not_updated"
+            )
+            item["observation_update_reasons"] = verification_errors
         atomic_json(self.root / "report.json", report)
         return report

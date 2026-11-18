@@ -402,3 +402,37 @@ def test_missing_shadow_status_visible_next_to_advice(monkeypatch, tmp_path):
     app = run_app(monkeypatch, path)
     assert not app.exception
     assert any("影子建议：未知 · 模拟订单：未知 · 影子数据库不可用" in x.value for x in app.caption)
+
+
+def test_old_observation_and_current_failure_are_both_visible(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps(
+            {
+                "advice_view": {
+                    "status": "available",
+                    "supervision_enabled": True,
+                    "report_generated_at": "2025-03-02T12:00:00Z",
+                    "supervision_status": "failed",
+                    "strategy": [
+                        {
+                            "account_id": "frequency",
+                            "fund_code": "003096",
+                            "action": "buy",
+                            "status": "confirmed",
+                            "latest_observation_date": "2025-02-28",
+                            "observation_update_status": "unknown",
+                            "observations": [],
+                            "reasons": [],
+                        }
+                    ],
+                    "shadow": [],
+                    "errors": [],
+                }
+            }
+        )
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("本次监督失败" in x.value for x in app.caption)
+    assert any("最近观察估值日：2025-02-28 · 本次更新未知" in x.value for x in app.caption)

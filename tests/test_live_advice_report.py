@@ -247,3 +247,132 @@ def test_unknown_frozen_shadow_config_preserves_verified_strategy(rig):
             if x["action"] in ("buy", "sell")
         )
     path.write_bytes(original)
+
+
+def test_freshness_preserves_old_observation_and_does_not_assume_daily_nav(rig, monkeypatch):
+    from datetime import datetime, timezone
+
+    live, _, _ = rig
+    live.cycle()
+    old = {
+        "verified": True,
+        "captured_at": "2025-02-28T12:00:00+00:00",
+        "result": {"valuation_date": "2025-02-28", "nav": {"nav": "1"}},
+    }
+    view = {
+        "status": "available",
+        "strategy": [{"observations": [old]}],
+        "shadow": [],
+        "errors": [],
+    }
+    monkeypatch.setattr(
+        live,
+        "_advice_daily_report",
+        lambda rows: view.copy() | {"strategy": [dict(observations=[old])], "shadow": []},
+    )
+    context = {
+        "started_at": datetime(2025, 3, 2, 12, tzinfo=timezone.utc).isoformat(),
+        "before": {"strategy": [old], "errors": []},
+    }
+    live._daily_errors = []
+    result = live.write_report(None, supervision_context=context)["advice_view"]
+    assert result["strategy"][0]["latest_observation_date"] == "2025-02-28"
+    assert result["strategy"][0]["observation_update_status"] == "not_updated"
+    live._daily_errors = [{"error": "missing NAV"}]
+    result = live.write_report(None, supervision_context=context)["advice_view"]
+    assert result["supervision_status"] == "failed"
+    assert result["strategy"][0]["observation_update_status"] == "unknown"
+    assert result["strategy"][0]["latest_observation_date"] == "2025-02-28"
+
+
+def test_report_freshness_requires_new_version_and_bounded_times(rig, monkeypatch):
+    from copy import deepcopy
+    from datetime import timedelta
+
+    live, clock, _ = rig
+    live.cycle()
+    now = clock[0]
+    entry = {
+        "account_id": "frequency",
+        "version": 1,
+        "verified": True,
+        "captured_at": now.isoformat(),
+        "result": {"buy_order_id": "b", "valuation_date": "2025-03-03", "nav": {"nav": "1"}},
+    }
+    current = [deepcopy(entry)]
+    monkeypatch.setattr(
+        live,
+        "_advice_daily_report",
+        lambda rows: {
+            "status": "available",
+            "strategy": [{"observations": deepcopy(current)}],
+            "shadow": [],
+            "errors": [],
+        },
+    )
+    context = {
+        "started_at": now.isoformat(),
+        "before": {"strategy": [deepcopy(entry)], "errors": []},
+    }
+    assert (
+        live.write_report(None, supervision_context=context)["advice_view"]["strategy"][0][
+            "observation_update_status"
+        ]
+        == "not_updated"
+    )
+    current[0]["version"] = 2
+    assert (
+        live.write_report(None, supervision_context=context)["advice_view"]["strategy"][0][
+            "observation_update_status"
+        ]
+        == "updated"
+    )
+    current[0]["captured_at"] = (now + timedelta(seconds=1)).isoformat()
+    assert (
+        live.write_report(None, supervision_context=context)["advice_view"]["strategy"][0][
+            "observation_update_status"
+        ]
+        == "unknown"
+    )
+    context["started_at"] = (now + timedelta(seconds=2)).isoformat()
+    assert (
+        live.write_report(None, supervision_context=context)["advice_view"]["strategy"][0][
+            "observation_update_status"
+        ]
+        == "unknown"
+    )
+    live._supervision_attempt = now.isoformat()
+    assert live.write_report(None)["advice_view"]["supervision_status"] == "not_run"
+
+
+def test_new_unverified_observation_is_unknown_with_reason(rig, monkeypatch):
+    from copy import deepcopy
+
+    live, clock, _ = rig
+    live.cycle()
+    now = clock[0].isoformat()
+    entry = {
+        "account_id": "frequency",
+        "version": 2,
+        "verified": False,
+        "verification_error": "source_unavailable",
+        "captured_at": now,
+        "result": {"buy_order_id": "b", "valuation_date": "2025-03-03"},
+    }
+    monkeypatch.setattr(
+        live,
+        "_advice_daily_report",
+        lambda rows: {
+            "status": "available",
+            "strategy": [{"observations": [deepcopy(entry)]}],
+            "shadow": [],
+            "errors": [],
+        },
+    )
+    context = {"started_at": now, "before": {"strategy": [], "errors": []}}
+    item = live.write_report(None, supervision_context=context)["advice_view"]["strategy"][0]
+    assert item["observation_update_status"] == "unknown"
+    assert item["observation_update_reasons"] == ["source_unavailable"]
+    entry["verified"] = True
+    item = live.write_report(None, supervision_context=context)["advice_view"]["strategy"][0]
+    assert item["observation_update_status"] == "not_updated"
