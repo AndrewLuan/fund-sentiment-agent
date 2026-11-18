@@ -1207,6 +1207,15 @@ def forecast_report(ctx: typer.Context, expected_count: int | None = None):
     output(ledger(ctx).forecast_report(expected_count=expected_count))
 
 
+@app.command("forecast-research-feedback")
+@friendly_errors
+def forecast_research_feedback(ctx: typer.Context, as_of: str):
+    """按带时区的 as-of 时间只读生成预测研究案例。"""
+    from datetime import datetime
+
+    output(ledger(ctx).forecast_research_feedback(datetime.fromisoformat(as_of)))
+
+
 @app.command()
 @friendly_errors
 def records(ctx: typer.Context, kind: str):

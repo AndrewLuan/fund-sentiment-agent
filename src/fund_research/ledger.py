@@ -801,6 +801,22 @@ class Ledger:
             # FileLock 可重入；汇总和逐例读取期间使用同一个锁，避免更正导致两者版本不同。
             scores = self.score(expected_count=expected_count)
             generated_at = self.clock().isoformat()
+        cases = self._forecast_cases(predictions, latest)
+        return {
+            "generated_at": generated_at,
+            "direction_threshold": 0.5,
+            "score": scores,
+            "cases": cases,
+            "note": (
+                "逐例误差不加权，汇总沿用 score 的目标日期等权；采用最新追加结算，"
+                "保留前向准时、迟到和回放分组。依据是预测时记录的文本，不是事后因果解释；"
+                "本报告不训练、调整方法或晋升模型。"
+            ),
+        }
+
+    @staticmethod
+    def _forecast_cases(predictions, latest):
+        """按既有预测与结算版本生成逐例反馈。"""
         cases = []
         for prediction in sorted(
             predictions, key=lambda p: (p.target_nav_date, p.fund_code, p.method_id, p.mode)
@@ -843,17 +859,143 @@ class Ledger:
                     ),
                 }
             )
-        return {
-            "generated_at": generated_at,
-            "direction_threshold": 0.5,
-            "score": scores,
-            "cases": cases,
-            "note": (
-                "逐例误差不加权，汇总沿用 score 的目标日期等权；采用最新追加结算，"
-                "保留前向准时、迟到和回放分组。依据是预测时记录的文本，不是事后因果解释；"
-                "本报告不训练、调整方法或晋升模型。"
-            ),
-        }
+        return cases
+
+    def forecast_research_feedback(self, as_of: datetime) -> dict:
+        """按账本声明时间重放研究案例；历史持久化时间保持未知。"""
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("as_of must have a timezone")
+        with self.lock:
+            now = self.clock()
+            if as_of > now:
+                raise ValueError("as_of cannot be in the future")
+            predictions = [Forecast.model_validate(x) for x in self._read("predictions")]
+            predictions = [p for p in predictions if p.issued_at <= as_of]
+            ids = [p.prediction_id for p in predictions]
+            if len(ids) != len(set(ids)):
+                raise ValueError("duplicate prediction identity")
+            logical_ids = [
+                (p.fund_code, p.target_nav_date, p.method_id, p.mode) for p in predictions
+            ]
+            if len(logical_ids) != len(set(logical_ids)):
+                raise ValueError("duplicate logical prediction identity")
+            outcomes = [Outcome.model_validate(x) for x in self._read("outcomes")]
+            latest, chain, outcome_ids, time_regressions = {}, {}, set(), set()
+            for outcome in outcomes:
+                if outcome.outcome_id in outcome_ids:
+                    raise ValueError("duplicate outcome identity")
+                prior = chain.get(outcome.prediction_id)
+                if outcome.previous_outcome_id != (prior.outcome_id if prior else None):
+                    raise ValueError("invalid outcome correction chain")
+                if prior and outcome.recorded_at < prior.recorded_at:
+                    time_regressions.add(outcome.prediction_id)
+                outcome_ids.add(outcome.outcome_id)
+                chain[outcome.prediction_id] = outcome
+            for outcome in outcomes:
+                if (
+                    outcome.prediction_id in ids
+                    and outcome.prediction_id not in time_regressions
+                    and outcome.recorded_at <= as_of
+                    and outcome.observed_at <= as_of
+                ):
+                    latest[outcome.prediction_id] = outcome
+            method_rows = self._read("methods")
+            evidence_rows = self._read("evidence")
+            methods = {m["method_id"]: m for m in method_rows}
+            evidence = {e["evidence_id"]: e for e in evidence_rows}
+            if len(methods) != len(method_rows) or len(evidence) != len(evidence_rows):
+                raise ValueError("duplicate method or evidence identity")
+            cases = self._forecast_cases(predictions, latest)
+            summaries = {}
+            for case in cases:
+                case["outcome_time_order"] = (
+                    "unknown"
+                    if case["forecast"]["prediction_id"] in time_regressions
+                    else "nondecreasing_declared_times"
+                )
+                forecast, outcome = case["forecast"], case["latest_outcome"]
+                method = methods.get(forecast["method_id"])
+                method_available = bool(
+                    method and datetime.fromisoformat(method["recorded_at"]) <= as_of
+                )
+                evidence_missing = [
+                    key
+                    for key in forecast["evidence_ids"]
+                    if key not in evidence
+                    or datetime.fromisoformat(evidence[key]["recorded_at"]) > as_of
+                    or datetime.fromisoformat(evidence[key]["observed_at"]) > as_of
+                ]
+                snapshot = self.root / "snapshots" / (forecast["data_snapshot_sha256"] + ".csv")
+                try:
+                    snapshot_status = (
+                        "hash_matches"
+                        if sha256(snapshot.read_bytes()).hexdigest()
+                        == forecast["data_snapshot_sha256"]
+                        else "hash_mismatch"
+                    )
+                except OSError:
+                    snapshot_status = "missing"
+                case["reference_status"] = dict(
+                    current_snapshot_hash_status=snapshot_status,
+                    method="available" if method_available else "missing",
+                    missing_evidence_ids=evidence_missing,
+                )
+                event_status = (
+                    "checked" if outcome and outcome["event_status"] == "checked" else "unknown"
+                )
+                key = (
+                    forecast["fund_code"],
+                    forecast["method_id"],
+                    forecast["target_nav_date"],
+                    case["group"].split("/", 1)[0],
+                    event_status,
+                )
+                summary = summaries.setdefault(
+                    key,
+                    dict(
+                        fund_code=key[0],
+                        method_id=key[1],
+                        target_nav_date=key[2],
+                        group=key[3],
+                        event_status=key[4],
+                        correct=0,
+                        incorrect=0,
+                        zero_return=0,
+                        pending=0,
+                        reference_missing=0,
+                        settlement_source_missing=0,
+                        current_snapshot_unavailable=0,
+                        brier_sum=0.0,
+                        brier_count=0,
+                    ),
+                )
+                summary[case["feedback_status"]] += 1
+                if outcome and outcome["status"] == "settled" and outcome["actual_return"] == 0:
+                    summary["zero_return"] += 1
+                if not method_available or evidence_missing:
+                    summary["reference_missing"] += 1
+                if outcome and not outcome.get("source"):
+                    summary["settlement_source_missing"] += 1
+                if snapshot_status != "hash_matches":
+                    summary["current_snapshot_unavailable"] += 1
+                if case["per_case_brier"] is not None:
+                    summary["brier_sum"] += case["per_case_brier"]
+                    summary["brier_count"] += 1
+            for summary in summaries.values():
+                summary["mean_brier"] = (
+                    summary["brier_sum"] / summary["brier_count"]
+                    if summary["brier_count"]
+                    else None
+                )
+            return dict(
+                as_of=as_of.isoformat(),
+                replay_basis="declared_record_times",
+                same_timestamp_order="jsonl_append_order",
+                historical_persistence_status="unknown",
+                cases=cases,
+                summaries=list(summaries.values()),
+                note="研究案例；保留原始单位净值目标，事件状态及来源可用性独立报告。",
+            )
 
     def score(self, *, expected_count: int | None = None) -> dict:
         with self.lock:
