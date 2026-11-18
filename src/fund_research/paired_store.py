@@ -129,6 +129,38 @@ def inspect(path):
         raise ValueError("existing paired database required") from exc
 
 
+def _build_image(identity, initialization_id=None):
+    """在内存中构造完整专库镜像，可附带初始化标识。"""
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
+        if not hasattr(db, "serialize"):
+            raise ValueError("SQLite serialization unavailable")
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE paired_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("CREATE TABLE accounts (id TEXT PRIMARY KEY, state TEXT NOT NULL)")
+        db.execute(
+            "CREATE TABLE requests (account TEXT, request TEXT, payload TEXT, order_id TEXT, PRIMARY KEY(account, request))"
+        )
+        if initialization_id is not None:
+            db.execute("CREATE TABLE paired_initialization (id TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO paired_initialization VALUES (?)", (initialization_id,))
+        for state in _states(identity):
+            db.execute(
+                "INSERT INTO accounts VALUES (?, ?)", (state["account_id"], json.dumps(state))
+            )
+        db.executemany(
+            "INSERT INTO paired_meta VALUES (?, ?)",
+            [
+                ("kind", _KIND),
+                ("identity", json.dumps(identity, sort_keys=True)),
+                ("identity_sha256", _digest(identity)),
+            ],
+        )
+        result = _inspect(db, identity)
+        db.commit()
+        image = db.serialize()
+    return image, result
+
+
 def initialize(path, *, protocol, protocol_event_id, protocol_event_sha256):
     """独占创建专库并在一个事务内初始化；相同身份只读复用。"""
     identity = _identity(protocol, protocol_event_id, protocol_event_sha256)
@@ -152,31 +184,7 @@ def initialize(path, *, protocol, protocol_event_id, protocol_event_sha256):
                 return dict(result, created=False)
         except (OSError, sqlite3.Error) as exc:
             raise ValueError("existing paired database required") from exc
-    # 内存 SQLite 的完整事务序列化后写入独占文件描述符，路径替换不能重定向写入。
-    with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
-        if not hasattr(db, "serialize"):
-            raise ValueError("SQLite serialization unavailable")
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("CREATE TABLE paired_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        db.execute("CREATE TABLE accounts (id TEXT PRIMARY KEY, state TEXT NOT NULL)")
-        db.execute(
-            "CREATE TABLE requests (account TEXT, request TEXT, payload TEXT, order_id TEXT, PRIMARY KEY(account, request))"
-        )
-        for state in _states(identity):
-            db.execute(
-                "INSERT INTO accounts VALUES (?, ?)", (state["account_id"], json.dumps(state))
-            )
-        db.executemany(
-            "INSERT INTO paired_meta VALUES (?, ?)",
-            [
-                ("kind", _KIND),
-                ("identity", json.dumps(identity, sort_keys=True)),
-                ("identity_sha256", _digest(identity)),
-            ],
-        )
-        result = _inspect(db, identity)
-        db.commit()
-        image = db.serialize()
+    image, result = _build_image(identity)
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags, 0o600)
