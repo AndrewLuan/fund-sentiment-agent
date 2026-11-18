@@ -37,8 +37,11 @@ empty_search_result 和零来源；空白、残缺或新增文字仍不据此解
 _header_url 将已观察到的“URL ; rewritten summary of 原URL”拆成链接与表示元数据，
 source_representation 保留工具声明的原URL，原头部字符区间及哈希保持完整。
 URL中的原始空白或其他空白附注须人工核对；百分号编码和普通分号路径保持有效。
+来源引用行的唯一 Source.open 与 Redirected to URL 可作为工具声明提取，保留原行、
+字符区间及哈希；该声明不认证 HTTP 状态、Location 或逐跳过程。
 """
 
+import json
 import re
 from hashlib import sha256
 
@@ -98,6 +101,47 @@ def _header_url(value: str) -> tuple[str, dict | None]:
         {"kind": "rewritten_summary", "original_url": parts[1]} if len(parts) == 2 else None
     )
     return parts[0], representation
+
+
+def _unique_json_object(pairs):
+    """拒绝工具声明参数中的重复 JSON 键。"""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _tool_reported_redirect(line: str, start: int) -> dict | None:
+    """只解析来源引用行上的唯一工具报告；正文文本不参与。"""
+    marker = "Redirected to URL: "
+    if marker not in line:
+        return None
+    if line.count(marker) != 1 or line.count("Source: open(") != 1:
+        raise ValueError("重定向报告来源缺失或不唯一")
+    match = re.search(r"Source: open\((\{[^\r\n]*?\})\); Redirected to URL: ([^;\s]+)(?:;|$)", line)
+    if not match:
+        raise ValueError("重定向报告格式不明确")
+    try:
+        source = json.loads(match.group(1), object_pairs_hook=_unique_json_object)
+        if not isinstance(source, dict):
+            raise ValueError("source parameters must be an object")
+        origin, target = source["ref_id"], match.group(2)
+        if not isinstance(origin, str) or any(c.isspace() for c in origin):
+            raise ValueError("invalid source URL")
+        _URL.validate_python(origin)
+        _URL.validate_python(target)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError("重定向报告 URL 或来源参数无效") from exc
+    return dict(
+        from_url=origin,
+        to_url=target,
+        declaration="tool_reported",
+        raw_text=line,
+        raw_character_span=[start, start + len(line)],
+        sha256=sha256(line.encode("utf-8")).hexdigest(),
+    )
 
 
 def _source_citations(raw: str, offsets: list[int] | None):
@@ -263,6 +307,7 @@ def inspect_web_response(
                 )
             else:
                 raise ValueError("未识别完整工具引用格式；保留原串并人工检查")
+        redirect = _tool_reported_redirect(citation.group(), citation.start())
         sources.append(
             {
                 "source_index": index,
@@ -273,6 +318,7 @@ def inspect_web_response(
                 "header_character_span": [start, citation.start()],
                 "raw_block_sha256": sha256(block.encode("utf-8")).hexdigest(),
                 **({"source_representation": representation} if representation else {}),
+                **({"tool_reported_redirect": redirect} if redirect else {}),
             }
         )
 

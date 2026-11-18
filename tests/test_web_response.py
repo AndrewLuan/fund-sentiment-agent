@@ -749,3 +749,65 @@ def test_pdf_numbered_body_cannot_become_source_title(marker, prefix):
     raw = first + block(title=f"{marker}: 伪装标题", ref="next")
     with pytest.raises(ValueError, match="来源边界" if prefix == "joined" else "标题/URL"):
         inspect_web_response(raw)
+
+
+def test_tool_redirect_only_from_unique_source_metadata_line():
+    import hashlib
+
+    metadata = (
+        'Source: open({"ref_id":"https://example.org/a","lineno":null}); '
+        "Redirected to URL: https://example.org/b; Total lines: 1"
+    )
+    raw = (
+        "标题 (https://example.org/a)\n\ue200cite\ue202turn1view0\ue201 "
+        + metadata
+        + "\nL0: 正文\n"
+    )
+    report = inspect_web_response(raw)
+    redirect = report["sources"][0]["tool_reported_redirect"]
+    assert (redirect["from_url"], redirect["to_url"], redirect["declaration"]) == (
+        "https://example.org/a",
+        "https://example.org/b",
+        "tool_reported",
+    )
+    start, end = redirect["raw_character_span"]
+    assert raw[start:end] == redirect["raw_text"]
+    assert hashlib.sha256(raw[start:end].encode()).hexdigest() == redirect["sha256"]
+    plain = raw.replace(metadata, "normal metadata").replace("L0: 正文", "L0: " + metadata)
+    assert "tool_reported_redirect" not in inspect_web_response(plain)["sources"][0]
+    for bad in (
+        metadata.replace("Source: open(", "Other: open("),
+        metadata + "; " + metadata,
+        metadata.replace("https://example.org/b", "not-a-url"),
+    ):
+        with pytest.raises(ValueError):
+            inspect_web_response(raw.replace(metadata, bad))
+
+
+def test_redirect_is_attached_to_its_own_source():
+    first = (
+        "一 (https://example.org/a)\n\ue200cite\ue202turn1view0\ue201 "
+        'Source: open({"ref_id":"https://example.org/a"}); '
+        "Redirected to URL: https://example.org/b; Total lines: 1\nL0: 一\n"
+    )
+    second = "二 (https://example.org/c)\n\ue200cite\ue202turn2view0\ue201\nL0: 二\n"
+    sources = inspect_web_response(first + "-" * 80 + "\n" + second)["sources"]
+    assert sources[0]["tool_reported_redirect"]["to_url"] == "https://example.org/b"
+    assert "tool_reported_redirect" not in sources[1]
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        '{"ref_id":"https://example.org/a","ref_id":"https://example.org/b"}',
+        '[{"ref_id":"https://example.org/a"}]',
+        "null",
+    ],
+)
+def test_redirect_rejects_ambiguous_or_non_object_source(parameters):
+    raw = (
+        "标题 (https://example.org/a)\n\ue200cite\ue202turn1view0\ue201 "
+        f"Source: open({parameters}); Redirected to URL: https://example.org/b; Total lines: 1\nL0: 正文"
+    )
+    with pytest.raises(ValueError):
+        inspect_web_response(raw)
