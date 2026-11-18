@@ -51,6 +51,7 @@ def test_evaluation_uses_frozen_samples_and_keeps_test_separate(monkeypatch):
     )
     assert calls == [False, True]
     assert result["input_read_scope"] == "full_input_validated_before_development"
+    assert result["label_precision"] == "decimal_from_float_input_precision_unknown"
     assert result["status"] == "completed"
     assert result["automatic_promotion"] is False and result["model_exported"] is False
     assert result["calendar_completeness"] == "unknown"
@@ -165,17 +166,20 @@ def test_second_stage_identity_or_development_change_is_rejected(monkeypatch):
         ]
     )
     original = module.versioned_nav_folds.build_versioned_folds
-    for field in ("input_identity", "folds"):
+    for field in ("input_identity", "folds", "small_float"):
 
         def altered(*args, **kwargs):
+            if kwargs["include_test"] and field == "small_float":
+                versions.loc[0, "unit_nav"] = 1.00000000002
             result = original(*args, **kwargs)
-            if kwargs["include_test"]:
+            if kwargs["include_test"] and field != "small_float":
                 if field == "input_identity":
                     result[field]["versions_sha256"] = "changed"
                 else:
                     result[field][0]["training_cutoff"] = "changed"
             return result
 
+        versions.loc[0, "unit_nav"] = 1.00000000001
         monkeypatch.setattr(module.versioned_nav_folds, "build_versioned_folds", altered)
         with pytest.raises(ValueError, match="frozen evaluation changed"):
             evaluate_versioned_folds(

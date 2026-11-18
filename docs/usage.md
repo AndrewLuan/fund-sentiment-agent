@@ -1182,7 +1182,7 @@ uv run fund-research evaluate-versioned-nav data/nav-versions.csv data/predictio
 
 位置参数依次为净值版本 CSV、预测样本 CSV、带时区的模型选择截止及评价时点。净值版本包含 `version_id`、`previous_version_id`、`fund_code`、`nav_date`、`unit_nav`、`observed_at`、`recorded_at`；预测样本包含 `sample_id`、`fund_code`、`base_nav_date`、`target_nav_date`、`prediction_cutoff`。入口重新构造版本链与开发折，固定逻辑回归候选和日期等权频率基线；输出输入与代码哈希、运行环境版本、逐例版本引用、排除原因、分折和独立测试结果。
 
-开发折全部完成并固定候选后，入口才构造测试特征和标签；开发评价失败时测试构造保持未开始。原始输入 CSV 在开发前仍整体读取、校验和哈希，输出的 `input_read_scope` 记录这一范围。
+开发折全部完成并固定候选后，入口才构造测试特征和标签；开发评价失败时测试构造保持未开始。原始输入 CSV 在开发前仍整体读取、校验和哈希，输出的 `input_read_scope` 记录这一范围。 版本净值的涨跌标签使用 Decimal 比较输入值；CSV 按字符串读取，Python 输入若已为浮点数，结果将原始精度标为未知。价格特征使用浮点数，微小差异可能丢失。
 
 评分的 `metric_scope` 为 `eligible_subset`，基线与候选使用相同可用案例。`case_fraction` 是可用案例占总案例的比例；`target_date_fraction` 是至少有一例可用的目标日期占总目标日期的比例，基金与日期的完整覆盖需另行核验。来源真实性、历史持久化和净值日历完整性保持 `unknown`。该入口用于离线开发评价，不导出生产模型，也不自动晋升候选。
 

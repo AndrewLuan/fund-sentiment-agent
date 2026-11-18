@@ -23,6 +23,8 @@ def test_versioned_evaluation_cli(tmp_path):
         )
         for i, day in enumerate(days)
     ]
+    versions[40]["unit_nav"] = "1"
+    versions[41]["unit_nav"] = "1.0000000000000001"
     predictions = [
         dict(
             sample_id=f"p{i}",
@@ -55,6 +57,10 @@ def test_versioned_evaluation_cli(tmp_path):
     dev = {x["sample_id"] for f in report["folds"] for x in f["evaluation"]}
     test = {x["sample_id"] for x in report["test"]["evaluation"]}
     assert dev and test and not dev & test
+    sample = next(row for row in report["test"]["evaluation"] if row["sample_id"] == "p40")
+    assert sample["y_up"] == 1
+    assert report["label_precision"] == "decimal_exact"
+    assert report["feature_precision"] == "float64_may_lose_small_differences"
     assert report["model_exported"] is False and report["automatic_promotion"] is False
     assert {p.name for p in tmp_path.iterdir()} == {"versions.csv", "predictions.csv"}
     missing = CliRunner().invoke(app, [args[0], str(tmp_path / "missing.csv"), *args[2:]])

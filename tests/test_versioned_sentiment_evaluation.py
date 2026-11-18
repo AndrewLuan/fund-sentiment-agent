@@ -94,6 +94,8 @@ def test_common_samples_and_constant_controls(tmp_path, monkeypatch):
         n_splits=2,
     )
     assert result["status"] == "completed" and result["selection"] == "all_candidates_fixed"
+    assert result["label_precision"] == "decimal_from_float_input_precision_unknown"
+    assert result["feature_precision"] == "float64_may_lose_small_differences"
     assert result["model_exported"] is False and result["semantic_verification"] == "unknown"
     rows = [r for fold in result["folds"] for r in fold["evaluation"]]
     assert rows and all(

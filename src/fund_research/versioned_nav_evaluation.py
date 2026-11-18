@@ -65,6 +65,8 @@ def evaluate_versioned_folds(
         calendar_completeness="unknown",
         historical_persistence_status="unknown",
         input_identity=frozen["input_identity"],
+        label_precision=frozen["label_precision"],
+        feature_precision=frozen["feature_precision"],
         environment=_environment_identity(),
         selection_cutoff=frozen["selection_cutoff"],
         evaluation_as_of=frozen["evaluation_as_of"],

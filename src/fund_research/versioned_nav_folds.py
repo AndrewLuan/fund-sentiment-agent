@@ -1,16 +1,69 @@
 # 功能概述：为净值方向研究按声明时间构造版本化样本与开发折。
 # 主要职责：固定版本链，按预测截止选择特征，按折截止与评价时点分别选择标签。
 # 代码库关系：复用 experiment 的价格特征与日期分组切分；输出仅供离线审计。
+# 标签使用 Decimal 比较输入值；输入浮点数时原始精度未知。
+# 价格特征转换为浮点数，可能丢失微小差异；输入身份使用类型敏感的无损编码。
 # 来源和时间由调用方声明，历史持久化与来源真实性保持未知，不训练或保存模型。
 
 import hashlib
+import json
 import math
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import TimeSeriesSplit
 
 from .experiment import PRICE_FEATURES, _aware_timestamp, _date_column, _price_features
+
+
+def _frame_identity(frame):
+    """按类型和无损数值编码行、列与索引；缺失与非有限数值分开。"""
+
+    def encode(value, *, nullable=False):
+        if value is None or value is pd.NA or value is pd.NaT:
+            return ["missing"]
+        if isinstance(value, (float, np.floating)):
+            if isinstance(value, np.floating) and value.dtype.itemsize > 8:
+                raise ValueError("unsupported extended precision float")
+            if not math.isfinite(value):
+                if nullable and math.isnan(value):
+                    return ["missing"]
+                raise ValueError("nonfinite input value")
+            return ["float", float(value).hex()]
+        if isinstance(value, Decimal):
+            if not value.is_finite():
+                raise ValueError("nonfinite input value")
+            return ["decimal", str(value)]
+        if isinstance(value, (bool, np.bool_)):
+            return ["bool", bool(value)]
+        if isinstance(value, (int, np.integer)):
+            return ["int", str(value)]
+        if isinstance(value, str):
+            return ["str", value]
+        if isinstance(value, (date, datetime, pd.Timestamp)):
+            return ["datetime" if isinstance(value, datetime) else "date", value.isoformat()]
+        raise ValueError("unsupported input value type")
+
+    columns = list(frame.columns)
+    rows = [
+        [
+            encode(value, nullable=(column == "previous_version_id"))
+            for column, value in zip(columns, row, strict=True)
+        ]
+        for row in frame.itertuples(index=False, name=None)
+    ]
+    identity = {
+        "columns": [encode(c) for c in columns],
+        "index": [encode(x) for x in frame.index],
+        "rows": rows,
+    }
+    return hashlib.sha256(
+        json.dumps(identity, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
+            "utf-8"
+        )
+    ).hexdigest()
 
 
 def build_versioned_folds(
@@ -31,12 +84,9 @@ def build_versioned_folds(
     if type(n_splits) is not int or n_splits < 2 or not 0 < test_fraction < 0.5:
         raise ValueError("invalid split protocol")
     input_identity = {
-        "versions_sha256": hashlib.sha256(
-            versions.to_json(orient="split", date_format="iso").encode()
-        ).hexdigest(),
-        "predictions_sha256": hashlib.sha256(
-            predictions.to_json(orient="split", date_format="iso").encode()
-        ).hexdigest(),
+        "versions_sha256": _frame_identity(versions),
+        "predictions_sha256": _frame_identity(predictions),
+        "encoding": "typed_frame_v1",
     }
     v = versions.copy()
     p = predictions.copy()
@@ -74,9 +124,18 @@ def build_versioned_folds(
         or (p.target_nav_date <= p.base_nav_date).any()
     ):
         raise ValueError("invalid prediction identity")
-    v["unit_nav"] = pd.to_numeric(v.unit_nav, errors="raise")
-    if not np.isfinite(v.unit_nav).all() or (v.unit_nav <= 0).any():
-        raise ValueError("invalid unit nav")
+
+    def decimal_nav(value):
+        try:
+            number = Decimal(str(value))
+            if not number.is_finite() or number <= 0:
+                raise ValueError("invalid unit nav")
+            return number
+        except (InvalidOperation, TypeError) as exc:
+            raise ValueError("invalid unit nav") from exc
+
+    input_has_float = any(isinstance(value, (float, np.floating)) for value in v.unit_nav)
+    v["unit_nav"] = v.unit_nav.map(decimal_nav)
     chains, ambiguous = {}, set()
     for row in v.to_dict("records"):
         key = (row["fund_code"], row["nav_date"])
@@ -152,7 +211,11 @@ def build_versioned_folds(
         if selected and all(selected) and selected[-1]["nav_date"] == row["base_nav_date"]:
             prices = pd.DataFrame(
                 [
-                    dict(fund_code=x["fund_code"], nav_date=x["nav_date"], unit_nav=x["unit_nav"])
+                    dict(
+                        fund_code=x["fund_code"],
+                        nav_date=x["nav_date"],
+                        unit_nav=float(x["unit_nav"]),
+                    )
                     for x in selected
                 ]
             )
@@ -223,6 +286,10 @@ def build_versioned_folds(
         )
     return dict(
         protocol="versioned_nav_folds_v1",
+        label_precision=(
+            "decimal_from_float_input_precision_unknown" if input_has_float else "decimal_exact"
+        ),
+        feature_precision="float64_may_lose_small_differences",
         evaluation_as_of=as_of.isoformat(),
         selection_cutoff=selection.isoformat(),
         final_fit_cutoff=selection.isoformat(),

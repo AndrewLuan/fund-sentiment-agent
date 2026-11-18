@@ -124,6 +124,8 @@ def evaluate_sentiment_contrasts(
         input_read_scope="full_raw_tables_before_development",
         protocol_sha256=protocol_hash,
         input_identity=frozen["input_identity"],
+        label_precision=frozen["label_precision"],
+        feature_precision=frozen["feature_precision"],
         snapshot_mapping_sha256=hashlib.sha256(
             json.dumps(frozen_mapping, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest(),

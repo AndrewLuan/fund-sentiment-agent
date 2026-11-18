@@ -104,3 +104,19 @@ def test_empty_and_target_day_cutoff_rejected():
         build_versioned_folds(versions, predictions.iloc[:0], **kwargs)
     with pytest.raises(ValueError, match="prediction cutoff outside"):
         build_versioned_folds(versions, predictions, **kwargs)
+
+
+def test_frame_identity_preserves_types_and_float_precision():
+    from decimal import Decimal
+
+    from fund_research.versioned_nav_folds import _frame_identity
+
+    values = ["1.00000000001", Decimal("1.00000000001"), 1.00000000001, 1.00000000002]
+    identities = [_frame_identity(pd.DataFrame({"unit_nav": [x]})) for x in values]
+    assert len(set(identities)) == len(values)
+    assert _frame_identity(pd.DataFrame({"previous_version_id": [None]})) != _frame_identity(
+        pd.DataFrame({"previous_version_id": ["None"]})
+    )
+    for value in (float("nan"), float("inf"), Decimal("NaN")):
+        with pytest.raises(ValueError, match="nonfinite"):
+            _frame_identity(pd.DataFrame({"unit_nav": [value]}))

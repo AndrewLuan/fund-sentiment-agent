@@ -1498,7 +1498,12 @@ def evaluate_versioned_sentiment_cli(
         payloads = [p.read_bytes() for p in (versions, predictions, snapshot_mapping)]
         version_rows = pd.read_csv(
             BytesIO(payloads[0]),
-            dtype={"fund_code": str, "version_id": str, "previous_version_id": str},
+            dtype={
+                "fund_code": str,
+                "version_id": str,
+                "previous_version_id": str,
+                "unit_nav": str,
+            },
         )
         prediction_rows = pd.read_csv(
             BytesIO(payloads[1]), dtype={"fund_code": str, "sample_id": str}
@@ -1561,7 +1566,7 @@ def evaluate_versioned_nav_cli(
     version_bytes, prediction_bytes = versions.read_bytes(), predictions.read_bytes()
     version_rows = pd.read_csv(
         BytesIO(version_bytes),
-        dtype={"fund_code": str, "version_id": str, "previous_version_id": str},
+        dtype={"fund_code": str, "version_id": str, "previous_version_id": str, "unit_nav": str},
     )
     prediction_rows = pd.read_csv(
         BytesIO(prediction_bytes), dtype={"fund_code": str, "sample_id": str}
