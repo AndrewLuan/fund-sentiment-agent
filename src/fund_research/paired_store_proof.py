@@ -136,11 +136,11 @@ def _sync_receipt_file(session):
         os.close(fd)
 
 
-def _certified(session, path, preflight_id, event, proof, protocol, now):
+def _certified(session, path, preflight_id, event, proof, protocol, now, *, current=None):
     identity = paired_store._identity(
         protocol["protocol"], protocol["event_id"], protocol["event_sha256"]
     )
-    snapshot = _file_snapshot(path, identity)
+    snapshot = _file_snapshot(path, identity) if current is None else current
     directory = path.parent.stat()
     all_rows = session.ledger._read(_EVENTS)
     rows = [r for r in all_rows if r.get("initialization_id") == snapshot["initialization_id"]]
@@ -161,7 +161,16 @@ def _certified(session, path, preflight_id, event, proof, protocol, now):
         or receipt.get("proof_sha256")
         != _digest({k: v for k, v in receipt.items() if k != "proof_sha256"})
         or receipt.get("event_sha256_ref") != row["event_sha256"]
-        or row.get("snapshot") != snapshot
+        or (
+            row.get("snapshot") != snapshot
+            if current is None
+            else any(
+                row.get("snapshot", {}).get(k) != snapshot[k]
+                for k in ("device", "inode", "initialization_id")
+            )
+            or row.get("snapshot", {}).get("initial_state_sha256")
+            != _digest({s["account_id"]: s for s in paired_store._states(identity)})
+        )
         or row.get("path") != str(path.absolute())
         or row.get("directory_device") != directory.st_dev
         or row.get("directory_inode") != directory.st_ino
@@ -178,6 +187,102 @@ def _certified(session, path, preflight_id, event, proof, protocol, now):
     ):
         raise ValueError("initialization proof invalid")
     return row, receipt, snapshot
+
+
+def _current_snapshot(path, identity):
+    """读取一致的当前账户及请求；固定文件与路径身份。"""
+    import stat
+
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise ValueError("safe file opening unavailable")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("regular paired file required")
+        if any(Path(str(path) + suffix).exists() for suffix in ("-journal", "-wal", "-shm")):
+            raise ValueError("paired database sidecar present")
+        with closing(
+            sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, isolation_level=None)
+        ) as db:
+            db.execute("BEGIN")
+            state = paired_store._inspect(db, identity)
+            rows = db.execute("SELECT id FROM paired_initialization").fetchall()
+            if (
+                len(rows) != 1
+                or not isinstance(rows[0][0], str)
+                or uuid.UUID(rows[0][0]).hex != rows[0][0]
+            ):
+                raise ValueError("initialization identity invalid")
+            requests = db.execute(
+                "SELECT account, request, payload, order_id FROM requests ORDER BY account, request"
+            ).fetchall()
+            db.commit()
+        after = os.fstat(fd)
+        current = os.lstat(path)
+
+        def key(st):
+            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+        if key(before) != key(after) or key(after) != key(current):
+            raise ValueError("paired file changed")
+        if any(Path(str(path) + suffix).exists() for suffix in ("-journal", "-wal", "-shm")):
+            raise ValueError("paired database sidecar present")
+        view = dict(accounts=state["accounts"], requests=requests)
+        return dict(
+            device=after.st_dev,
+            inode=after.st_ino,
+            initialization_id=rows[0][0],
+            view=view,
+            view_sha256=_digest(view),
+        )
+    finally:
+        os.close(fd)
+
+
+def replay_verified(session, path, *, preflight_event_id, policy):
+    """只读重放初始化事件和账户身份；视图哈希只描述内容一致性，操作正确性与来源认证需独立核验。"""
+    path = Path(path).absolute()
+    parent = SimpleNamespace(root=path.parent)
+    with (
+        session.lock,
+        session.ledger.lock,
+        protocol_store._pinned_root(session.ledger) as check_ledger,
+        protocol_store._pinned_root(parent) as check_parent,
+    ):
+        started = _instant(session.clock())
+        event, proof, protocol = _preflight(session, preflight_event_id, policy, started)
+        identity = paired_store._identity(
+            protocol["protocol"], protocol["event_id"], protocol["event_sha256"]
+        )
+        current = _current_snapshot(path, identity)
+        row, receipt, _ = _certified(
+            session, path, preflight_event_id, event, proof, protocol, started, current=current
+        )
+        again = _current_snapshot(path, identity)
+        final = _instant(session.clock())
+        if (
+            final < started
+            or current != again
+            or _preflight(session, preflight_event_id, policy, final) != (event, proof, protocol)
+        ):
+            raise ValueError("replay dependencies changed")
+        if _certified(
+            session, path, preflight_event_id, event, proof, protocol, final, current=again
+        )[:2] != (row, receipt):
+            raise ValueError("initialization proof changed")
+        check_ledger()
+        check_parent()
+        return dict(
+            initialization_status="unknown",
+            initialization_event_time_status="receipt_recorded",
+            receipt_durability_status="unknown",
+            current_identity_status="matched_declared_protocol_identity",
+            current_view=current["view"],
+            current_view_sha256=current["view_sha256"],
+            observed_at=final.isoformat(),
+            execution_authorized=False,
+        )
 
 
 def initialize_verified(session, path, *, preflight_event_id, policy):

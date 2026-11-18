@@ -230,8 +230,58 @@ def test_receipt_fsync_failure_must_be_retried(rig, monkeypatch, tmp_path):
     with pytest.raises(OSError, match="receipt fsync failed"):
         run(live, path, event_id)
     assert live.ledger._read(paired_store_proof._PROOFS)
+    replay = paired_store_proof.replay_verified(
+        live, path, preflight_event_id=event_id, policy=POLICY
+    )
+    assert replay["initialization_status"] == "unknown"
+    assert replay["receipt_durability_status"] == "unknown"
+    assert not replay["execution_authorized"]
     with pytest.raises(OSError, match="receipt fsync failed"):
         run(live, path, event_id)
     assert len(failures) == 2
     monkeypatch.setattr(os, "fsync", original)
     assert not run(live, path, event_id)["created"]
+
+
+def test_readonly_replay_current_changes_and_identity(rig, monkeypatch, tmp_path):
+    import json
+    import sqlite3
+
+    live, _, content, event_id = setup(rig, monkeypatch)
+    path = tmp_path / "paired.sqlite"
+    run(live, path, event_id)
+    with sqlite3.connect(path) as db:
+        account, raw = db.execute("SELECT id, state FROM accounts LIMIT 1").fetchone()
+        state = json.loads(raw)
+        initial_cash = state["initial_cash"]
+        state["cash"] = "10"
+        state["orders"] = [{"id": "synthetic"}]
+        db.execute("UPDATE accounts SET state=? WHERE id=?", (json.dumps(state), account))
+        db.execute("INSERT INTO requests VALUES ('a', 'b', 'c', 'd')")
+    before = path.read_bytes()
+    result = paired_store_proof.replay_verified(
+        live, path, preflight_event_id=event_id, policy=POLICY
+    )
+    assert result["initialization_status"] == "unknown"
+    assert result["initialization_event_time_status"] == "receipt_recorded"
+    assert result["receipt_durability_status"] == "unknown"
+    assert result["current_identity_status"] == "matched_declared_protocol_identity"
+    assert result["current_view"]["accounts"][account]["cash"] == "10"
+    assert not result["execution_authorized"] and path.read_bytes() == before
+    with sqlite3.connect(path) as db:
+        state["initial_cash"] = "0"
+        db.execute("UPDATE accounts SET state=? WHERE id=?", (json.dumps(state), account))
+    with pytest.raises(ValueError):
+        paired_store_proof.replay_verified(live, path, preflight_event_id=event_id, policy=POLICY)
+    old = tmp_path / "old.sqlite"
+    paired_store.initialize(
+        old, protocol=content, protocol_event_id="old", protocol_event_sha256="a" * 64
+    )
+    with pytest.raises((ValueError, sqlite3.Error)):
+        paired_store_proof.replay_verified(live, old, preflight_event_id=event_id, policy=POLICY)
+    with sqlite3.connect(path) as db:
+        state["initial_cash"] = initial_cash
+        db.execute("UPDATE accounts SET state=? WHERE id=?", (json.dumps(state), account))
+    (live.ledger.root / (paired_store_proof._PROOFS + ".jsonl")).unlink()
+    with pytest.raises(ValueError, match="proof unavailable"):
+        paired_store_proof.replay_verified(live, path, preflight_event_id=event_id, policy=POLICY)
