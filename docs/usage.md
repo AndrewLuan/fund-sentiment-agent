@@ -1127,3 +1127,19 @@ Terra 运行子会话可在基线周期完成后登记一次交接计划。预�
 ```
 
 元数据使用已保存记录的 `method`、`status`、`url`、`parameters`、`completed_at` 和 `sha256` 字段。入口校验成功 GET、原件哈希及请求代码，输出 JSON；`position` 是零基页内位置，缺失链接与空字符串分别保留。代码关联为待核验候选，来源真实性、覆盖及公告份额适用性保持未知。
+
+### 离线核对证监会候选与公告原件
+
+`.venv/bin/python -m fund_research.csrc_candidate_review_cli --schema` 输出 JSON 输入结构。准备输入文件后执行：
+
+```sh
+.venv/bin/python -m fund_research.csrc_candidate_review_cli path/to/review-input.json
+```
+
+输入示例中的路径使用绝对路径，哈希替换为对应文件的 SHA256：
+
+```json
+{"manifest_args":{"capture":{"metadata":{"path":"/path/open.json","sha256":"<sha256>"},"body":{"path":"/path/open.body","sha256":"<sha256>"}},"query_code":"123456","target_share":{"fund_code":"654321","share_class":"I"},"mapping_evidence":[{"path":"/path/mapping.pdf","sha256":"<sha256>"}]},"position":0,"reviewed_at":"2026-11-18T12:00:00+08:00","announcement":{"file":{"path":"/path/announcement.pdf","sha256":"<sha256>"},"url":"https://example.org/announcement.pdf","observed_at":"2026-11-18T11:00:00+08:00","location":"page 1"},"share_location":"page 2","association":"调用方填写关联依据"}
+```
+
+入口输出声明、原件引用、人工审阅准备度和缺口；时间仅比较调用方声明的先后顺序，关联、份额适用性与覆盖保持待核验。结果输出至标准输出，入口不写账本。
