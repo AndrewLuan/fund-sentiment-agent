@@ -1113,3 +1113,7 @@ Terra 运行子会话可在基线周期完成后登记一次交接计划。预�
 ```
 
 `search-run` 输入可由 `prepare-web-capture` 生成；`raw.txt` 保存账本 `raw_response` 的完整 UTF-8 字节。独立调用分别登记；同一 SearchRun 和原件的重试复用已有记录。失败及迟到状态保留。摘要分别列出登记证据、来源文件当前状态和预测依赖；来源声明与证据语义由运行子会话核对。`historical_or_unknown` 表示计划与当前周期的关系未能确认为当前周期。正式预测和模拟建议仍使用已有 `forward-apply` 校验。交接命令只使用已有前向目录与账户，由原生 Terra 子会话决定工具调用。
+
+### 逐基金只读观察
+
+`fund-research forward-daily-observation 2026-11-19 --live-config config/forward.json` 按配置列出指定目标日的冻结基础预测和研究信号状态。逐条展示不同方法的预测，同一基金同一方法存在多条记录时标记冲突。分别展示账本记录的 late、按发布时间和期限计算的 derived_late 及二者一致性。快照 `hash_matches` 表示当前文件与记录的哈希一致。训练标签公司行为覆盖保持 `unknown`，专库证明显示 `not_connected`，结果的 `execution_authorized` 为 false。该入口使用既有前向账户和账本的只读会话；FileLock 会按需创建周期和账本锁文件。

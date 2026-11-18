@@ -450,6 +450,23 @@ def forward_trade_research(
         raise typer.Exit(code=1)
 
 
+@app.command("forward-daily-observation")
+@friendly_errors
+def forward_daily_observation(
+    ctx: typer.Context,
+    target_date: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """只读展示指定目标日各配置基金的冻结预测及信号状态。"""
+    from .trade_signal_supervision import observe_daily_predictions
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency"], read_only=True
+    ) as session:
+        result = observe_daily_predictions(session, target_date)
+    output(result)
+
+
 @app.command("forward-signal-supervision")
 @friendly_errors
 def forward_signal_supervision(

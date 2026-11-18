@@ -181,3 +181,123 @@ def supervise_live_signals(live_session, account_ids):
             return dict(
                 evaluation_mode="development_only", generated_at=now.isoformat(), signals=result
             )
+
+
+def observe_daily_predictions(live_session, target_date):
+    """只读展示配置基金的冻结预测及研究信号验证状态。"""
+    import hashlib
+    from datetime import date
+
+    from .models import Forecast
+
+    target = date.fromisoformat(target_date).isoformat()
+    with live_session.lock, live_session.ledger.lock:
+        now = _instant(live_session.clock())
+        predictions = live_session.ledger.records("predictions")
+        try:
+            signals = trade_forward_signals._records(live_session.ledger, now)
+            signal_error = None
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            signals = []
+            signal_error = f"{type(exc).__name__}: {exc}"
+        rows = []
+        for code in live_session.funds:
+            matches = [
+                p
+                for p in predictions
+                if p.get("fund_code") == code
+                and p.get("target_nav_date") == target
+                and p.get("mode") == "forward"
+            ]
+            row = dict(
+                fund_code=code,
+                prediction_status="missing" if not matches else "recorded",
+                predictions=[],
+                paired_store_proof="not_connected",
+            )
+            identities = [(p.get("method_id"), p.get("prediction_id")) for p in matches]
+            method_counts = {
+                p.get("method_id"): sum(q.get("method_id") == p.get("method_id") for q in matches)
+                for p in matches
+            }
+            for raw in matches:
+                item = dict(
+                    prediction_status="recorded",
+                    signal_status="unknown",
+                    signal=None,
+                    training_label_coverage="unknown",
+                )
+                try:
+                    forecast = Forecast.model_validate(raw)
+                    if (
+                        method_counts[forecast.method_id] > 1
+                        or identities.count((forecast.method_id, forecast.prediction_id)) > 1
+                    ):
+                        item["prediction_status"] = "conflict"
+                    snapshot = (
+                        live_session.ledger.root
+                        / "snapshots"
+                        / (forecast.data_snapshot_sha256 + ".csv")
+                    )
+                    try:
+                        source_status = (
+                            "hash_matches"
+                            if hashlib.sha256(snapshot.read_bytes()).hexdigest()
+                            == forecast.data_snapshot_sha256
+                            else "hash_mismatch"
+                        )
+                    except OSError:
+                        source_status = "unknown"
+                    item.update(
+                        prediction_id=forecast.prediction_id,
+                        method_id=forecast.method_id,
+                        evidence_ids=forecast.evidence_ids,
+                        sentiment_snapshot_ids=forecast.sentiment_snapshot_ids,
+                        p_up=forecast.p_up,
+                        information_cutoff=forecast.information_cutoff.isoformat(),
+                        deadline=forecast.deadline.isoformat(),
+                        issued_at=forecast.issued_at.isoformat(),
+                        late=forecast.late,
+                        derived_late=forecast.issued_at > forecast.deadline,
+                        late_consistency=(
+                            "consistent"
+                            if forecast.late == (forecast.issued_at > forecast.deadline)
+                            else "conflict"
+                        ),
+                        data_snapshot_sha256=forecast.data_snapshot_sha256,
+                        source_status=source_status,
+                    )
+                    found = [
+                        s
+                        for s in signals
+                        if s["identity"]["prediction_id"] == forecast.prediction_id
+                    ]
+                    if len(found) > 1:
+                        item["signal_status"] = "conflict"
+                    elif found:
+                        signal = found[0]
+                        item["signal_status"] = "recorded"
+                        item["signal"] = dict(
+                            signal_id=signal["signal_id"],
+                            net_profit_probability=signal["result"]["net_profit_probability"],
+                            timing_verification=signal["timing_verification"],
+                            baseline_verification=signal["baseline_verification"],
+                        )
+                except (ValueError, KeyError, TypeError) as exc:
+                    item["prediction_status"] = "invalid"
+                    item["reason"] = str(exc)
+                if signal_error:
+                    item["signal_reason"] = signal_error
+                row["predictions"].append(item)
+            if any(p["prediction_status"] == "conflict" for p in row["predictions"]):
+                row["prediction_status"] = "conflict"
+            rows.append(row)
+        finished = _instant(live_session.clock())
+        if finished < now:
+            raise ValueError("observation clock moved backwards")
+        return dict(
+            target_nav_date=target,
+            observed_at=finished.isoformat(),
+            execution_authorized=False,
+            funds=rows,
+        )
