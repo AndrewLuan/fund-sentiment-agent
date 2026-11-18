@@ -1157,3 +1157,17 @@ uv run fund-research forecast-research-feedback 2026-11-18T15:00:00+08:00
 ```
 
 参数为显式带时区的 `as-of`。报告按账本声明时间选择预测和结算版本，历史持久化时间为 `unknown`；同一声明时间的结算按 JSONL 追加顺序选择。结算版本链出现声明时间回拨时，该案例的时间顺序标为 `unknown`，结算保持待核验。入口只读，并检查完整版本链；未来版本存在断链或其他链损坏时也会拒绝报告。零涨跌归为 `not_up`，同时在汇总中单列。
+
+### 审计实验标签时间
+
+```bash
+uv run fund-research audit-label-times data/label-times.csv \
+  2026-11-18T14:00:00+08:00 2026-11-19T18:00:00+08:00 \
+  --n-splits 3 --test-fraction 0.2
+```
+
+三个位置参数依次为样本 CSV、模型选择截止 `selection_cutoff` 和评价时点 `as_of`，时间须带时区。CSV 包含 `sample_id`、`fund_code`、`base_nav_date`、`target_nav_date`、`prediction_cutoff`、`label_observed_at`、`label_recorded_at`。基金代码按字符串读取；样本身份和基金日期组合须唯一。预测截止的上海日期须处于基准日至目标日前；选择截止须不早于开发预测截止，且不晚于最早测试预测截止。
+
+报告按基准日期分组，沿用开发折、间隔和跨界清除口径。每折训练标签以该折最早验证预测截止审计；验证标签及最终拟合候选标签以选择截止审计。输出保留纳入样本、排除样本和原因，并记录 CSV 字节哈希。观察与登记时间均为调用者声明，`as_of` 也是调用者声明；历史持久化及实际公布时刻待独立核验。该入口只审计，不执行拟合，报告不能单独证明训练过程满足时间约束。
+
+Python 函数 `versioned_nav_folds.build_versioned_folds` 是独立离线构造器：它按声明截止选择净值版本，分别生成开发折、最终拟合候选与测试样本，并保留版本身份及输入哈希。输出 `training_authorized=false`；它尚未接入拟合，来源真实性、历史持久化和净值日历完整性保持未知。

@@ -1450,6 +1450,31 @@ def experiment(
     save_experiment_result(store, result)
 
 
+@app.command("audit-label-times")
+@friendly_errors
+def audit_label_times_cli(
+    samples: Path,
+    selection_cutoff: str,
+    as_of: str,
+    n_splits: Annotated[int, typer.Option(min=2)] = 3,
+    test_fraction: Annotated[float, typer.Option(min=0.01, max=0.49)] = 0.2,
+):
+    """只读审计各开发折训练标签的声明可用时间。"""
+    from .label_time_audit import audit_label_times
+
+    payload = samples.read_bytes()
+    frame = pd.read_csv(BytesIO(payload), dtype={"sample_id": str, "fund_code": str})
+    result = audit_label_times(
+        frame,
+        selection_cutoff=selection_cutoff,
+        as_of=as_of,
+        n_splits=n_splits,
+        test_fraction=test_fraction,
+    )
+    result["input_sha256"] = sha256(payload).hexdigest()
+    output(result)
+
+
 @app.command()
 @friendly_errors
 def compare(
