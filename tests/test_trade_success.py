@@ -11,6 +11,41 @@ from fund_research.paper import PaperStore
 from fund_research.trade_success import audit_batches, summarize
 
 
+def test_waiting_nav_holding_and_payment_classification(tmp_path):
+    now = [datetime(2026, 11, 3, 12, tzinfo=timezone.utc)]
+    store = PaperStore(tmp_path / "stages.db", lambda: now[0])
+    store.create_account("a", "a", 100)
+    rules = dict(
+        calendar="XSHG",
+        purchase_fee_rate="0",
+        redemption_fee_bands=[dict(fee_rate="0")],
+        confirmation_sessions=1,
+        redemption_available_sessions=1,
+        redemption_payment_sessions=1,
+    )
+    store.submit_order("a", "buy", "f", "buy", "2026-11-04", rules, amount="100")
+
+    def check(expected):
+        with store._connect() as db:
+            state = store._load(db, "a")
+        audit = audit_batches("a", [], state)
+        assert [batch["status"] for batch in audit["batches"]] == [expected]
+        assert audit["summary"]["unresolved"] == 0
+
+    check("holding")  # 买入净值尚未公布。
+    now[0] = datetime(2026, 11, 5, 12, tzinfo=timezone.utc)
+    buy_nav = dict(fund_code="f", nav_date="2026-11-04", nav="1", observed_at=now[0].isoformat())
+    store.advance([buy_nav])
+    check("holding")
+    store.submit_order("a", "sell", "f", "sell", "2026-11-06", rules, units="100")
+    now[0] = datetime(2026, 11, 6, 12, tzinfo=timezone.utc)
+    store.advance([buy_nav])
+    check("holding")  # 赎回净值尚未公布。
+    sell_nav = dict(fund_code="f", nav_date="2026-11-06", nav="1", observed_at=now[0].isoformat())
+    store.advance([buy_nav, sell_nav])
+    check("pending_payment")
+
+
 @pytest.mark.parametrize("winners", [10, 11, 20])
 def test_record_validation_and_threshold(tmp_path, winners):
     now = [datetime(2026, 11, 3, 12, tzinfo=timezone.utc)]
