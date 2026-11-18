@@ -125,7 +125,10 @@ def _sync_receipt_file(session):
         os.fsync(fd)
         after = os.fstat(fd)
         current = os.lstat(path)
-        identity = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+        def identity(st):
+            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
         if identity(before) != identity(after) or identity(after) != identity(current):
             raise ValueError("receipt file changed")
         return identity(after)
@@ -200,7 +203,12 @@ def initialize_verified(session, path, *, preflight_event_id, policy):
             receipt_identity = _sync_receipt_file(session)
             protocol_store._sync_ledger_directory(session.ledger)
             receipt_stat = os.lstat(receipt_path)
-            if (receipt_stat.st_dev, receipt_stat.st_ino, receipt_stat.st_size, receipt_stat.st_mtime_ns) != receipt_identity:
+            if (
+                receipt_stat.st_dev,
+                receipt_stat.st_ino,
+                receipt_stat.st_size,
+                receipt_stat.st_mtime_ns,
+            ) != receipt_identity:
                 raise ValueError("receipt file changed")
             check_ledger()
             check_parent()

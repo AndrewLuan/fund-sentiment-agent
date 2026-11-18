@@ -177,7 +177,9 @@ def test_receipt_directory_sync_failure_requires_successful_retry(rig, monkeypat
             raise OSError("receipt directory sync failed")
         return original(target)
 
-    monkeypatch.setattr(paired_store_proof.protocol_store, "_sync_ledger_directory", fail_after_receipt)
+    monkeypatch.setattr(
+        paired_store_proof.protocol_store, "_sync_ledger_directory", fail_after_receipt
+    )
     with pytest.raises(OSError, match="receipt directory sync failed"):
         run(live, path, event_id)
     with pytest.raises(OSError, match="receipt directory sync failed"):
@@ -201,7 +203,9 @@ def test_receipt_sync_may_finish_after_start(rig, monkeypatch, tmp_path):
     monkeypatch.setattr(paired_store_proof.protocol_store, "_sync_ledger_directory", crossing)
     result = run(live, path, event_id)
     assert result["created"] and not result["execution_authorized"]
-    assert datetime.fromisoformat(result["proof"]["observed_at"]) < datetime.fromisoformat(content["start_at"])
+    assert datetime.fromisoformat(result["proof"]["observed_at"]) < datetime.fromisoformat(
+        content["start_at"]
+    )
 
 
 def test_receipt_fsync_failure_must_be_retried(rig, monkeypatch, tmp_path):
