@@ -603,3 +603,132 @@ def test_snapshot_annotation_membership_and_integrity(context, include_second):
     ledger_file.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records))
     with pytest.raises(ValueError, match="哈希"):
         store.compare_collection_forecast(review.review_id, prediction.prediction_id)
+
+
+def test_strict_non_ascii_url_equivalence():
+    from fund_research.collection_review import _same_encoded_path
+
+    encoded = "https://example.org/%E5%9F%BA%E9%87%91?q=1#part"
+    assert _same_encoded_path(encoded, "https://example.org/基金?q=1#part")
+    for other in (
+        "https://other.org/基金?q=1#part",
+        "http://example.org/基金?q=1#part",
+        "HTTPS://example.org/基金?q=1#part",
+        "https://example.org/基金?q=2#part",
+        "https://example.org/基金?q=1#other",
+    ):
+        assert not _same_encoded_path(encoded, other)
+    for encoded_path, plain in (
+        ("%2F", "/"),
+        ("%2E", "."),
+        ("%3F", "?"),
+        ("%FF", "�"),
+        ("%25E5%259F%25BA", "基"),
+    ):
+        assert not _same_encoded_path(
+            "https://example.org/" + encoded_path, "https://example.org/" + plain
+        )
+
+
+def test_encoded_url_review_full_chain_and_legacy_replay(context):
+    from fund_research.collection_review import CollectionReview
+
+    store, clock, plan, _, _, runs, _, _ = context
+    encoded = "https://example.org/%E5%9F%BA%E9%87%91?q=1"
+    search = store.add_search_run(
+        SearchRunInput(
+            provider="test",
+            query="市场观点",
+            method_id=plan.collection_method_id,
+            started_at=clock[0],
+            completed_at=clock[0],
+            outcome="completed",
+            results=[{"url": encoded, "title": "发现"}],
+            raw_response="合成搜索",
+        )
+    )
+    paired = [search, runs[1]]
+    method = next(x["method_id"] for x in store.records("methods") if x["name"] == "annotation")
+
+    def make_view(page_url):
+        capture = {
+            "started_at": clock[0].isoformat(),
+            "completed_at": clock[0].isoformat(),
+            "parameters": {"open": [{"ref_id": encoded}]},
+            "result": f"页面 ({page_url})\n\ue200cite\ue202sample\ue201 [wordlim: 200]\nL0: 我考虑买入",
+        }
+        page = store.add_search_run(
+            SearchRunInput.model_validate(
+                prepare_web_capture(
+                    capture, outcome="completed", method_id=plan.collection_method_id
+                )["search_run"]
+            )
+        )
+        draft = prepare_web_evidence_draft(
+            capture,
+            store,
+            str(page.search_run_id),
+            source_index=0,
+            start_line=0,
+            end_line=1,
+            related_funds=["003096"],
+        )
+        source = store.add_evidence(EvidenceInput.model_validate(draft["evidence"]))
+        label = store.add_annotation(
+            AnnotationInput(
+                evidence_id=source.evidence_id,
+                fund_code="003096",
+                method_id=method,
+                polarity=0.4,
+                panic_level=None,
+                relevance=0.5,
+                rationale="合成",
+            )
+        )
+        declaration = {
+            "discovery_url": encoded,
+            "open_url": encoded,
+            "page_url": page_url,
+            "reason": "url_equivalent",
+        }
+        return {
+            "annotation_id": label.annotation_id,
+            "relation_kind": "direct",
+            "relation_evidence_id": source.evidence_id,
+            "relation_reason": "合成",
+            "quote": "考虑买入",
+            "opened_page": {
+                "discovery_slot": "a",
+                "discovery_result_index": 0,
+                "source_index": 0,
+                "start_line": 0,
+                "end_line": 1,
+                "url_equivalence": declaration,
+            },
+        }
+
+    view = make_view("https://example.org/基金?q=1")
+    missing = json.loads(json.dumps(view))
+    del missing["opened_page"]["url_equivalence"]
+    with pytest.raises(ValueError, match="编码等价"):
+        store.add_collection_review(request(plan, paired, views=[missing], indices=(0,)))
+    review = store.add_collection_review(request(plan, paired, views=[view], indices=(0,)))
+    stored = next(
+        r for r in store.records("collection_reviews") if r["review_id"] == str(review.review_id)
+    )
+    assert (
+        stored["views"][0]["opened_page"]["url_equivalence"]
+        == view["opened_page"]["url_equivalence"]
+    )
+    assert CollectionReview.model_validate(stored).review_id == review.review_id
+    legacy_view = json.loads(json.dumps(stored))
+    del legacy_view["views"][0]["opened_page"]["url_equivalence"]
+    assert CollectionReview.model_validate(legacy_view).views[0].opened_page.url_equivalence is None
+    for url in ("https://example.org/%2F基金?q=1", "https://example.org/基金?q=2"):
+        with pytest.raises(ValueError, match="编码等价"):
+            store.add_collection_review(request(plan, paired, views=[make_view(url)], indices=(0,)))
+    legacy = store.add_collection_review(request(plan, runs))
+    raw = next(
+        r for r in store.records("collection_reviews") if r["review_id"] == str(legacy.review_id)
+    )
+    assert CollectionReview.model_validate(raw).review_id == legacy.review_id

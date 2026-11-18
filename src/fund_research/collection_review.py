@@ -8,8 +8,9 @@ register_collection_review 检查来源、引用和时序并追加不可变记�
 规定范围完成无观点、范围不完整；coverage_complete 独立标示有观点时的缺口。
 _matches_query 兼容网页草稿的完整参数 JSON 与单条查询文本；多查询返回只按完整
 参数字符串整体匹配，不推断结果属于哪条查询。检索须在评价计划开始之后发生。
-OpenedPageLink 显式连接已审阅搜索位置与独立页面证据；单次直接打开相同 URL 时，
-复用 prepare_web_evidence_draft 核验页面原串、来源映射和编号摘录，不改写来源身份。
+OpenedPageLink 显式连接已审阅搜索位置与独立页面证据；单次直接打开发现 URL，
+可显式声明非 ASCII UTF-8 路径编码等价并保留三个 URL，复用
+prepare_web_evidence_draft 核验页面原串、来源映射和编号摘录。
 _audit_search_capture 对已知网页搜索封装复用 prepare_web_capture 比较完整清单；
 无法解释或不一致时不标记范围完成，其他提供方单列自报状态。
 compare_collection_forecast 只读检查指定前向预测与计划、审阅及截止的记录关系；
@@ -23,9 +24,11 @@ CLI 调用本模块。不联网、不训练、不预测、不断言网页真实�
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 from hashlib import sha256
 from typing import TYPE_CHECKING, Annotated, Literal, Self
+from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, Field, StrictBool, StrictInt, TypeAdapter, model_validator
@@ -99,7 +102,15 @@ class ReviewedSlot(Record):
         return self
 
 
+class UrlEquivalence(Record):
+    discovery_url: Nonempty
+    open_url: Nonempty
+    page_url: Nonempty
+    reason: Literal["url_equivalent"]
+
+
 class OpenedPageLink(Record):
+    url_equivalence: UrlEquivalence | None = None
     discovery_slot: Nonempty
     discovery_result_index: Annotated[StrictInt, Field(ge=0)]
     source_index: Annotated[StrictInt, Field(ge=0)]
@@ -233,6 +244,32 @@ def _audit_search_capture(run: SearchRun) -> str:
         return "unverifiable"
 
 
+def _same_encoded_path(left: str, right: str) -> bool:
+    """只比较非 ASCII UTF-8 路径编码；保留所有其他 URL 组件的字节身份。"""
+    try:
+        if left.partition(":")[0] != right.partition(":")[0]:
+            return False
+        a, b = urlsplit(left), urlsplit(right)
+        if (a.scheme, a.netloc, a.query, a.fragment) != (b.scheme, b.netloc, b.query, b.fragment):
+            return False
+        if a.path == b.path:
+            return True
+
+        def decode(path):
+            for part in re.findall(r"(?:%[0-9a-fA-F]{2})+", path):
+                raw = bytes.fromhex(part.replace("%", ""))
+                if any(byte < 128 for byte in raw):
+                    raise ValueError("encoded ASCII is not equivalent")
+                raw.decode("utf-8", errors="strict")
+            if re.search(r"%(?![0-9a-fA-F]{2})", path):
+                raise ValueError("invalid percent encoding")
+            return unquote(path, encoding="utf-8", errors="strict")
+
+        return decode(a.path) == decode(b.path)
+    except (ValueError, UnicodeError):
+        return False
+
+
 def _verify_opened_page(store, view, source, selections, runs, now, collection_method_id) -> None:
     """核对明确的搜索位置到单次直接打开的页面摘录，不推断重定向或引用 ID。"""
     from .web_capture import prepare_web_evidence_draft
@@ -258,9 +295,30 @@ def _verify_opened_page(store, view, source, selections, runs, now, collection_m
         or len(opens) != 1
         or not isinstance(opens[0], dict)
         or opens[0].get("ref_id") != expected_url
-        or str(source.url) != expected_url
     ):
         raise ValueError("页面必须以发现结果的相同 URL 单独直接打开")
+    from .web_response import inspect_web_response
+
+    if page.raw_response is None:
+        raise ValueError("页面原始返回缺失")
+    inspected = inspect_web_response(
+        page.raw_response, body_text_citation_offsets=link.body_text_citation_offsets or None
+    )
+    if link.source_index >= len(inspected["sources"]):
+        raise ValueError("页面来源位置不存在")
+    original_page_url = inspected["sources"][link.source_index]["url"]
+    declaration = link.url_equivalence
+    if original_page_url != expected_url:
+        if (
+            declaration is None
+            or declaration.discovery_url != expected_url
+            or declaration.open_url != opens[0]["ref_id"]
+            or declaration.page_url != original_page_url
+            or not _same_encoded_path(expected_url, original_page_url)
+        ):
+            raise ValueError("页面 URL 编码等价声明无效")
+    elif declaration is not None:
+        raise ValueError("相同 URL 无需编码等价声明")
     if page.started_at < search.completed_at or page.recorded_at > now or page.raw_response is None:
         raise ValueError("页面调用时间或原始返回无效")
     capture = {
