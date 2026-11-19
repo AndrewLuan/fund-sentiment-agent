@@ -13,6 +13,8 @@ forward-provisional-alert-refresh/ack 分别持久化暂定门槛观察及确认
 事件交接保留用户送达状态未知，由外部运行会话按实际投递结果决定何时确认。
 forward-provisional-trade-research 归档暂定案例并运行非 LLM 开发折评价，
 保留样本质量、时间隔离和独立案例版本；账户余额与模拟订单由其他入口维护。
+forward-provisional-select 根据已保存研究重算候选并输出暂定选择，目标为已结清
+模拟买入的最终净盈利概率，选择结果供后续未来观察与评估使用。
 forward-trade-research 在现有前向账本中冻结可信交易案例并运行离线开发折，
 该入口注入只读账户访问器，禁止在预检后创建或改写账户库。
 只写案例和研究归档，不取数或提交订单；数据不足保留状态。
@@ -671,6 +673,27 @@ def forward_provisional_trade_research(
     output(result)
     if result["status"] in {"failed", "partial", "stale"}:
         raise typer.Exit(code=1)
+
+
+@app.command("forward-provisional-select")
+@friendly_errors
+def forward_provisional_select(
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Option("--run-id")] = ...,
+    policy_file: Annotated[Path, typer.Option("--policy-file")] = Path(
+        "config/trade-candidate-development-policy.json"
+    ),
+    live_config: Path = Path("config/forward.json"),
+):
+    """重算暂定交易收益候选并返回开发选择。"""
+    from .provisional_candidate_selection import plan_provisional_candidate
+
+    policy = json.loads(policy_file.read_bytes())
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = plan_provisional_candidate(session, run_id, policy)
+    output(result)
 
 
 @app.command("forward-daily-observation")

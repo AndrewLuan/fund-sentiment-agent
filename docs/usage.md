@@ -1065,6 +1065,14 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 
 入口保存案例版本、标签写后时间、输入和环境指纹、逐折评价与暂定标签质量。持仓区间从买入执行日开始；训练完成后重验账户和案例版本。`insufficient_data` 表示暂时缺少足够样本；`failed`、`partial` 和 `stale` 返回非零状态。研究结果用于开发候选评价，正式策略切换另行接线。
 
+研究状态为 `completed` 后，可使用返回的 `run_id` 按开发策略选择候选：
+
+```bash
+.venv/bin/fund-research forward-provisional-select --run-id <研究运行ID> --live-config config/forward.json
+```
+
+该命令复用 `config/trade-candidate-development-policy.json`，重建输入及开发折，重算候选并与同案例日期等权频率基线比较。结果目标是已结清且收益非零的模拟买入最终净盈利概率；选择结果用于未来观察，独立于次日净值涨跌预测和账户交易胜率。
+
 ```bash
 uv run fund-research forward-signal-supervision --account frequency --account sentiment
 ```
