@@ -2,8 +2,12 @@
 
 register_forward_method 固化计算源码；issue_frequency 使用显式基金、目标日、截止
 和快照登记预测，在独立批次锁内复用已有记录；settle_previous 使用新行情结算旧预测。
+settle_previous_registered 显式接收逐基金登记身份，以固定批次请求键调用带来源绑定的
+结算入口；该新入口尚需前向运行编排显式接入，不把调用者批次名认证为来源证明。
 追加预测前复用同一方法定义核对当前磁盘源码，部分批次同时核对快照、截止和期限。
 完整批次返回原记录；源码比较描述磁盘文件的一致性。
+本文件或 ledger.py 源码变化会产生新频率方法身份；旧未完成批次须保持旧方法及源码，
+不能以新源码补写；已完成批次继续返回原预测。
 可选 reject_late 在逐条追加时要求账本核对固定截止，供 live 周期防止跨截止登记。
 调用者提供独立的 Ledger 根目录及真实获取时间，负责选择目标日和取得净值。本模块
 不联网、不推断估值日历、不生成舆情判断；批次失败可能留下已成功登记的记录，重试复用。
@@ -168,3 +172,55 @@ def settle_previous(
             and date.fromisoformat(x["target_nav_date"]) < before_target_date
             and x["fund_code"] in available
         ]
+
+
+def settle_previous_registered(
+    ledger: Ledger,
+    registrations: dict[str, str],
+    *,
+    batch_id: str,
+    before_target_date: date,
+) -> list[dict]:
+    """按基金登记结算；批次名仅作为调用者的稳定重试身份。"""
+    if (
+        not isinstance(registrations, dict)
+        or any(
+            not isinstance(code, str)
+            or len(code) != 6
+            or not code.isascii()
+            or not code.isdecimal()
+            or not isinstance(registration, str)
+            or len(registration) != 64
+            or any(c not in "0123456789abcdef" for c in registration)
+            for code, registration in registrations.items()
+        )
+        or not isinstance(batch_id, str)
+        or not batch_id.strip()
+        or batch_id != batch_id.strip()
+        or not isinstance(before_target_date, date)
+        or isinstance(before_target_date, datetime)
+    ):
+        raise ValueError("invalid registered settlement batch")
+    with FileLock(str(ledger.root / "forward-batch.lock")):
+        results = []
+        for row in ledger.records("predictions"):
+            code = row["fund_code"]
+            if (
+                row["mode"] != "forward"
+                or date.fromisoformat(row["target_nav_date"]) >= before_target_date
+                or code not in registrations
+            ):
+                continue
+            request = json.dumps(
+                [batch_id, row["prediction_id"]],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            results.append(
+                ledger.settle_registered(
+                    row["prediction_id"],
+                    registrations[code],
+                    request_id=sha256(request).hexdigest(),
+                )
+            )
+        return results

@@ -8,8 +8,8 @@ _orders 先为整轮策略预测保存买入、卖出或持有意图，再记录
 结果记录之间发生中断时使用原请求键恢复，不补造未发生的订单。买入持有账户保留原流程。
 refresh 先在本地恢复建议关联，再请求行情，因此取数失败也能报告已提交或过期状态。
 截止后刷新逐条记录已冻结建议的影子未执行诊断；该过程不创建影子场景或订单。
-未完成基线周期在刷新或归档前，按冻结行情和方法核验已保存预测并补登记建议；
-登记时间是真实恢复时间，截止后的建议只标记受阻，不生成订单。
+已认证的未完成基线周期在刷新或归档前，按冻结行情和方法核验已保存预测并补登记建议；
+旧周期保持只读，登记时间是真实恢复时间，截止后的建议只标记受阻，不生成订单。
 舆情申请必须引用该轮基线冻结的行情快照；不同输入在创建应用记录和订单前拒绝。
 显式绑定有界策略的新方法通过context_adjustment核验实际周期基线、调整和概率，
 校验完成后再创建应用记录；命名有界候选的新交接须绑定策略，其它方法保留通用入口。
@@ -24,6 +24,8 @@ refresh 逐基金保存实际行情批次及版本交接，部分成功只推进
 交易日历仅用于本次明确配置的境内基金，基金暂停日仍须配置。历史研究目录不改写。
 每个公开写入入口持同一个运行锁，失败不自动重试；模拟引擎另用SQLite事务幂等。
 cycle-latest 冻结行情、日期、截止及方法；基线准备完成后才允许应用舆情。
+新周期在写入 preparing 清单后登记不可变周期证明，再生成预测、建议及订单；
+恢复、申请和过期归档分别核验证明，旧周期仅保留原有恢复流程与未认证状态。
 同目标日重试复用冻结上下文；write_report 从 applications 与账本预测派生周期状态，
 记录缺失、未完成或身份冲突，不把创建时的 sentiment_status 当作当前结果。
 apply_sentiment 的单基金入口逐项冻结同一周期的方法、预测及处理状态；清单与 SQLite
@@ -47,6 +49,7 @@ from decimal import Decimal, localcontext
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
@@ -77,6 +80,14 @@ ACCOUNT_NAMES = {
     "frequency": "上涨频率基线",
     "buy_hold": "等额买入持有",
 }
+
+
+class CycleRegistrationError(ValueError):
+    """周期登记缺失、未完成或与冻结上下文冲突。"""
+
+
+class CycleRegistrationIncomplete(CycleRegistrationError):
+    """周期登记尚缺完成证明，可继续维护已有订单。"""
 
 
 class LiveFund(Record):
@@ -423,13 +434,17 @@ class LiveSession:
             self._shadow_error = None
             self._daily_errors = []
             supervision_context = None
+            recovery_error = None
             history = None
             batch = None
             unavailable = set(self.funds)
             self.initialize()
             try:
                 self.paper.reconcile_advices()
-                self._recover_preparing_intents()
+                try:
+                    self._recover_preparing_intents()
+                except CycleRegistrationError as exc:
+                    recovery_error = f"准备周期登记未知：{exc}"
                 self._recover_existing_shadow_associations()
                 self._record_expired_shadow_advice()
                 history, sources, failures, batch = self._capture_refresh_history()
@@ -465,9 +480,12 @@ class LiveSession:
                     history,
                     before_target_date=self.clock().astimezone(SHANGHAI).date() + timedelta(days=1),
                 )
-                if supervision_context is not None and failures:
+                if supervision_context is not None and failures and not recovery_error:
                     supervision_context["partial_market"] = True
-                error = f"本轮部分基金净值不可用：{failures}" if failures else None
+                errors = [f"本轮部分基金净值不可用：{failures}"] if failures else []
+                if recovery_error:
+                    errors.append(recovery_error)
+                error = "；".join(errors) or None
                 return self.write_report(
                     history,
                     error=error,
@@ -498,6 +516,105 @@ class LiveSession:
             ),
             self.clock(),
         )
+
+    def _write_cycle(self, path, cycle):
+        """原子保存周期并同步目录，在登记证明前保留可重建上下文。"""
+        from .paired_portfolio_protocol import _pinned_root, _sync_ledger_directory
+
+        root = SimpleNamespace(root=self.root.absolute())
+        with _pinned_root(root) as check_root:
+            atomic_json(path, cycle)
+            check_root()
+            _sync_ledger_directory(root)
+            check_root()
+
+    @staticmethod
+    def _cycle_registry_context(cycle):
+        from .forward_cycle_registry import CycleContext
+
+        return CycleContext.model_validate(
+            dict(
+                base_nav_date=cycle["base_nav_date"],
+                target_nav_date=cycle["target_nav_date"],
+                deadline=cycle["deadline"],
+                information_cutoff=cycle["information_cutoff"],
+                snapshot_path=cycle["snapshot"],
+                snapshot_sha256=cycle["snapshot_sha256"],
+                method_id=cycle["frequency_method_id"],
+                funds=cycle["fund_rules"],
+                thresholds=cycle["strategy_thresholds"],
+            )
+        ).model_dump(mode="json")
+
+    def _cycle_registry_gate(self, cycle, *, register=False):
+        """核对周期证明、主账户身份和预测时序；旧周期保持未认证。"""
+        import stat
+
+        from . import forward_cycle_registry as registry
+        from .models import Forecast
+        from .paired_portfolio_protocol import _digest
+
+        try:
+            current = registry.cycle_registration_status(self.ledger, cycle["target_nav_date"])
+            marker = cycle.get("registry")
+            if marker is None:
+                if current["status"] != "absent":
+                    raise ValueError("已有周期登记但清单缺少登记标记")
+                return {"status": "legacy_unverified", "timing": "unknown"}
+            if (
+                not isinstance(marker, dict)
+                or set(marker) != {"schema", "cycle_id"}
+                or marker["schema"] != "forward_cycle_registry_v1"
+            ):
+                raise ValueError("周期登记标记无效")
+            context = self._cycle_registry_context(cycle)
+            cycle_id = _digest(context)
+            if marker["cycle_id"] != cycle_id:
+                raise ValueError("周期登记身份与清单不一致")
+            if current["status"] != "absent" and current["cycle_id"] != cycle_id:
+                raise ValueError("目标日已有不同周期登记")
+            if current["status"] != "complete":
+                if not register:
+                    raise CycleRegistrationIncomplete("周期登记证明尚未完成")
+                proof = registry.freeze_cycle(self.ledger, self.paper, context)
+            else:
+                proof = registry.read_cycle(self.ledger, cycle_id)
+            if proof["cycle_id"] != cycle_id or proof["context"] != context:
+                raise ValueError("周期登记内容与清单不一致")
+            paper_path = Path(self.paper.path).absolute()
+            info = os.lstat(paper_path)
+            guard = proof["event"]["guard"]
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or paper_path.resolve(strict=True) != paper_path
+                or guard["paper_path"] != str(paper_path)
+                or (guard["paper_dev"], guard["paper_ino"]) != (info.st_dev, info.st_ino)
+                or not set(ACCOUNT_NAMES) <= set(guard["account_ids"])
+            ):
+                raise ValueError("周期登记账户范围或数据库身份不一致")
+            completed = _instant(proof["proof"]["completed_at"])
+            predictions = [
+                Forecast.model_validate(row)
+                for row in self.ledger.records("predictions")
+                if row.get("mode") == "forward"
+                and row.get("target_nav_date") == cycle["target_nav_date"]
+                and row.get("fund_code") in self.funds
+            ]
+            if any(_instant(p.issued_at) < completed for p in predictions):
+                raise ValueError("预测时间早于周期登记完成")
+            equal_time = any(_instant(p.issued_at) == completed for p in predictions)
+            return {
+                "status": "complete",
+                "cycle_id": cycle_id,
+                "proof_completed_at": completed.isoformat(),
+                "timing": "same_instant_unverified" if equal_time else "strict_or_pending",
+            }
+        except CycleRegistrationIncomplete:
+            raise
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            if "method identity" in str(exc):
+                raise CycleRegistrationError(f"方法内容哈希或信息截止不一致：{exc}") from exc
+            raise CycleRegistrationError(str(exc)) from exc
 
     def _baseline_predictions(self, cycle, digest):
         """核对已完成基线与冻结周期，缺失或冲突时拒绝复用。"""
@@ -595,7 +712,12 @@ class LiveSession:
         saved = self._check_partial_baseline(cycle, sha256(path.read_bytes()).hexdigest())
         if (self.root / "applications" / f"{old_target}.json").exists():
             raise ValueError("基线未完成周期存在舆情应用记录")
-        self._record_strategy_intents("frequency", saved, old_target, deadline)
+        try:
+            registration = self._cycle_registry_gate(cycle)
+        except CycleRegistrationError as exc:
+            registration = {"status": "unknown", "error": str(exc)}
+        if registration["status"] == "complete":
+            self._record_strategy_intents("frequency", saved, old_target, deadline)
         archive = self.root / "cycles" / f"{old_target}.json"
         archive.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -612,26 +734,58 @@ class LiveSession:
             "deadline": cycle["deadline"],
             "archived_at": self.clock().isoformat(),
             "reason": "baseline_preparation_expired",
+            "registry": registration,
         }
 
     def _recover_preparing_intents(self):
-        """恢复硬中断前已保存的部分基线预测，不创建预测或订单。"""
+        """核验当前周期并恢复已认证准备周期的建议，不创建预测或订单。"""
         path = self.root / "cycle-latest.json"
         if not path.exists():
             return
-        cycle = json.loads(path.read_bytes())
-        if cycle.get("baseline_status", "ready") != "preparing":
-            return
-        if (self.root / "applications" / f"{cycle['target_nav_date']}.json").exists():
-            raise ValueError("基线准备中存在舆情应用记录")
-        snapshot, _ = self._cycle_history(cycle)
-        predictions = self._check_partial_baseline(cycle, sha256(snapshot.read_bytes()).hexdigest())
-        self._record_strategy_intents(
-            "frequency",
-            predictions,
-            date.fromisoformat(cycle["target_nav_date"]),
-            datetime.fromisoformat(cycle["deadline"]),
-        )
+        try:
+            cycle = json.loads(path.read_bytes())
+            required = (
+                "generated_at",
+                "base_nav_date",
+                "target_nav_date",
+                "snapshot",
+                "deadline",
+                "frequency_method_id",
+            )
+            if not isinstance(cycle, dict) or any(
+                not isinstance(cycle.get(key), str) or not cycle[key].strip() for key in required
+            ):
+                raise CycleRegistrationError("周期必要字段缺失或无效")
+            if date.fromisoformat(cycle["base_nav_date"]) >= date.fromisoformat(
+                cycle["target_nav_date"]
+            ):
+                raise CycleRegistrationError("周期目标日期无效")
+            _instant(cycle["generated_at"])
+            _instant(cycle["deadline"])
+            baseline_status = cycle.get("baseline_status", "ready")
+            if baseline_status not in ("preparing", "ready"):
+                raise CycleRegistrationError("周期基线状态无效")
+            registration = self._cycle_registry_gate(cycle)
+            snapshot, _ = self._cycle_history(cycle)
+            digest = sha256(snapshot.read_bytes()).hexdigest()
+            if baseline_status == "ready":
+                self._baseline_predictions(cycle, digest)
+                return
+            if (self.root / "applications" / f"{cycle['target_nav_date']}.json").exists():
+                raise CycleRegistrationError("基线准备中存在舆情应用记录")
+            if registration["status"] == "legacy_unverified":
+                return
+            predictions = self._check_partial_baseline(cycle, digest)
+            self._record_strategy_intents(
+                "frequency",
+                predictions,
+                date.fromisoformat(cycle["target_nav_date"]),
+                datetime.fromisoformat(cycle["deadline"]),
+            )
+        except CycleRegistrationError:
+            raise
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise CycleRegistrationError(str(exc)) from exc
 
     def _cycle_status(self):
         """从冻结周期及应用记录计算报告状态，身份异常保留为 unknown。"""
@@ -656,6 +810,7 @@ class LiveSession:
             snapshot, _ = self._cycle_history(cycle)
             digest = sha256(snapshot.read_bytes()).hexdigest()
             status["snapshot_sha256"] = digest
+            status["registry"] = self._cycle_registry_gate(cycle)
             application = self.root / "applications" / f"{cycle['target_nav_date']}.json"
             if status["baseline_status"] == "preparing":
                 if application.exists():
@@ -868,6 +1023,8 @@ class LiveSession:
                         else:
                             if _instant(self.clock()) <= _instant(previous["deadline"]):
                                 raise ValueError("已有周期尚未超过截止时间")
+                            # 保留损坏的旧清单，避免新周期覆盖尚未核验的登记记录。
+                            self._cycle_registry_gate(previous)
                             previous_path, _ = self._cycle_history(previous)
                             self._baseline_predictions(
                                 previous, sha256(previous_path.read_bytes()).hexdigest()
@@ -902,6 +1059,9 @@ class LiveSession:
                     cutoff = self.clock()
                     if cutoff > deadline:
                         raise ValueError("方法登记完成时已超过固定截止时间")
+                    path = path.absolute()
+                    if path.resolve(strict=True) != path:
+                        raise ValueError("周期快照必须使用规范路径")
                     cycle = {
                         "generated_at": self.clock().isoformat(),
                         "target_nav_date": str(target),
@@ -935,9 +1095,18 @@ class LiveSession:
                     }
                     if prior_incomplete is not None:
                         cycle["previous_incomplete"] = prior_incomplete
-                    atomic_json(cycle_path, cycle)
+                    from .paired_portfolio_protocol import _digest
+
+                    cycle["registry"] = {
+                        "schema": "forward_cycle_registry_v1",
+                        "cycle_id": _digest(self._cycle_registry_context(cycle)),
+                    }
+                    self._write_cycle(cycle_path, cycle)
                 if self.clock() > deadline:
                     raise ValueError("取数完成时已超过固定截止时间，不生成迟到预测或新订单")
+                registration = self._cycle_registry_gate(cycle, register=True)
+                if registration["status"] == "legacy_unverified":
+                    return self.write_report(history)
                 if cycle.get("baseline_status", "ready") == "ready":
                     self._baseline_predictions(cycle, sha256(path.read_bytes()).hexdigest())
                     self._run_shadow(cycle, "frequency", cycle["frequency_method_id"])
@@ -969,22 +1138,25 @@ class LiveSession:
                     )
                 except Exception as exc:
                     try:
+                        self._cycle_registry_gate(cycle)
                         saved = self._check_partial_baseline(cycle, digest)
                         self._record_strategy_intents("frequency", saved, target, deadline)
                     except Exception as recovery_error:
                         exc.add_note(f"保存已形成建议失败：{recovery_error}")
                     raise
+                self._cycle_registry_gate(cycle)
                 self._record_strategy_intents("frequency", predictions, target, deadline)
                 self._baseline_predictions(cycle, digest)
                 if self.clock() > deadline:
                     raise ValueError("基线完成时已超过固定截止时间，不生成新订单")
+                self._cycle_registry_gate(cycle)
                 self.paper.advance(self._paper_history(history))
                 self._orders("frequency", predictions, history, target, deadline)
                 self._orders("buy_hold", [], history, target, deadline)
                 settle_previous(self.ledger, history, before_target_date=target)
                 if cycle.get("baseline_status") == "preparing":
                     cycle = {**cycle, "baseline_status": "ready"}
-                    atomic_json(cycle_path, cycle)
+                    self._write_cycle(cycle_path, cycle)
                 self._run_shadow(cycle, "frequency", cycle["frequency_method_id"])
                 return self.write_report(history)
             except Exception as exc:
@@ -1207,6 +1379,26 @@ class LiveSession:
             else "applied"
         )
 
+    def _legacy_application_report(self, cycle, method_id, fund_code):
+        """旧周期仅展示已应用的申请，不恢复或创建建议、订单和影子场景。"""
+        path = self.root / "applications" / f"{cycle['target_nav_date']}.json"
+        if not path.exists():
+            raise CycleRegistrationError("旧周期未认证，不能生成新申请")
+        application = json.loads(path.read_bytes())
+        if application.get("method_id") != method_id:
+            raise CycleRegistrationError("旧周期申请方法不一致")
+        status = self._cycle_status()
+        if status is None or status.get("error"):
+            raise CycleRegistrationError("旧周期申请身份无法核验")
+        if application.get("schema_version") == 2:
+            funds = status.get("application", {}).get("funds", {})
+            selected = [fund_code] if fund_code is not None else list(self.funds)
+            if any(funds.get(code, {}).get("status") != "applied" for code in selected):
+                raise CycleRegistrationError("旧周期未认证，不能生成新申请")
+        elif application.get("status") != "applied" or status.get("sentiment_status") != "applied":
+            raise CycleRegistrationError("旧周期未认证，不能生成新申请")
+        return self.write_report(None)
+
     def _apply_sentiment_one(self, method_id, fund_code):
         """逐基金处理已冻结预测；跨文件重试使用原身份，截止后只恢复已有结果。"""
         from .context_adjustment import validate_adjustment
@@ -1214,10 +1406,13 @@ class LiveSession:
 
         if fund_code not in self.funds:
             raise ValueError("基金不在配置中")
-        self.initialize()
         cycle = json.loads((self.root / "cycle-latest.json").read_bytes())
         if cycle.get("baseline_status", "ready") != "ready":
             raise ValueError("周期基线尚未准备完成")
+        registration = self._cycle_registry_gate(cycle)
+        if registration["status"] == "legacy_unverified":
+            return self._legacy_application_report(cycle, method_id, fund_code)
+        self.initialize()
         deadline = datetime.fromisoformat(cycle["deadline"])
         target = date.fromisoformat(cycle["target_nav_date"])
         snapshot, history = self._cycle_history(cycle)
@@ -1313,11 +1508,14 @@ class LiveSession:
         from .context_adjustment import validate_adjustment
         from .models import Forecast, Method
 
-        self.initialize()
-        base, target = valuation_dates(self.settings, self.clock())
         cycle = json.loads((self.root / "cycle-latest.json").read_bytes())
         if cycle.get("baseline_status", "ready") != "ready":
             raise ValueError("周期基线尚未准备完成")
+        registration = self._cycle_registry_gate(cycle)
+        if registration["status"] == "legacy_unverified":
+            return self._legacy_application_report(cycle, method_id, None)
+        self.initialize()
+        base, target = valuation_dates(self.settings, self.clock())
         deadline = datetime.fromisoformat(cycle["deadline"])
         if (
             cycle["target_nav_date"] != str(target)

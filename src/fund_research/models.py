@@ -11,6 +11,7 @@ sentiment_snapshot_ids 默认空列表兼容旧预测，指定后由 Ledger 校�
 ContextAdjustment 显式保存有界候选的基线预测、概率调整和方向支持声明；ForecastInput
 可选 context_adjustment 由 context_adjustment 模块按登记的方法策略核验，旧记录沿用空值。
 Evidence、Forecast、Method、Outcome 增加由账本生成的时间和身份，调用者不能回写历史。
+Outcome 可选结算输入绑定保留登记身份与幂等请求；旧记录缺字段沿用 None。
 EvidenceProvenance通过可选字段保存SourceAuthor、SourceTime、源帖子ID、正文范围、
 引用文字和来源指纹，旧证据缺字段时为None。SourceTime仅保留源端日期文字及角色，
 SourceRepresentation保留工具明确声明的重写摘要及其原URL，不将摘要认证为原页正文。
@@ -307,6 +308,23 @@ class Forecast(ForecastInput):
     late: bool
 
 
+class SettlementProvenance(Record):
+    """已登记结算输入的同条结果绑定，不认证上游来源或运行时代码。"""
+
+    request_id: Annotated[str, Field(min_length=1, max_length=200)]
+    request_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    registration_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    registration_event_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    snapshot_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    parser_id: Nonempty
+    input_persisted_at: AwareDatetime
+    source_authentication: Literal["unknown"] = "unknown"
+    runtime_source_equivalence: Literal["unknown"] = "unknown"
+    registration_order_status: Literal["unknown"] = "unknown"
+    change_reason: Literal["initial", "first_settlement", "observed_input_change", "event_update"]
+    event_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class Outcome(Record):
     outcome_id: str
     prediction_id: str
@@ -320,6 +338,30 @@ class Outcome(Record):
     source: Nonempty
     event_flags: list[str] = Field(default_factory=list)
     event_status: Literal["not_checked", "checked"] = "not_checked"
+    settlement_provenance: SettlementProvenance | None = None
+
+
+class SettlementObservation(Record):
+    """与旧结果或不同解析器的单次比较，不自动进入预测评分。"""
+
+    observation_id: Nonempty
+    request_id: Annotated[str, Field(min_length=1, max_length=200)]
+    request_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    prediction_id: Nonempty
+    prior_outcome_id: Nonempty
+    registration_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    registration_event_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    reason: Literal[
+        "legacy_comparison_unknown",
+        "parser_reevaluation",
+        "unchanged_values_new_input",
+        "nav_version_order_unknown",
+        "missing_target",
+        "pending_no_change",
+    ]
+    candidate: dict[str, JsonValue]
+    recorded_at: AwareDatetime
+    event_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
 class Runtime(Record):

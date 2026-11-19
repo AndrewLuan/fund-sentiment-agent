@@ -124,8 +124,9 @@ def test_existing_order_reconciles_even_if_preparing_snapshot_is_corrupt(rig, mo
     snapshot = Path(cycle["snapshot"])
     snapshot.write_bytes(snapshot.read_bytes() + b"corrupt")
     clock[0] = clock[0].replace(hour=20, minute=46)
-    with pytest.raises(ValueError, match="哈希"):
-        live.refresh()
+    report = live.refresh()
+    assert report["status"] == "data_error"
+    assert "准备周期登记未知" in report["error"]
     account = live.paper.report("frequency", [])
     assert sorted(item["status"] for item in account["advices"]) == ["blocked", "submitted"]
     assert len(account["orders"]) == 1
@@ -387,8 +388,9 @@ def test_recovery_rejects_changed_forecast_method(rig, monkeypatch):
     records[0]["files"]["tampered"] = "changed"
     path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records))
     clock[0] = clock[0].replace(hour=20, minute=46)
-    with pytest.raises(ValueError, match="哈希"):
-        live.refresh()
+    report = live.refresh()
+    assert report["status"] == "data_error"
+    assert "准备周期登记未知" in report["error"]
     assert not live.paper.report("frequency", [])["advices"]
 
 

@@ -211,6 +211,7 @@ def sentiment_cycles(tmp_path):
                 bootstrap=False,
                 information_cutoff=cutoff.isoformat(),
                 baseline_status="ready",
+                registry={"schema": "forward_cycle_registry_v1", "cycle_id": frozen["cycle_id"]},
                 shadow_config={"enabled": False},
             ),
         )

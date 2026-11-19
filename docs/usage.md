@@ -1211,8 +1211,12 @@ Python 函数 `versioned_nav_handoff.handoff_snapshots(ledger, sources, allowed_
 
 ### 前向证据链开发入口
 
-`forward_cycle_registry.freeze_cycle(ledger, paper, context)` 固定周期上下文，`read_cycle` 和 `read_cycle_for_target` 核验已完成登记。登记要求在目标基金相关预测、建议和订单之前完成，并保存事件、同步回执和完成时点证明。现有 `forward-cycle` 尚未接入该入口；历史周期按原有记录核验。
+`forward_cycle_registry.freeze_cycle(ledger, paper, context)` 固定周期上下文，`read_cycle` 和 `read_cycle_for_target` 核验已完成登记。登记要求在目标基金相关预测、建议和订单之前完成，并保存事件、同步回执和完成时点证明。新 `forward-cycle` 在生成预测前调用该入口；登记受损时保持错误并阻止新动作，刷新继续维护已有订单。历史无登记周期标为 `legacy_unverified`，仅维护和读取已有记录。
 
-`settlement_input_registry.register_settlement_input(ledger, payload)` 固定候选净值 CSV 字节、解析器依赖源码和运行环境；`read_settlement_input` 重验登记和文件。登记时点描述输入持久化，不证明 Outcome 已使用该输入。正式结算绑定和旧结果迁移仍待实现。
+`settlement_input_registry.register_settlement_input(ledger, payload)` 固定候选净值 CSV 字节、解析器依赖源码和运行环境；`read_settlement_input` 重验登记和文件。`Ledger.settle_registered` 可将已登记输入身份与新 Outcome 同行绑定；旧已结算结果和无法确认净值版本先后的差异单独保存为比较观察，原评分保持不变。输入登记时点描述文件持久化，登记事件先后仍标为未知。当前前向自动刷新仍使用既有结算入口，逐基金登记接线待完成。
+
+`records('outcomes')` 展示原始账本中的结算状态；评分入口另行核验已绑定输入和解析环境。原始行显示 `settled` 时，应结合评分中的核验状态判断是否可用于统计。
+
+`sentiment_input_registry.freeze_sentiment_inputs` 可在舆情预测前固定逐基金方法、证据及其检索依赖；`read_sentiment_inputs` 重验内容。重复表达继续保留，来源真实性和推理实际采用情况分别标为未知及调用方声明。该入口尚未接入舆情预测流程。
 
 `workflow_trade_audit.audit_workflow(session, account_id, cycle_verifier=...)` 将已结清的本地账本批次与买入及每笔参与平仓的卖出建议、请求、订单、预测和周期声明关联。验证器由调用方提供，结果标为 `caller_declared`；当前申请清单及证据只能核验现存内容，账户总额守恒、行情来源及公司行为覆盖保持待核验。该入口尚未接入日程或提醒，`alert_authorized` 保持关闭。

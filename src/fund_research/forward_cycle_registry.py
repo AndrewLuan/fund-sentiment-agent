@@ -4,7 +4,7 @@ CycleContext 固定基础日、目标日、截止、行情快照、方法、基�
 freeze_cycle 复用 Ledger 锁、PaperStore 写事务及内容寻址文件，持久化登记事件、
 事件同步后的观察回执和回执同步后的完成时点证明。未获完整证明的中断记录只能在
 截止前且对应预测、建议和订单均不存在时恢复；read_cycle 和 read_cycle_for_target
-只验证已完成登记，旧周期不能通过该入口补造。
+只验证已完成登记，cycle_registration_status 区分不存在、未完成及已完成；旧周期不补造。
 依赖 paired_portfolio_protocol 的受控目录身份与目录同步、trusted_model_bytes 的
 内容寻址、Ledger 的同步追加和 FundRules 的领域校验。行情来源真实性与时间来自
 调用方声明；本模块只核验快照字节、声明时间、基金范围及登记先后，不执行模拟交易。
@@ -375,6 +375,25 @@ def read_cycle_for_target(ledger, target_nav_date):
         if len(matches) != 1:
             raise ValueError("registered cycle target unavailable")
         return read_cycle(ledger, matches[0]["cycle_id"])
+
+
+def cycle_registration_status(ledger, target_nav_date):
+    """不登记周期，区分未出现、未完成和已完成的唯一目标日记录。"""
+    target = date.fromisoformat(str(target_nav_date)).isoformat()
+    with ledger.lock, directories._pinned_root(ledger) as check_root:
+        _sync_registry(ledger, check_root)
+        now = _instant(ledger.clock())
+        events, _, proofs = _validated_events(ledger, now)
+        matches = [event for event in events if event["context"]["target_nav_date"] == target]
+        if not matches:
+            return {"status": "absent", "cycle_id": None}
+        if len(matches) != 1:
+            raise ValueError("cycle target identity ambiguous")
+        event = matches[0]
+        return {
+            "status": "complete" if event["event_id"] in proofs else "incomplete",
+            "cycle_id": event["cycle_id"],
+        }
 
 
 def freeze_cycle(ledger, paper, context):

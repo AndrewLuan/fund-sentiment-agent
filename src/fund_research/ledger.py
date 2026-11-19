@@ -25,7 +25,9 @@ validate_forecast_dependencies 为应用模拟订单前在账本锁内只读复�
 add_forecast 可选 reject_late 在持锁追加前复核当前时钟，供有严格截止的批次使用。
 显式有界候选在追加前调用context_adjustment核验基线引用、步长与概率；通用旧方法沿用原输入。
 截止后完成确定性聚合可以使用，但前向预测的证据、标注和方法须在截止前可用。
-settle 只追加净值结算/更正，缺失数据保持 pending；旧预测缺少可选舆情引用时按空列表读取。
+settle 只追加净值结算/更正，缺失数据保持 pending；settle_registered 使用已登记的
+不可变净值字节，在同一结果行绑定来源与请求；旧已结算结果比较另存，保持旧评分。
+旧 settle(history) 保持原显式入口；它不会把调用者 DataFrame 认证为登记来源。
 score 按方法和目标日期加权，分别报告准时、迟到、回放及事件状态，未给计划数量时
 不声称预测覆盖率。账本损坏时读取报错，不跳过坏行、不自动修复或覆盖历史。
 forecast_report 在同一文件锁内读取预测、最新结算与 score，输出原始依据、引用和
@@ -40,6 +42,8 @@ add_evaluation_plan/evaluation_review复用evaluation_plan完成事前登记和�
 """
 
 import os
+import re
+import stat
 from collections.abc import Callable
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -67,6 +71,8 @@ from .models import (
     Outcome,
     SearchRun,
     SearchRunInput,
+    SettlementObservation,
+    SettlementProvenance,
     method_content_id,
 )
 from .sentiment import Annotation, AnnotationInput, SnapshotInput, _index, build_snapshot
@@ -112,6 +118,153 @@ def validate_history(history: pd.DataFrame, now: datetime) -> pd.DataFrame:
     return data.sort_values(["fund_code", "nav_date"]).reset_index(drop=True)
 
 
+def _settlement_values(prediction, prior, data, known, event_flags, events_checked):
+    """复用旧净值结算规则；缺少已结算目标时保留既有结果。"""
+    rows = data[data.fund_code == prediction.fund_code]
+    if rows.empty:
+        raise ValueError("行情缺少目标基金，无法确认数据来源")
+    known_dates = pd.concat([rows, known[known.fund_code == prediction.fund_code]])
+    between = known_dates[
+        (known_dates.nav_date > prediction.base_nav_date)
+        & (known_dates.nav_date < prediction.target_nav_date)
+    ]
+    if not between.empty:
+        raise ValueError("基准与目标之间存在其他净值日期，不是下一估值日")
+    by_date = rows.set_index("nav_date")
+    settled = (
+        prediction.base_nav_date in by_date.index and prediction.target_nav_date in by_date.index
+    )
+    if not settled and prior and prior.status == "settled":
+        return None
+    used = (
+        rows if not settled else by_date.loc[[prediction.base_nav_date, prediction.target_nav_date]]
+    )
+    base = float(by_date.loc[prediction.base_nav_date, "unit_nav"]) if settled else None
+    target = float(by_date.loc[prediction.target_nav_date, "unit_nav"]) if settled else None
+    flags = (
+        prior.event_flags
+        if prior and event_flags is None and not events_checked
+        else event_flags or []
+    )
+    event_status = (
+        prior.event_status
+        if prior and event_flags is None and not events_checked
+        else "checked"
+        if events_checked
+        else "not_checked"
+    )
+    return dict(
+        prediction_id=prediction.prediction_id,
+        status="settled" if settled else "pending",
+        base_nav=base,
+        target_nav=target,
+        actual_return=target / base - 1 if settled else None,
+        observed_at=used.observed_at.max().to_pydatetime(),
+        source="; ".join(sorted(set(used.source))),
+        event_flags=flags,
+        event_status=event_status,
+    )
+
+
+def _sync_registered_settlement_logs(ledger, check_root):
+    """同步现有结果和观察账本；保留半截、非普通文件及替换证据。"""
+    from . import paired_portfolio_protocol as directories
+
+    for name in ("outcomes", "settlement_observations"):
+        path = ledger.root / f"{name}.jsonl"
+        try:
+            original = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(original.st_mode):
+            raise ValueError("settlement log must be a regular file")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+        try:
+            before = os.fstat(fd)
+            os.fsync(fd)
+            if before.st_size:
+                os.lseek(fd, -1, os.SEEK_END)
+                if os.read(fd, 1) != b"\n":
+                    raise ValueError("incomplete settlement log line")
+            after, current = os.fstat(fd), os.lstat(path)
+
+            def identity(item):
+                return item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns
+
+            if not identity(original) == identity(before) == identity(after) == identity(current):
+                raise ValueError("settlement log changed")
+        finally:
+            os.close(fd)
+    directories._sync_ledger_directory(ledger)
+    check_root()
+
+
+def _registered_outcome_sha256(raw):
+    """计算绑定结果自身的规范哈希，排除哈希字段本身。"""
+    from . import paired_portfolio_protocol as directories
+
+    body = dict(raw)
+    body["settlement_provenance"] = {
+        key: value for key, value in raw["settlement_provenance"].items() if key != "event_sha256"
+    }
+    return directories._digest(body)
+
+
+def _registered_settlement_logs(ledger, now):
+    """复核结果链、观察完整性和跨两个账本的请求身份。"""
+    from . import paired_portfolio_protocol as directories
+
+    outcomes, outcome_ids, latest, requests = [], set(), {}, {}
+    for raw in ledger._read("outcomes"):
+        outcome = Outcome.model_validate(raw)
+        prior = latest.get(outcome.prediction_id)
+        if (
+            outcome.outcome_id in outcome_ids
+            or outcome.previous_outcome_id != (prior.outcome_id if prior else None)
+            or outcome.recorded_at > now
+            or (prior and outcome.recorded_at < prior.recorded_at)
+            or (
+                prior
+                and prior.settlement_provenance is not None
+                and outcome.settlement_provenance is None
+            )
+        ):
+            raise ValueError("invalid settlement outcome chain")
+        provenance = outcome.settlement_provenance
+        if provenance:
+            if (
+                provenance.request_id in requests
+                or provenance.input_persisted_at > outcome.recorded_at
+                or outcome.observed_at > outcome.recorded_at
+                or provenance.event_sha256 != _registered_outcome_sha256(raw)
+            ):
+                raise ValueError("invalid settlement outcome provenance")
+            requests[provenance.request_id] = ("outcome", outcome)
+        outcome_ids.add(outcome.outcome_id)
+        latest[outcome.prediction_id] = outcome
+        outcomes.append(outcome)
+    observations, observation_ids = [], set()
+    for raw in ledger._read("settlement_observations"):
+        observation = SettlementObservation.model_validate(raw)
+        if (
+            observation.observation_id in observation_ids
+            or observation.request_id in requests
+            or observation.recorded_at > now
+            or observation.event_sha256
+            != directories._digest({k: v for k, v in raw.items() if k != "event_sha256"})
+            or not any(
+                item.outcome_id == observation.prior_outcome_id
+                and item.prediction_id == observation.prediction_id
+                for item in outcomes
+            )
+        ):
+            raise ValueError("invalid settlement comparison observation")
+        requests[observation.request_id] = ("observation", observation)
+        observation_ids.add(observation.observation_id)
+        observations.append(observation)
+    return outcomes, observations, latest, requests
+
+
 class Ledger:
     """一个项目的追加账本；clock 仅供测试注入，CLI 总使用真实系统时间。"""
 
@@ -143,6 +296,7 @@ class Ledger:
             "methods",
             "predictions",
             "outcomes",
+            "settlement_observations",
             "experiments",
             "annotations",
             "sentiment_snapshots",
@@ -152,6 +306,10 @@ class Ledger:
         }:
             raise ValueError("未知账本类型")
         with self.lock:
+            if name == "outcomes":
+                return self._verified_outcome_rows()
+            if name == "settlement_observations":
+                return self._verified_settlement_observation_rows()
             return self._read(name)
 
     def add_evaluation_plan(self, request: EvaluationPlanInput):
@@ -680,59 +838,17 @@ class Ledger:
             if sha256(payload).hexdigest() != prediction.data_snapshot_sha256:
                 raise ValueError("归档快照哈希不符")
             known = validate_history(pd.read_csv(BytesIO(payload), dtype={"fund_code": str}), now)
-            rows = data[data.fund_code == prediction.fund_code]
-            if rows.empty:
-                raise ValueError("行情缺少目标基金，无法确认数据来源")
             previous = [
                 Outcome.model_validate(x)
                 for x in self._read("outcomes")
                 if x["prediction_id"] == prediction_id
             ]
             prior = previous[-1] if previous else None
-            known_dates = pd.concat([rows, known[known.fund_code == prediction.fund_code]])
-            between = known_dates[
-                (known_dates.nav_date > prediction.base_nav_date)
-                & (known_dates.nav_date < prediction.target_nav_date)
-            ]
-            if not between.empty:
-                raise ValueError("基准与目标之间存在其他净值日期，不是下一估值日")
-            by_date = rows.set_index("nav_date")
-            settled = (
-                prediction.base_nav_date in by_date.index
-                and prediction.target_nav_date in by_date.index
-            )
-            if not settled and prior and prior.status == "settled":
+            if any(item.settlement_provenance is not None for item in previous):
+                raise ValueError("已绑定来源的结算须使用 settle_registered 更新")
+            values = _settlement_values(prediction, prior, data, known, event_flags, events_checked)
+            if values is None:
                 return prior  # 暂时缺数据不撤销已取得的官方结果。
-            used = (
-                rows
-                if not settled
-                else by_date.loc[[prediction.base_nav_date, prediction.target_nav_date]]
-            )
-            base = float(by_date.loc[prediction.base_nav_date, "unit_nav"]) if settled else None
-            target = float(by_date.loc[prediction.target_nav_date, "unit_nav"]) if settled else None
-            flags = (
-                prior.event_flags
-                if prior and event_flags is None and not events_checked
-                else event_flags or []
-            )
-            event_status = (
-                prior.event_status
-                if prior and event_flags is None and not events_checked
-                else "checked"
-                if events_checked
-                else "not_checked"
-            )
-            values = dict(
-                prediction_id=prediction_id,
-                status="settled" if settled else "pending",
-                base_nav=base,
-                target_nav=target,
-                actual_return=target / base - 1 if settled else None,
-                observed_at=used.observed_at.max().to_pydatetime(),
-                source="; ".join(sorted(set(used.source))),
-                event_flags=flags,
-                event_status=event_status,
-            )
             if prior:
                 comparable = {k: v for k, v in values.items() if k != "observed_at"}
                 if all(getattr(prior, k) == v for k, v in comparable.items()):
@@ -743,8 +859,273 @@ class Ledger:
                 recorded_at=now,
                 previous_outcome_id=prior.outcome_id if prior else None,
             )
-            self._append("outcomes", outcome.model_dump(mode="json"))
+            self._append(
+                "outcomes", outcome.model_dump(mode="json", exclude={"settlement_provenance"})
+            )
             return outcome
+
+    def settle_registered(
+        self,
+        prediction_id: str,
+        registration_id: str,
+        *,
+        request_id: str,
+        event_flags: list[str] | None = None,
+        events_checked: bool = False,
+    ) -> dict:
+        """使用已登记字节结算；旧已结算或不同解析器结果只追加独立比较观察。"""
+        from . import nav_snapshot_csv
+        from . import paired_portfolio_protocol as directories
+        from .settlement_input_registry import _source_material, read_settlement_input
+
+        if (
+            not isinstance(prediction_id, str)
+            or not prediction_id.strip()
+            or not isinstance(registration_id, str)
+            or re.fullmatch(r"[0-9a-f]{64}", registration_id) is None
+            or not isinstance(request_id, str)
+            or re.fullmatch(r"\S{1,200}", request_id) is None
+            or type(events_checked) is not bool
+            or (
+                event_flags is not None
+                and (
+                    not isinstance(event_flags, list)
+                    or any(not isinstance(flag, str) for flag in event_flags)
+                )
+            )
+        ):
+            raise ValueError("invalid registered settlement request")
+        request_hash = directories._digest(
+            dict(
+                prediction_id=prediction_id,
+                registration_id=registration_id,
+                event_flags=event_flags,
+                events_checked=events_checked,
+            )
+        )
+        with self.lock, directories._pinned_root(self) as check_root:
+            _sync_registered_settlement_logs(self, check_root)
+            now = self.clock()
+            if not isinstance(now, datetime) or now.utcoffset() is None:
+                raise ValueError("settlement clock must be timezone-aware")
+            outcomes, _, latest, requests = _registered_settlement_logs(self, now)
+            source = read_settlement_input(self, registration_id)
+            registration = source["registration"]
+            identity = registration["identity"]
+            if datetime.fromisoformat(registration["input_persisted_at"]) > now:
+                raise ValueError("settlement input was persisted after settlement time")
+            existing = requests.get(request_id)
+            if existing:
+                kind, item = existing
+                proof = item.settlement_provenance if kind == "outcome" else item
+                if (
+                    proof.request_sha256 != request_hash
+                    or proof.registration_id != registration_id
+                    or proof.registration_event_sha256 != registration["event_sha256"]
+                    or item.prediction_id != prediction_id
+                ):
+                    raise ValueError("registered settlement request identity conflict")
+                if kind == "outcome":
+                    if (
+                        proof.snapshot_sha256 != identity["snapshot_sha256"]
+                        or proof.parser_id != identity["parser_id"]
+                        or proof.source_authentication != identity["source_authentication"]
+                        or proof.runtime_source_equivalence
+                        != identity["runtime_source_equivalence"]
+                        or proof.input_persisted_at
+                        != datetime.fromisoformat(registration["input_persisted_at"])
+                    ):
+                        raise ValueError("settlement input provenance mismatch")
+                    _, verification = self._verified_outcome_rows(with_status=True)
+                    return dict(
+                        kind="outcome",
+                        outcome=item,
+                        observation=None,
+                        created=False,
+                        verification_status=verification.get(item.outcome_id, "unknown"),
+                    )
+                prior = next((o for o in outcomes if o.outcome_id == item.prior_outcome_id), None)
+                if prior is None:
+                    raise ValueError("settlement observation prior outcome missing")
+                return dict(kind="observation", outcome=prior, observation=item, created=False)
+
+            _, environment = _source_material()
+            if any(identity[key] != value for key, value in environment.items()):
+                raise ValueError("registered parser environment differs from current environment")
+            parsed = nav_snapshot_csv.parse_nav_snapshot_csv(source["snapshot_bytes"], now=now)
+            if (
+                parsed["snapshot_sha256"] != identity["snapshot_sha256"]
+                or parsed["parser_id"] != identity["parser_id"]
+                or parsed["pandas_version"] != identity["pandas_version"]
+                or parsed["numeric_precision"] != identity["numeric_precision"]
+                or sorted(set(parsed["history"].fund_code)) != identity["fund_codes"]
+            ):
+                raise ValueError("registered settlement input identity mismatch")
+            predictions = [
+                Forecast.model_validate(x)
+                for x in self._read("predictions")
+                if x["prediction_id"] == prediction_id
+            ]
+            if len(predictions) != 1:
+                raise ValueError("prediction identity missing or duplicated")
+            prediction = predictions[0]
+            if prediction.issued_at > now:
+                raise ValueError("prediction occurs after settlement time")
+            archive = self.root / "snapshots" / f"{prediction.data_snapshot_sha256}.csv"
+            payload = archive.read_bytes()
+            if sha256(payload).hexdigest() != prediction.data_snapshot_sha256:
+                raise ValueError("归档快照哈希不符")
+            known = validate_history(pd.read_csv(BytesIO(payload), dtype={"fund_code": str}), now)
+            prior = latest.get(prediction_id)
+            values = _settlement_values(
+                prediction, prior, parsed["history"], known, event_flags, events_checked
+            )
+            reason = None
+            change_reason = "initial" if prior is None else "first_settlement"
+            same_values = False
+            if prior and prior.settlement_provenance is not None:
+                previous_source = read_settlement_input(
+                    self, prior.settlement_provenance.registration_id
+                )
+                previous_registration = previous_source["registration"]
+                if (
+                    previous_registration["event_sha256"]
+                    != prior.settlement_provenance.registration_event_sha256
+                    or previous_registration["identity"]["snapshot_sha256"]
+                    != prior.settlement_provenance.snapshot_sha256
+                    or previous_registration["identity"]["parser_id"]
+                    != prior.settlement_provenance.parser_id
+                    or datetime.fromisoformat(previous_registration["input_persisted_at"])
+                    != prior.settlement_provenance.input_persisted_at
+                ):
+                    raise ValueError("previous settlement input identity mismatch")
+                previous_identity = previous_registration["identity"]
+                parser_fields = (
+                    "parser_id",
+                    "source_sha256",
+                    "pandas_version",
+                    "numpy_version",
+                    "python_version",
+                    "numeric_precision",
+                    "runtime_source_equivalence",
+                )
+                same_parser = all(identity[k] == previous_identity[k] for k in parser_fields)
+                numeric_fields = ("status", "base_nav", "target_nav", "actual_return")
+                same_values = values is not None and all(
+                    values[k] == getattr(prior, k) for k in numeric_fields
+                )
+                if not same_parser:
+                    reason = "parser_reevaluation"
+                elif (
+                    identity["snapshot_sha256"] == previous_identity["snapshot_sha256"]
+                    and not same_values
+                ):
+                    raise ValueError("same settlement bytes produced different values")
+            if prior and reason is None:
+                if values is None:
+                    reason = "missing_target"
+                elif prior.status == "pending" and values["status"] == "pending":
+                    reason = "pending_no_change"
+                elif prior.status == "settled":
+                    if prior.settlement_provenance is None:
+                        reason = "legacy_comparison_unknown"
+                    else:
+                        same_events = (
+                            values["event_flags"] == prior.event_flags
+                            and values["event_status"] == prior.event_status
+                        )
+                        if same_values and same_events:
+                            reason = "unchanged_values_new_input"
+                        elif same_values:
+                            if identity["snapshot_sha256"] == previous_identity["snapshot_sha256"]:
+                                change_reason = "event_update"
+                            else:
+                                reason = "nav_version_order_unknown"
+                        else:
+                            # 输入登记尚无逐基金、逐净值日的可核验版本链。
+                            reason = "nav_version_order_unknown"
+
+            if prior and prior.settlement_provenance and reason is None:
+                _, verification = self._verified_outcome_rows(with_status=True)
+                if verification.get(prior.outcome_id) != "recomputed_current_environment":
+                    raise ValueError("previous settlement parser environment unavailable")
+
+            recorded = self.clock()
+            if not isinstance(recorded, datetime) or recorded.utcoffset() is None or recorded < now:
+                raise ValueError("settlement clock moved backwards")
+            if _source_material()[1] != environment:
+                raise ValueError("parser dependencies changed during settlement")
+            if reason:
+                candidate = (
+                    {"status": "missing_target"}
+                    if values is None
+                    else dict(values, observed_at=values["observed_at"].isoformat())
+                )
+                body = dict(
+                    observation_id=uuid4().hex,
+                    request_id=request_id,
+                    request_sha256=request_hash,
+                    prediction_id=prediction_id,
+                    prior_outcome_id=prior.outcome_id,
+                    registration_id=registration_id,
+                    registration_event_sha256=registration["event_sha256"],
+                    reason=reason,
+                    candidate=candidate,
+                    recorded_at=recorded.isoformat(),
+                )
+                body["event_sha256"] = directories._digest(body)
+                observation = SettlementObservation.model_validate(body)
+                raw, name = observation.model_dump(mode="json"), "settlement_observations"
+                # Pydantic 可能标准化时间；哈希必须对应实际写入值。
+                raw["event_sha256"] = directories._digest(
+                    {k: v for k, v in raw.items() if k != "event_sha256"}
+                )
+                observation = SettlementObservation.model_validate(raw)
+                kind, outcome = "observation", prior
+            else:
+                provenance = SettlementProvenance(
+                    request_id=request_id,
+                    request_sha256=request_hash,
+                    registration_id=registration_id,
+                    registration_event_sha256=registration["event_sha256"],
+                    snapshot_sha256=identity["snapshot_sha256"],
+                    parser_id=identity["parser_id"],
+                    input_persisted_at=registration["input_persisted_at"],
+                    change_reason=change_reason,
+                    event_sha256="0" * 64,
+                )
+                outcome = Outcome(
+                    **values,
+                    outcome_id=str(uuid4()),
+                    recorded_at=recorded,
+                    previous_outcome_id=prior.outcome_id if prior else None,
+                    settlement_provenance=provenance,
+                )
+                raw = outcome.model_dump(mode="json")
+                raw["settlement_provenance"]["event_sha256"] = _registered_outcome_sha256(raw)
+                outcome = Outcome.model_validate(raw)
+                kind, name, observation = "outcome", "outcomes", None
+            self._append(name, raw)
+            _sync_registered_settlement_logs(self, check_root)
+            after = self.clock()
+            if not isinstance(after, datetime) or after.utcoffset() is None or after < recorded:
+                raise ValueError("settlement clock moved backwards after append")
+            _, _, _, replayed = _registered_settlement_logs(self, after)
+            actual = replayed.get(request_id)
+            if actual is None or actual[0] != kind or actual[1].model_dump(mode="json") != raw:
+                raise ValueError("registered settlement result changed")
+            verified = read_settlement_input(self, registration_id)
+            if (
+                verified["registration"] != registration
+                or verified["snapshot_bytes"] != source["snapshot_bytes"]
+            ):
+                raise ValueError("settlement input changed after append")
+            if kind == "outcome":
+                _, verification = self._verified_outcome_rows(with_status=True)
+                if verification.get(outcome.outcome_id) != "recomputed_current_environment":
+                    raise ValueError("new settlement parser environment unavailable")
+            check_root()
+            return dict(kind=kind, outcome=outcome, observation=observation, created=True)
 
     def add_experiment(self, result: dict) -> dict:
         with self.lock:
@@ -793,15 +1174,148 @@ class Ledger:
                 self._read("experiments"), self._read("methods"), experiment_ids=experiment_ids
             )
 
+    def _verified_settlement_observation_rows(self):
+        """复核独立比较观察及其输入登记；调用者持锁。"""
+        from . import paired_portfolio_protocol as directories
+        from .settlement_input_registry import read_settlement_input
+
+        with directories._pinned_root(self) as check_root:
+            _sync_registered_settlement_logs(self, check_root)
+            now = self.clock()
+            outcomes, observations, _, _ = _registered_settlement_logs(self, now)
+            by_id = {outcome.outcome_id: outcome for outcome in outcomes}
+            for observation in observations:
+                registration = read_settlement_input(self, observation.registration_id)[
+                    "registration"
+                ]
+                if (
+                    registration["event_sha256"] != observation.registration_event_sha256
+                    or datetime.fromisoformat(registration["input_persisted_at"])
+                    > observation.recorded_at
+                    or by_id[observation.prior_outcome_id].recorded_at > observation.recorded_at
+                ):
+                    raise ValueError("settlement observation provenance mismatch")
+            check_root()
+            return self._read("settlement_observations")
+
+    def _verified_outcome_rows(self, *, with_status=False):
+        """复核绑定及可用解析环境；环境漂移时将该结果标为未知。调用者持锁。"""
+        from . import nav_snapshot_csv
+        from . import paired_portfolio_protocol as directories
+        from .settlement_input_registry import _source_material, read_settlement_input
+
+        rows = self._read("outcomes")
+        if not any(isinstance(row, dict) and row.get("settlement_provenance") for row in rows):
+            return (rows, {}) if with_status else rows
+        with directories._pinned_root(self) as check_root:
+            _sync_registered_settlement_logs(self, check_root)
+            rows = self._read("outcomes")
+            predictions = {}
+            for raw_prediction in self._read("predictions"):
+                prediction = Forecast.model_validate(raw_prediction)
+                if prediction.prediction_id in predictions:
+                    raise ValueError("duplicate prediction identity")
+                predictions[prediction.prediction_id] = prediction
+            try:
+                _, environment = _source_material()
+            except (OSError, ValueError, AttributeError):
+                environment = None
+            latest, seen, requests, verification = {}, set(), set(), {}
+            for raw in rows:
+                outcome = Outcome.model_validate(raw)
+                prior = latest.get(outcome.prediction_id)
+                if (
+                    outcome.outcome_id in seen
+                    or outcome.previous_outcome_id != (prior.outcome_id if prior else None)
+                    or (prior and outcome.recorded_at < prior.recorded_at)
+                    or (
+                        prior
+                        and prior.settlement_provenance is not None
+                        and outcome.settlement_provenance is None
+                    )
+                ):
+                    raise ValueError("invalid settlement outcome chain")
+                provenance = outcome.settlement_provenance
+                if provenance:
+                    if (
+                        provenance.request_id in requests
+                        or provenance.input_persisted_at > outcome.recorded_at
+                        or outcome.observed_at > outcome.recorded_at
+                        or outcome.recorded_at > self.clock()
+                        or provenance.event_sha256 != _registered_outcome_sha256(raw)
+                    ):
+                        raise ValueError("invalid settlement outcome provenance")
+                    source = read_settlement_input(self, provenance.registration_id)
+                    registered = source["registration"]
+                    identity = registered["identity"]
+                    if (
+                        registered["event_sha256"] != provenance.registration_event_sha256
+                        or identity["snapshot_sha256"] != provenance.snapshot_sha256
+                        or identity["parser_id"] != provenance.parser_id
+                        or identity["source_authentication"] != provenance.source_authentication
+                        or identity["runtime_source_equivalence"]
+                        != provenance.runtime_source_equivalence
+                        or datetime.fromisoformat(registered["input_persisted_at"])
+                        != provenance.input_persisted_at
+                    ):
+                        raise ValueError("settlement input provenance mismatch")
+                    requests.add(provenance.request_id)
+                    if environment is None or any(
+                        identity[key] != value for key, value in environment.items()
+                    ):
+                        verification[outcome.outcome_id] = "parser_environment_unavailable"
+                    else:
+                        prediction = predictions.get(outcome.prediction_id)
+                        if prediction is None:
+                            raise ValueError("bound settlement prediction missing")
+                        payload = (
+                            self.root / "snapshots" / f"{prediction.data_snapshot_sha256}.csv"
+                        ).read_bytes()
+                        if sha256(payload).hexdigest() != prediction.data_snapshot_sha256:
+                            raise ValueError("forecast snapshot hash mismatch")
+                        known = validate_history(
+                            pd.read_csv(BytesIO(payload), dtype={"fund_code": str}),
+                            outcome.recorded_at,
+                        )
+                        parsed = nav_snapshot_csv.parse_nav_snapshot_csv(
+                            source["snapshot_bytes"], now=outcome.recorded_at
+                        )
+                        computed = _settlement_values(
+                            prediction,
+                            None,
+                            parsed["history"],
+                            known,
+                            outcome.event_flags,
+                            outcome.event_status == "checked",
+                        )
+                        fields = (
+                            "status",
+                            "base_nav",
+                            "target_nav",
+                            "actual_return",
+                            "observed_at",
+                            "source",
+                        )
+                        if computed is None or any(
+                            computed[field] != getattr(outcome, field) for field in fields
+                        ):
+                            raise ValueError("bound settlement recomputation mismatch")
+                        verification[outcome.outcome_id] = "recomputed_current_environment"
+                latest[outcome.prediction_id] = outcome
+                seen.add(outcome.outcome_id)
+            check_root()
+            return (rows, verification) if with_status else rows
+
     def forecast_report(self, *, expected_count: int | None = None) -> dict:
         """只读登记预测的成功、失败及待结算案例，复用现有评分口径。"""
         with self.lock:
             predictions = [Forecast.model_validate(x) for x in self._read("predictions")]
-            latest = {x["prediction_id"]: Outcome.model_validate(x) for x in self._read("outcomes")}
+            outcome_rows, verification = self._verified_outcome_rows(with_status=True)
+            latest = {x["prediction_id"]: Outcome.model_validate(x) for x in outcome_rows}
             # FileLock 可重入；汇总和逐例读取期间使用同一个锁，避免更正导致两者版本不同。
             scores = self.score(expected_count=expected_count)
             generated_at = self.clock().isoformat()
-        cases = self._forecast_cases(predictions, latest)
+        cases = self._forecast_cases(predictions, latest, verification)
         return {
             "generated_at": generated_at,
             "direction_threshold": 0.5,
@@ -810,19 +1324,32 @@ class Ledger:
             "note": (
                 "逐例误差不加权，汇总沿用 score 的目标日期等权；采用最新追加结算，"
                 "保留前向准时、迟到和回放分组。依据是预测时记录的文本，不是事后因果解释；"
-                "本报告不训练、调整方法或晋升模型。"
+                "本报告不训练、调整方法或晋升模型。账本可被改写；完整删除唯一来源绑定后，"
+                "无法与本来就缺失绑定的旧结果区分。"
             ),
         }
 
     @staticmethod
-    def _forecast_cases(predictions, latest):
+    def _forecast_cases(predictions, latest, verification=None):
         """按既有预测与结算版本生成逐例反馈。"""
         cases = []
         for prediction in sorted(
             predictions, key=lambda p: (p.target_nav_date, p.fund_code, p.method_id, p.mode)
         ):
             outcome = latest.get(prediction.prediction_id)
-            settled = outcome is not None and outcome.status == "settled"
+            proof_status = (
+                (verification or {}).get(outcome.outcome_id, "parser_environment_unavailable")
+                if outcome and outcome.settlement_provenance
+                else "legacy_unknown"
+                if outcome
+                else "not_applicable"
+            )
+            unknown = bool(
+                outcome
+                and outcome.settlement_provenance
+                and proof_status != "recomputed_current_environment"
+            )
+            settled = outcome is not None and outcome.status == "settled" and not unknown
             group = (
                 "replay"
                 if prediction.mode == "replay"
@@ -841,7 +1368,13 @@ class Ledger:
                     if correct
                     else "incorrect"
                     if settled
+                    else "unknown"
+                    if unknown
                     else "pending",
+                    "settlement_verification": dict(
+                        status=proof_status,
+                        registration_order_status="unknown",
+                    ),
                     "predicted_direction": "up" if prediction.p_up >= 0.5 else "not_up",
                     "y_up": label,
                     "correct": correct,
@@ -879,7 +1412,8 @@ class Ledger:
             ]
             if len(logical_ids) != len(set(logical_ids)):
                 raise ValueError("duplicate logical prediction identity")
-            outcomes = [Outcome.model_validate(x) for x in self._read("outcomes")]
+            outcome_rows, verification = self._verified_outcome_rows(with_status=True)
+            outcomes = [Outcome.model_validate(x) for x in outcome_rows]
             latest, chain, outcome_ids, time_regressions = {}, {}, set(), set()
             for outcome in outcomes:
                 if outcome.outcome_id in outcome_ids:
@@ -905,7 +1439,7 @@ class Ledger:
             evidence = {e["evidence_id"]: e for e in evidence_rows}
             if len(methods) != len(method_rows) or len(evidence) != len(evidence_rows):
                 raise ValueError("duplicate method or evidence identity")
-            cases = self._forecast_cases(predictions, latest)
+            cases = self._forecast_cases(predictions, latest, verification)
             summaries = {}
             for case in cases:
                 case["outcome_time_order"] = (
@@ -962,6 +1496,7 @@ class Ledger:
                         incorrect=0,
                         zero_return=0,
                         pending=0,
+                        unknown=0,
                         reference_missing=0,
                         settlement_source_missing=0,
                         current_snapshot_unavailable=0,
@@ -970,7 +1505,12 @@ class Ledger:
                     ),
                 )
                 summary[case["feedback_status"]] += 1
-                if outcome and outcome["status"] == "settled" and outcome["actual_return"] == 0:
+                if (
+                    outcome
+                    and case["feedback_status"] != "unknown"
+                    and outcome["status"] == "settled"
+                    and outcome["actual_return"] == 0
+                ):
                     summary["zero_return"] += 1
                 if not method_available or evidence_missing:
                     summary["reference_missing"] += 1
@@ -1000,7 +1540,8 @@ class Ledger:
     def score(self, *, expected_count: int | None = None) -> dict:
         with self.lock:
             predictions = [Forecast.model_validate(x) for x in self._read("predictions")]
-            latest = {x["prediction_id"]: Outcome.model_validate(x) for x in self._read("outcomes")}
+            outcome_rows, verification = self._verified_outcome_rows(with_status=True)
+            latest = {x["prediction_id"]: Outcome.model_validate(x) for x in outcome_rows}
         timely = [p for p in predictions if p.mode == "forward" and not p.late]
         counts = {
             method: sum(p.method_id == method for p in timely)
@@ -1018,20 +1559,32 @@ class Ledger:
         }.items():
             for method_id in sorted({p.method_id for p in subset}):
                 members = [p for p in subset if p.method_id == method_id]
+                unknown = {
+                    p.prediction_id
+                    for p in members
+                    if p.prediction_id in latest
+                    and latest[p.prediction_id].settlement_provenance is not None
+                    and verification.get(latest[p.prediction_id].outcome_id)
+                    != "recomputed_current_environment"
+                }
                 paired = [
                     (p, latest[p.prediction_id])
                     for p in members
-                    if p.prediction_id in latest and latest[p.prediction_id].status == "settled"
+                    if p.prediction_id in latest
+                    and p.prediction_id not in unknown
+                    and latest[p.prediction_id].status == "settled"
                 ]
                 result = {
                     "issued": len(members),
                     "settled": len(paired),
-                    "pending": len(members) - len(paired),
+                    "pending": len(members) - len(paired) - len(unknown),
                     "settlement_coverage": len(paired) / len(members),
                     "brier_score": None,
                     "direction_accuracy": None,
                     "return_mae": None,
                 }
+                if unknown:
+                    result["verification_unknown"] = len(unknown)
                 if paired:
                     days = pd.Series([p.target_nav_date for p, _ in paired])
                     weights = 1 / days.map(days.value_counts()).to_numpy()
@@ -1070,4 +1623,7 @@ class Ledger:
             "forecast_coverage_by_method": coverage,
             "weighting": "equal_target_date",
             "target": "official_unit_nav_return",
+            "settlement_integrity_scope": (
+                "本地绑定可复核；账本可改写，完整删除唯一绑定后无法与旧无绑定结果区分。"
+            ),
         }

@@ -504,9 +504,19 @@ def test_existing_cycle_conflict_and_legacy_status(rig, monkeypatch):
     legacy = {
         k: v
         for k, v in original.items()
-        if k not in ("baseline_status", "snapshot_sha256", "information_cutoff")
+        if k not in ("baseline_status", "snapshot_sha256", "information_cutoff", "registry")
     }
     cycle_path.write_text(json.dumps(legacy))
+    # 已登记的目标日被删除标记时不能冒充旧周期。
+    status = live.write_report(None)["cycle_status"]
+    assert status["sentiment_status"] == "unknown" and status["error"]
+    # 临时账本中构造真实的旧版形态：没有周期登记事件。
+    for name in (
+        "forward_cycle_contexts.jsonl",
+        "forward_cycle_context_receipts.jsonl",
+        "forward_cycle_context_proofs.jsonl",
+    ):
+        (live.ledger.root / name).unlink()
     assert live.write_report(None)["cycle_status"]["sentiment_status"] == "awaiting_codex_forecasts"
     assert live.cycle()["cycle_status"]["baseline_status"] == "ready"
     bad = {**original, "base_nav_date": "2025-02-28"}
@@ -566,7 +576,7 @@ def test_partial_baseline_conflict_is_rejected_before_append(rig, monkeypatch):
     ).isoformat()
     cycle_path.write_text(json.dumps(cycle))
     before = live.ledger.records("predictions")
-    with pytest.raises(ValueError, match="部分基线"):
+    with pytest.raises(ValueError, match="周期登记身份与清单不一致"):
         live.cycle()
     assert live.ledger.records("predictions") == before
     assert not live.paper.report("frequency", [])["orders"]
