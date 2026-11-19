@@ -1,0 +1,11 @@
+{
+  "window_days": 180,
+  "minimum_lead_minutes": 30,
+  "holding_sessions": 10,
+  "nav_method_name": "codex_context_bounded_adjustment",
+  "nav_method_files": [
+    "config/forward-sentiment-method.md",
+    "config/context-adjustment-policy.json",
+    "src/fund_research/context_adjustment.py"
+  ]
+}

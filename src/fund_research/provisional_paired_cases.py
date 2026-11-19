@@ -3,7 +3,9 @@
 audit_paired_cases 固定主账户保留锁、配对数据库事务和 Ledger 锁，核验事前控制绑定，
 复用 ledger_net_audit 的 FIFO、费用、确认、到账和分红核心。_order_proof 将每笔
 买卖订单与冻结的每日决定、写后观察、预测、账户建议及 SQLite 请求关联；同一基金
-任一订单关联未知时，该基金各批次保持 unresolved。复核使用真实本机观察时间。
+任一订单关联未知时，该基金各批次保持 unresolved。无预测的到期清算订单关联
+事前条款、账户绑定、清算证明与完整请求，支持全仓和 FIFO 逐批两种清算方式。
+复核使用真实本机观察时间。
 _nav_proof 将已成交订单关联到账户快照对应的历史净值批次、原件和版本回执；
 返回前再次核验已使用证明、账本内容和控制绑定，变化时拒绝返回结果。
 依赖 provisional_paired_daily 的事件读取与已提交结果校验；不创建决定、案例回执、
@@ -17,15 +19,92 @@ from decimal import Decimal
 from . import ledger_net_audit, trusted_model_bytes
 from . import paired_portfolio_protocol as directories
 from . import provisional_comparison_policy as comparison
+from . import provisional_comparison_registry as registry
+from . import provisional_liquidation_terms as terms
 from . import provisional_paired_control as control
 from . import provisional_paired_daily as daily
+from . import provisional_paired_liquidation as liquidation
 from . import provisional_paired_live_evaluation as live_evaluation
+from . import provisional_paired_lot_liquidation as lot_liquidation
 from . import provisional_paired_refresh as refresh
 from . import provisional_paired_store as paired
 from . import provisional_trade_cases as cases
 from . import sentiment_forecast_intent as forecasts
 from . import versioned_nav_store as versions
 from .paper import _instant
+
+
+def _liquidation_proofs(session, db, view, protocol, binding, now, check):
+    """读取事前条款与订单证明，保持数据库只读并核验完整请求。"""
+    protocol_id = protocol["protocol_id"]
+    protocols, protocol_receipts = registry._records(session.ledger, now)
+    old_events, old_receipts = terms._records(session.ledger, protocols, protocol_receipts, now)
+    lot_events, lot_receipts = lot_liquidation._records(session, protocols, protocol_receipts, now)
+    old, lot = old_events.get(protocol_id), lot_events.get(protocol_id)
+    if bool(old) == bool(lot):
+        raise ValueError("liquidation terms unavailable or conflicting")
+    event = old or lot
+    receipt = (old_receipts if old else lot_receipts).get(protocol_id)
+    if (
+        receipt is None
+        or event["identity"]["binding_sha256"] != binding["binding"]["sha256"]
+        or _instant(event["recorded_at"]) < _instant(binding["binding"]["recorded_at"])
+    ):
+        raise ValueError("liquidation terms receipt or binding unavailable")
+    version = "v1" if old else "v2"
+    module = liquidation if old else lot_liquidation
+    terms._require_auto_plan(session, protocol_id, version, event["identity"]["terms"], now, check)
+    columns = db.execute(f"PRAGMA table_info({module._TABLE})").fetchall()
+    if [(row[1], row[2], row[5]) for row in columns] != [
+        ("request_id", "TEXT", 1),
+        ("payload", "TEXT", 0),
+    ]:
+        raise ValueError("liquidation proof table unavailable or invalid")
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='trigger' AND tbl_name=?", (module._TABLE,)
+    ).fetchone():
+        raise ValueError("liquidation proof trigger invalid")
+    grouped = module._proofs(db, view, protocol_id, event, receipt, now)
+    items = (
+        list(grouped.values()) if old else [item for group in grouped.values() for item in group]
+    )
+    result = {}
+    for item in items:
+        proof, order = item["proof"], item["order"]
+        identity = proof["identity"]
+        rows = db.execute(
+            "SELECT payload,order_id FROM requests WHERE account=? AND request=?",
+            (identity["account_id"], identity["request_id"]),
+        ).fetchall()
+        if len(rows) != 1 or rows[0][1] != order["order_id"]:
+            raise ValueError("liquidation request unavailable")
+        request = paired._read_json(rows[0][0])
+        if any(
+            request.get(key) != order.get(key)
+            for key in (
+                "fund_code",
+                "side",
+                "execution_date",
+                "prediction_id",
+                "rules",
+                "amount",
+                "units",
+            )
+        ):
+            raise ValueError("liquidation request mismatch")
+        key = (identity["account_id"], order["order_id"])
+        if key in result:
+            raise ValueError("liquidation order proof ambiguous")
+        result[key] = {
+            "kind": "liquidation_" + version,
+            "terms_id": event["terms_id"],
+            "terms_event_sha256": event["sha256"],
+            "terms_receipt_sha256": receipt["sha256"],
+            "liquidation_order_sha256": proof["payload_sha256"],
+            "order_id": order["order_id"],
+            "request_id": identity["request_id"],
+        }
+    return result
 
 
 def _order_proof(session, db, view, protocol, event, receipt, state, order, now):
@@ -280,28 +359,41 @@ def audit_paired_cases(session, path):
                 failures, proofs = {}, {}
                 for order in state["orders"]:
                     try:
-                        decision_id = directories._digest(
-                            [protocol_id, order["execution_date"], order["fund_code"]]
-                        )
-                        event = events[decision_id]
-                        order_proof = _order_proof(
-                            session,
-                            db,
-                            view,
-                            protocol,
-                            event,
-                            receipts.get(event["event_id"]),
-                            state,
-                            order,
-                            now,
-                        )
+                        event = None
+                        if order["prediction_id"] is None:
+                            proven = _liquidation_proofs(
+                                session, db, view, protocol, binding, now, check_ledger
+                            )
+                            order_proof = proven[(account, order["order_id"])]
+                        else:
+                            decision_id = directories._digest(
+                                [protocol_id, order["execution_date"], order["fund_code"]]
+                            )
+                            event = events[decision_id]
+                            order_proof = _order_proof(
+                                session,
+                                db,
+                                view,
+                                protocol,
+                                event,
+                                receipts.get(event["event_id"]),
+                                state,
+                                order,
+                                now,
+                            )
                         if order["status"] != "pending":
                             order_proof["nav_proof"] = _nav_proof(
                                 session, batches, protocol, state, order, now
                             )
                         proofs[order["order_id"]] = order_proof
                         verified_orders.append(
-                            (event, receipts.get(event["event_id"]), state, order, order_proof)
+                            (
+                                event,
+                                receipts.get(event["event_id"]) if event else None,
+                                state,
+                                order,
+                                order_proof,
+                            )
                         )
                     except (KeyError, TypeError, ValueError, OSError, ArithmeticError) as exc:
                         failures.setdefault(order["fund_code"], []).append(
@@ -349,7 +441,20 @@ def audit_paired_cases(session, path):
             if any(session.ledger._read(name) != records for name, records in nav_ledger.items()):
                 raise ValueError("NAV version ledger changed during audit")
             for event, receipt, state, order, original in verified_orders:
-                proof = _order_proof(session, db, view, protocol, event, receipt, state, order, now)
+                if event is None:
+                    proof = _liquidation_proofs(
+                        session,
+                        db,
+                        view,
+                        protocol,
+                        binding,
+                        _instant(session.clock()),
+                        check_ledger,
+                    )[(state["account_id"], order["order_id"])]
+                else:
+                    proof = _order_proof(
+                        session, db, view, protocol, event, receipt, state, order, now
+                    )
                 if order["status"] != "pending":
                     proof["nav_proof"] = _nav_proof(session, batches, protocol, state, order, now)
                 if proof != original:

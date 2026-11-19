@@ -6,6 +6,7 @@ prepare_default_comparison 读取已登记的方法和开发候选模型，复�
 开发选择策略，预算按分和基金代码确定性分配。方法文件与登记快照须逐字一致。
 新协议在账户初始化前登记独立清算交接计划及观察，再固定清算条款；旧协议仅
 读取已有条款。缺少计划且尚未绑定账户时等待，避免将中断的新协议当作旧协议。
+新计划默认 v2 逐批清算；已有 v1 或 v2 计划按冻结版本恢复。
 中断恢复使用真实时钟，计划或条款未及时固定时保留失败状态。
 周期锁和账本锁覆盖查找与初始化，同基金范围已有自动窗口时保留其协议；
 配置变化须等待该窗口结束后再建立新的协议。
@@ -17,6 +18,7 @@ import json
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, model_validator
@@ -26,6 +28,7 @@ from . import provisional_comparison_registry as registry
 from . import provisional_liquidation_terms as liquidation
 from . import provisional_model_registry as models
 from . import provisional_paired_control as control
+from . import provisional_paired_lot_liquidation as lot_liquidation
 from . import trade_candidate_selection as selection
 from .live import valuation_dates
 from .models import Method, method_content_id
@@ -51,6 +54,7 @@ class ComparisonDefaults(BaseModel):
     max_drawdown: Decimal = Field(ge=0, le=1, allow_inf_nan=False)
     max_unknown_fraction: Decimal = Field(ge=0, le=1, allow_inf_nan=False)
     max_single_loss: Decimal = Field(ge=0, le=1, allow_inf_nan=False)
+    liquidation_version: Literal["v1", "v2"] = "v2"
 
     @model_validator(mode="after")
     def validate_files(self):
@@ -192,7 +196,13 @@ def _complete(session, event, *, reused, handoff):
             raise ValueError(
                 "automatic liquidation plan observation must precede account control plan"
             )
-        current = liquidation.read_liquidation_terms(session, protocol_id)
+        version = auto_liquidation.plan_version(handoff["plan"])
+        current = (
+            liquidation.read_liquidation_terms(session, protocol_id)
+            if version == "v1"
+            else lot_liquidation.read_lot_terms(session, protocol_id)
+        )
+        current = {**current, "version": version}
         if current["status"] != "ready" and _instant(session.clock()) >= _instant(
             policy["start_at"]
         ):
@@ -203,9 +213,18 @@ def _complete(session, event, *, reused, handoff):
                 "comparison": result,
                 "liquidation": current,
             }
-        current = liquidation.register_liquidation_terms(
-            session, protocol_id, handoff["plan"]["identity"]["terms"]
-        )
+        frozen_terms = handoff["plan"]["identity"]["terms"]
+        if version == "v1":
+            current = liquidation.register_liquidation_terms(session, protocol_id, frozen_terms)
+        else:
+            current = lot_liquidation.register_lot_terms(session, protocol_id, frozen_terms)
+            current = {
+                **current,
+                "terms_id": current["event"]["terms_id"],
+                "terms": current["event"]["identity"]["terms"],
+                "durability_receipt": current["receipt"],
+            }
+        current = {**current, "version": version}
     else:
         current = liquidation.read_liquidation_terms(session, protocol_id)
     return {
@@ -234,7 +253,8 @@ def prepare_default_comparison(session, *, project_root, defaults, selection_pol
             for code, fund in sorted(session.funds.items())
         }
         spec = {
-            "defaults": defaults.model_dump(mode="json"),
+            # 延续旧协议命名，版本切换只影响下一个窗口的事前计划。
+            "defaults": defaults.model_dump(mode="json", exclude={"liquidation_version"}),
             "selection_policy": selection_policy,
             "nav_method_id": method.method_id,
             "funds": funds,
@@ -314,7 +334,9 @@ def prepare_default_comparison(session, *, project_root, defaults, selection_pol
         )
         registered = registry.register(session, protocol.model_dump(mode="json"))
         handoff = (
-            auto_liquidation.create_plan(session, registered) if registered["created"] else None
+            auto_liquidation.create_plan(session, registered, version=defaults.liquidation_version)
+            if registered["created"]
+            else None
         )
         events, _ = registry._records(session.ledger, _instant(session.clock()))
         return _complete(session, events[registered["protocol_id"]], reused=False, handoff=handoff)

@@ -4,6 +4,12 @@ CounterfactualProtocol 冻结未来窗口、预测观察截止、基金规则与
 已登记候选模型、入选条件、固定持有开放日及延迟退出处理；FundScenario 包含每只
 基金的费用规则和规则来源。主策略模型的最终净盈利概率与固定期限标签使用不同
 目标身份，前者只能作为描述性参照，不能冒充对新标签训练或验证的概率。
+CounterfactualColdProtocol 是独立 v2 身份，明确在冻结时没有模型；解析分派保留
+v1 的原始字段、规范化形式和哈希。未来登记模型不会改变既有无模型协议。
+CounterfactualAutomaticProtocol 使用独立 v3 身份，增加事前依赖检查的完成凭证；
+seal 写入后重验方法和受保留锁保护的主账户，再写入独立完成观察。读取者只在
+完成观察有效时使用自动协议确认，v1/v2 协议沿用原有格式。未完成的 v3 仅可在
+开始前重验恢复；文件的非协作并发写入和独立时间认证保持本机观察边界。
 
 register_plan 复用 Ledger 锁、配对登记的模型/方法核验、目录 fsync 与写后观察，
 在主账户保留锁内复验回执写入前后的冻结依赖，写出事前完成确认；同内容重试
@@ -35,7 +41,11 @@ from .paper import FundRules, _instant
 _EVENTS = "shadow_counterfactual_plans"
 _RECEIPTS = "shadow_counterfactual_plan_receipts"
 _CONFIRMATIONS = "shadow_counterfactual_plan_confirmations"
+_AUTOMATIC_SEALS = "shadow_counterfactual_automatic_plan_seals"
+_AUTOMATIC_COMPLETIONS = "shadow_counterfactual_automatic_plan_completions"
 _SCHEMA = "shadow_counterfactual_plan_v1"
+_SCHEMA_V2 = "shadow_counterfactual_plan_v2"
+_SCHEMA_V3 = "shadow_counterfactual_plan_v3"
 _RECEIPT_SCHEMA = "shadow_counterfactual_plan_receipt_v1"
 _MAIN_TARGET = "positive_final_net_profit_among_completed_nonzero_cases"
 _SHADOW_TARGET = "positive_final_net_profit_fixed_holding_sessions_among_completed_nonzero_cases"
@@ -124,6 +134,63 @@ class CounterfactualProtocol(BaseModel):
         return self
 
 
+class CounterfactualColdProtocol(CounterfactualProtocol):
+    """在冻结时明确没有模型的固定期限观察协议。"""
+
+    schema_version: Literal["shadow_counterfactual_protocol_v2"] = (
+        "shadow_counterfactual_protocol_v2"
+    )
+    candidate_model_id: None = None
+    candidate_model_sha256: None = None
+    main_strategy_probability_target: None = None
+    current_model_use: Literal["no_model_bound"] = "no_model_bound"
+    model_binding: Literal["none_at_freeze"]
+
+
+class CounterfactualAutomaticProtocol(CounterfactualColdProtocol):
+    """自动登记的无模型协议，完成确认须包含事前依赖核验。"""
+
+    schema_version: Literal["shadow_counterfactual_protocol_v3"] = (
+        "shadow_counterfactual_protocol_v3"
+    )
+
+
+def parse_protocol(value):
+    """按冻结 schema 验证协议，v1 不加入 v2 字段或改变规范化内容。"""
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json")
+    if not isinstance(value, dict):
+        raise ValueError("counterfactual protocol must be an object")
+    version = value.get("schema_version", "shadow_counterfactual_protocol_v1")
+    if version == "shadow_counterfactual_protocol_v1":
+        return CounterfactualProtocol.model_validate(value)
+    if version == "shadow_counterfactual_protocol_v2":
+        return CounterfactualColdProtocol.model_validate(value)
+    if version == "shadow_counterfactual_protocol_v3":
+        return CounterfactualAutomaticProtocol.model_validate(value)
+    raise ValueError("unsupported counterfactual protocol version")
+
+
+def _is_cold(policy):
+    return policy["schema_version"] in {
+        "shadow_counterfactual_protocol_v2",
+        "shadow_counterfactual_protocol_v3",
+    }
+
+
+def _verify_bound_records(session, event, now):
+    """逐版本重验冻结方法及可选模型的原始账本。"""
+    if not _is_cold(event["identity"]["policy"]):
+        return comparison_registry._verify_bound_records(session, event, now)
+    if (
+        comparison_registry._method(session, event["identity"]["policy"], now)
+        != event["identity"]["nav_method"]
+    ):
+        raise ValueError("counterfactual NAV method record changed")
+    if event["identity"]["model"] is not None:
+        raise ValueError("model-free counterfactual contains a model binding")
+
+
 def _source_hash():
     digest = hashlib.sha256()
     raw = Path(__file__).read_bytes()
@@ -149,7 +216,7 @@ def _configuration(session, policy):
     return configured
 
 
-def _records(ledger, now):
+def _records(ledger, now, *, include_unsealed=False):
     entries = ledger._read(_EVENTS)
     by_id, by_event, seen_policies = {}, {}, set()
     for event in entries:
@@ -167,15 +234,22 @@ def _records(ledger, now):
             identity = event["identity"]
             if set(identity) != {"policy", "configuration", "nav_method", "model", "source_sha256"}:
                 raise ValueError("invalid plan identity")
-            policy = CounterfactualProtocol.model_validate(identity["policy"]).model_dump(
-                mode="json"
-            )
+            policy = parse_protocol(identity["policy"]).model_dump(mode="json")
             method = Method.model_validate(identity["nav_method"])
             model = identity["model"]
+            cold = _is_cold(policy)
+            model_mismatch = (
+                model is not None
+                if cold
+                else model["model_id"] != policy["candidate_model_id"]
+                or model["model_sha256"] != policy["candidate_model_sha256"]
+                or _instant(model["receipt_observed_at"]) > _instant(policy["frozen_at"])
+            )
             uuid.UUID(event["event_id"])
             recorded = _instant(event["recorded_at"])
             if (
-                event["schema"] != _SCHEMA
+                event["schema"]
+                != (_SCHEMA_V3 if _automatic(policy) else _SCHEMA_V2 if cold else _SCHEMA)
                 or policy != identity["policy"]
                 or event["plan_id"] != _digest(identity)
                 or event["policy_sha256"] != _digest(policy)
@@ -194,9 +268,7 @@ def _records(ledger, now):
                 )
                 != method.method_id
                 or _instant(method.recorded_at) > _instant(policy["frozen_at"])
-                or model["model_id"] != policy["candidate_model_id"]
-                or model["model_sha256"] != policy["candidate_model_sha256"]
-                or _instant(model["receipt_observed_at"]) > _instant(policy["frozen_at"])
+                or model_mismatch
                 or not _instant(policy["frozen_at"]) <= recorded < _instant(policy["start_at"])
                 or recorded > now
                 or identity["configuration"]
@@ -282,7 +354,129 @@ def _records(ledger, now):
             seen_confirmations.add(confirmation["confirmation_id"])
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ValueError("invalid counterfactual confirmation ledger") from exc
+    seals = {}
+    for seal in ledger._read(_AUTOMATIC_SEALS):
+        try:
+            event = by_event[seal["event_id_ref"]]
+            confirmation = confirmations[event["event_id"]]
+            uuid.UUID(seal["seal_id"])
+            if (
+                set(seal)
+                != {
+                    "seal_id",
+                    "event_id_ref",
+                    "plan_id",
+                    "confirmation_sha256_ref",
+                    "observed_at",
+                    "seal_sha256",
+                }
+                or not _automatic(event["identity"]["policy"])
+                or event["event_id"] in seals
+                or seal["plan_id"] != event["plan_id"]
+                or seal["confirmation_sha256_ref"] != confirmation["confirmation_sha256"]
+                or seal["seal_sha256"]
+                != _digest({k: v for k, v in seal.items() if k != "seal_sha256"})
+                or not _instant(confirmation["confirmed_at"])
+                <= _instant(seal["observed_at"])
+                < _instant(event["identity"]["policy"]["start_at"])
+                or _instant(seal["observed_at"]) > now
+            ):
+                raise ValueError("invalid automatic seal")
+            seals[event["event_id"]] = seal
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("invalid automatic plan seal ledger") from exc
+    completions = {}
+    for completion in ledger._read(_AUTOMATIC_COMPLETIONS):
+        try:
+            event = by_event[completion["event_id_ref"]]
+            seal = seals[event["event_id"]]
+            uuid.UUID(completion["completion_id"])
+            if (
+                set(completion)
+                != {
+                    "completion_id",
+                    "event_id_ref",
+                    "plan_id",
+                    "seal_sha256_ref",
+                    "observed_at",
+                    "completion_sha256",
+                }
+                or event["event_id"] in completions
+                or completion["plan_id"] != event["plan_id"]
+                or completion["seal_sha256_ref"] != seal["seal_sha256"]
+                or completion["completion_sha256"]
+                != _digest({k: v for k, v in completion.items() if k != "completion_sha256"})
+                or not _instant(seal["observed_at"])
+                <= _instant(completion["observed_at"])
+                < _instant(event["identity"]["policy"]["start_at"])
+                or _instant(completion["observed_at"]) > now
+            ):
+                raise ValueError("invalid automatic completion")
+            completions[event["event_id"]] = completion
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("invalid automatic plan completion ledger") from exc
+    if not include_unsealed:
+        confirmations = {
+            key: value
+            for key, value in confirmations.items()
+            if not _automatic(by_event[key]["identity"]["policy"]) or key in completions
+        }
     return by_id, observations, confirmations
+
+
+def _automatic(policy):
+    return policy["schema_version"] == "shadow_counterfactual_protocol_v3"
+
+
+class AutomaticDependencyUnavailable(ValueError):
+    """自动登记的事前依赖不再满足检查。"""
+
+
+def _seal_automatic(session, event, confirmation, guard, reserved, check):
+    """在确认写入后重验依赖，再记录可供读取者使用的完成凭证。"""
+    _verify_dependencies(session, event, reserved)
+    guard(reserved)
+    observed = _instant(session.clock())
+    if (
+        not _instant(confirmation["confirmed_at"])
+        <= observed
+        < _instant(event["identity"]["policy"]["start_at"])
+    ):
+        raise AutomaticDependencyUnavailable("automatic observation must precede start")
+    seal = {
+        "seal_id": uuid.uuid4().hex,
+        "event_id_ref": event["event_id"],
+        "plan_id": event["plan_id"],
+        "confirmation_sha256_ref": confirmation["confirmation_sha256"],
+        "observed_at": observed.isoformat(),
+    }
+    seal["seal_sha256"] = _digest(seal)
+    session.ledger._append(_AUTOMATIC_SEALS, seal)
+    comparison_registry._sync(session.ledger, _AUTOMATIC_SEALS, check)
+    return seal
+
+
+def _complete_automatic(session, event, seal, guard, reserved, check):
+    """同步 seal 后复核依赖，并以实际时间登记事前完成观察。"""
+    _verify_dependencies(session, event, reserved)
+    guard(reserved)
+    observed = _instant(session.clock())
+    if (
+        not _instant(seal["observed_at"])
+        <= observed
+        < _instant(event["identity"]["policy"]["start_at"])
+    ):
+        raise AutomaticDependencyUnavailable("automatic completion must precede start")
+    completion = {
+        "completion_id": uuid.uuid4().hex,
+        "event_id_ref": event["event_id"],
+        "plan_id": event["plan_id"],
+        "seal_sha256_ref": seal["seal_sha256"],
+        "observed_at": observed.isoformat(),
+    }
+    completion["completion_sha256"] = _digest(completion)
+    session.ledger._append(_AUTOMATIC_COMPLETIONS, completion)
+    comparison_registry._sync(session.ledger, _AUTOMATIC_COMPLETIONS, check)
 
 
 def _result(session, event, receipt, confirmation, *, created, reserved=None):
@@ -295,17 +489,20 @@ def _result(session, event, receipt, confirmation, *, created, reserved=None):
         )
     except (ValueError, KeyError, TypeError):
         configuration = "changed"
-    try:
-        inspected = models.inspect_provisional_candidate(
-            session, identity["model"]["model_id"], _reserved_account=reserved
-        )
-        model_status = (
-            inspected["status"]
-            if inspected["model_event_id"] == identity["model"]["event_id"]
-            else "changed"
-        )
-    except (OSError, ValueError, RuntimeError, KeyError):
-        model_status = "unavailable"
+    if _is_cold(identity["policy"]):
+        model_status = "not_bound"
+    else:
+        try:
+            inspected = models.inspect_provisional_candidate(
+                session, identity["model"]["model_id"], _reserved_account=reserved
+            )
+            model_status = (
+                inspected["status"]
+                if inspected["model_event_id"] == identity["model"]["event_id"]
+                else "changed"
+            )
+        except (OSError, ValueError, RuntimeError, KeyError):
+            model_status = "unavailable"
     return {
         "plan_id": event["plan_id"],
         "event_id": event["event_id"],
@@ -338,14 +535,22 @@ def _verify_dependencies(session, event, reserved):
         or _LOADED_SOURCE != identity["source_sha256"]
         or _configuration(session, policy) != identity["configuration"]
         or comparison_registry._method(session, policy, now) != identity["nav_method"]
-        or comparison_registry._model(session, policy, now, reserved) != identity["model"]
+        or (
+            identity["model"] is not None
+            if _is_cold(policy)
+            else comparison_registry._model(session, policy, now, reserved) != identity["model"]
+        )
     ):
         raise ValueError("counterfactual dependencies changed during registration")
 
 
-def register_plan(session, protocol):
+def register_plan(session, protocol, *, _automatic_guard=None):
     """在同一账户保留锁内写回执并复核，最后固定事前确认。"""
-    policy = CounterfactualProtocol.model_validate(protocol).model_dump(mode="json")
+    policy = parse_protocol(protocol).model_dump(mode="json")
+    cold = _is_cold(policy)
+    automatic = _automatic(policy)
+    if automatic and not callable(_automatic_guard):
+        raise ValueError("automatic plan requires guarded registration")
     with (
         session.lock,
         session.ledger.lock,
@@ -353,14 +558,16 @@ def register_plan(session, protocol):
         cases._reserve_account(session) as reserved,
     ):
         now = _instant(session.clock())
-        events, receipts, confirmations = _records(session.ledger, now)
+        events, receipts, confirmations = _records(session.ledger, now, include_unsealed=True)
+        if automatic:
+            _automatic_guard(reserved)
         matches = [event for event in events.values() if event["policy_sha256"] == _digest(policy)]
         if len(matches) > 1:
             raise ValueError("counterfactual plan ambiguous")
         if matches:
             event = matches[0]
             comparison_registry._sync(session.ledger, _EVENTS, check)
-            comparison_registry._verify_bound_records(session, event, now)
+            _verify_bound_records(session, event, now)
             receipt = receipts.get(event["event_id"])
             confirmation = confirmations.get(event["event_id"])
             if receipt is not None:
@@ -368,6 +575,22 @@ def register_plan(session, protocol):
                 if confirmation is None:
                     raise ValueError("unconfirmed plan receipt cannot be recovered")
                 comparison_registry._sync(session.ledger, _CONFIRMATIONS, check)
+                if automatic:
+                    _, _, sealed = _records(session.ledger, _instant(session.clock()))
+                    if event["event_id"] not in sealed:
+                        existing_seals = [
+                            item
+                            for item in session.ledger._read(_AUTOMATIC_SEALS)
+                            if item["event_id_ref"] == event["event_id"]
+                        ]
+                        if existing_seals:
+                            seal = existing_seals[0]
+                            comparison_registry._sync(session.ledger, _AUTOMATIC_SEALS, check)
+                        else:
+                            seal = _seal_automatic(
+                                session, event, confirmation, _automatic_guard, reserved, check
+                            )
+                        _complete_automatic(session, event, seal, _automatic_guard, reserved, check)
                 return _result(
                     session, event, receipt, confirmation, created=False, reserved=reserved
                 )
@@ -381,10 +604,11 @@ def register_plan(session, protocol):
                 raise RuntimeError("counterfactual source changed; reload modules")
             configuration = _configuration(session, policy)
             method = comparison_registry._method(session, policy, now)
-            model = comparison_registry._model(session, policy, now, reserved)
-            if _instant(method["recorded_at"]) > _instant(policy["frozen_at"]) or _instant(
-                model["receipt_observed_at"]
-            ) > _instant(policy["frozen_at"]):
+            model = None if cold else comparison_registry._model(session, policy, now, reserved)
+            if _instant(method["recorded_at"]) > _instant(policy["frozen_at"]) or (
+                model is not None
+                and _instant(model["receipt_observed_at"]) > _instant(policy["frozen_at"])
+            ):
                 raise ValueError("plan dependencies were not available at freeze")
             recorded = _instant(session.clock())
             if recorded < now or recorded >= _instant(policy["start_at"]):
@@ -397,7 +621,7 @@ def register_plan(session, protocol):
                 "source_sha256": _LOADED_SOURCE,
             }
             event = {
-                "schema": _SCHEMA,
+                "schema": _SCHEMA_V3 if automatic else _SCHEMA_V2 if cold else _SCHEMA,
                 "plan_id": _digest(identity),
                 "event_id": uuid.uuid4().hex,
                 "identity": identity,
@@ -408,6 +632,8 @@ def register_plan(session, protocol):
             session.ledger._append(_EVENTS, event)
             comparison_registry._sync(session.ledger, _EVENTS, check)
         _verify_dependencies(session, event, reserved)
+        if automatic:
+            _automatic_guard(reserved)
         observed = _instant(session.clock())
         if not _instant(event["recorded_at"]) <= observed < _instant(policy["start_at"]):
             raise ValueError("counterfactual observation must precede start")
@@ -423,6 +649,8 @@ def register_plan(session, protocol):
         session.ledger._append(_RECEIPTS, receipt)
         comparison_registry._sync(session.ledger, _RECEIPTS, check)
         _verify_dependencies(session, event, reserved)
+        if automatic:
+            _automatic_guard(reserved)
         confirmed = _instant(session.clock())
         if not observed <= confirmed < _instant(policy["start_at"]):
             raise ValueError("counterfactual confirmation must precede start")
@@ -437,6 +665,9 @@ def register_plan(session, protocol):
         confirmation["confirmation_sha256"] = _digest(confirmation)
         session.ledger._append(_CONFIRMATIONS, confirmation)
         comparison_registry._sync(session.ledger, _CONFIRMATIONS, check)
+        if automatic:
+            seal = _seal_automatic(session, event, confirmation, _automatic_guard, reserved, check)
+            _complete_automatic(session, event, seal, _automatic_guard, reserved, check)
         return _result(
             session, event, receipt, confirmation, created=not matches, reserved=reserved
         )
@@ -453,11 +684,14 @@ def read_plan(session, plan_id):
         if event is None:
             raise ValueError("counterfactual plan unavailable")
         comparison_registry._sync(session.ledger, _EVENTS, check)
-        comparison_registry._verify_bound_records(session, event, now)
+        _verify_bound_records(session, event, now)
         receipt = receipts.get(event["event_id"])
         confirmation = confirmations.get(event["event_id"])
         if receipt:
             comparison_registry._sync(session.ledger, _RECEIPTS, check)
         if confirmation:
             comparison_registry._sync(session.ledger, _CONFIRMATIONS, check)
+            if _automatic(event["identity"]["policy"]):
+                comparison_registry._sync(session.ledger, _AUTOMATIC_SEALS, check)
+                comparison_registry._sync(session.ledger, _AUTOMATIC_COMPLETIONS, check)
         return _result(session, event, receipt, confirmation, created=False)

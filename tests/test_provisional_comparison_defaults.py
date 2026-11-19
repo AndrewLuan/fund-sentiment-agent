@@ -9,6 +9,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from threading import Event
 from zoneinfo import ZoneInfo
 
@@ -21,6 +22,7 @@ from test_provisional_comparison_registry import prepared as prepared
 
 from fund_research import provisional_comparison_defaults as automatic
 from fund_research import provisional_liquidation_terms as liquidation
+from fund_research import provisional_paired_lot_liquidation as lot_liquidation
 
 
 @pytest.fixture
@@ -69,6 +71,7 @@ def test_prepare_and_retry_reuses_frozen_protocol(ticking, config, tmp_path):
     assert first["status"] == "ready"
     assert first["reused"] is False
     assert first["liquidation"]["status"] == "ready"
+    assert first["liquidation"]["version"] == "v2"
     data = first["comparison"]
     policy = data["protocol"]["protocol"]
     assert policy["candidate_model_id"] == model["model_id"]
@@ -82,6 +85,7 @@ def test_prepare_and_retry_reuses_frozen_protocol(ticking, config, tmp_path):
     assert datetime.fromisoformat(data["binding"]["recorded_at"]) < start
     assert datetime.fromisoformat(data["store"]["observation"]["observed_at"]) < start
     handoff = automatic.auto_liquidation.read_plan(live, data["protocol"]["protocol_id"])
+    assert handoff["plan"]["identity"]["terms_version"] == "v2"
     assert datetime.fromisoformat(handoff["receipt"]["observed_at"]) < datetime.fromisoformat(
         data["plan"]["recorded_at"]
     )
@@ -167,8 +171,8 @@ def test_active_protocol_is_reused_before_searching_for_newer_model(
     assert len(live.ledger._read(automatic.registry._EVENTS)) == 1
     assert len(live.ledger._read(automatic.auto_liquidation._EVENTS)) == 1
     assert len(live.ledger._read(automatic.auto_liquidation._RECEIPTS)) == 1
-    assert len(live.ledger._read(liquidation._EVENTS)) == 1
-    assert len(live.ledger._read(liquidation._RECEIPTS)) == 1
+    assert len(live.ledger._read(lot_liquidation._EVENTS)) == 1
+    assert len(live.ledger._read(lot_liquidation._RECEIPTS)) == 1
 
 
 def test_competing_preparation_does_not_create_duplicate_account(
@@ -183,9 +187,12 @@ def test_competing_preparation_does_not_create_duplicate_account(
         assert release.wait(timeout=10)
         return original(session, protocol)
 
-    def prepare():
+    def prepare(version="v2"):
         return automatic.prepare_default_comparison(
-            live, project_root=tmp_path, defaults=config, selection_policy=POLICY
+            live,
+            project_root=tmp_path,
+            defaults={**config, "liquidation_version": version},
+            selection_policy=POLICY,
         )
 
     monkeypatch.setattr(automatic.control, "initialize_comparison", delayed)
@@ -194,18 +201,19 @@ def test_competing_preparation_does_not_create_duplicate_account(
         try:
             assert entered.wait(timeout=10)
             with pytest.raises(Timeout):
-                prepare()
+                prepare("v1")
         finally:
             release.set()
         first = pending.result(timeout=20)
-    retry = prepare()
+    retry = prepare("v1")
     assert retry["reused"] is True
     assert retry["comparison"]["binding"] == first["comparison"]["binding"]
+    assert retry["liquidation"]["version"] == first["liquidation"]["version"] == "v2"
     assert len(live.ledger._read(automatic.registry._EVENTS)) == 1
     assert len(live.ledger._read(automatic.auto_liquidation._EVENTS)) == 1
     assert len(live.ledger._read(automatic.auto_liquidation._RECEIPTS)) == 1
-    assert len(live.ledger._read(liquidation._EVENTS)) == 1
-    assert len(live.ledger._read(liquidation._RECEIPTS)) == 1
+    assert len(live.ledger._read(lot_liquidation._EVENTS)) == 1
+    assert len(live.ledger._read(lot_liquidation._RECEIPTS)) == 1
 
 
 def test_model_and_method_unavailable_wait_without_creating_protocol(tmp_path, config):
@@ -265,7 +273,7 @@ def test_method_snapshot_must_match_the_complete_file_set(ticking, config, tmp_p
 def test_historical_protocol_without_handoff_stays_legacy(ticking, config, tmp_path, monkeypatch):
     live, _, _, _, _ = ticking
     original = automatic.auto_liquidation.create_plan
-    monkeypatch.setattr(automatic.auto_liquidation, "create_plan", lambda *_: None)
+    monkeypatch.setattr(automatic.auto_liquidation, "create_plan", lambda *_args, **_kwargs: None)
     first = automatic.prepare_default_comparison(
         live, project_root=tmp_path, defaults=config, selection_policy=POLICY
     )
@@ -280,6 +288,7 @@ def test_historical_protocol_without_handoff_stays_legacy(ticking, config, tmp_p
     assert again["reused"] and again["liquidation"]["status"] == "legacy"
     assert live.ledger._read(automatic.auto_liquidation._EVENTS) == []
     assert live.ledger._read(liquidation._EVENTS) == []
+    assert live.ledger._read(lot_liquidation._EVENTS) == []
 
 
 def test_interruption_before_plan_cannot_initialize_as_legacy(
@@ -382,24 +391,25 @@ def test_plan_observation_deadline_preserves_incomplete_protocol(
 
 def test_terms_deadline_does_not_backfill_started_account(ticking, config, tmp_path, monkeypatch):
     live, clock, _, _, _ = ticking
-    original = liquidation.register_liquidation_terms
+    original = lot_liquidation.register_lot_terms
 
     def interrupted(*_args, **_kwargs):
         raise OSError("synthetic terms interruption")
 
-    monkeypatch.setattr(liquidation, "register_liquidation_terms", interrupted)
+    monkeypatch.setattr(lot_liquidation, "register_lot_terms", interrupted)
     with pytest.raises(OSError, match="synthetic terms interruption"):
         automatic.prepare_default_comparison(
             live, project_root=tmp_path, defaults=config, selection_policy=POLICY
         )
-    monkeypatch.setattr(liquidation, "register_liquidation_terms", original)
+    monkeypatch.setattr(lot_liquidation, "register_lot_terms", original)
     protocol = live.ledger._read(automatic.registry._EVENTS)[0]
     clock[0] = datetime.fromisoformat(protocol["identity"]["policy"]["start_at"])
     result = automatic.prepare_default_comparison(
         live, project_root=tmp_path, defaults=config, selection_policy=POLICY
     )
     assert result["status"] == "waiting" and result["reason"] == "liquidation_terms_expired"
-    assert result["liquidation"]["status"] == "legacy"
+    assert result["liquidation"]["status"] == "unregistered"
+    assert result["liquidation"]["version"] == "v2"
     assert live.ledger._read(liquidation._EVENTS) == []
 
 
@@ -417,8 +427,211 @@ def test_damaged_handoff_does_not_create_more_records(ticking, config, tmp_path)
             live, project_root=tmp_path, defaults=config, selection_policy=POLICY
         )
     assert len(live.ledger._read(automatic.registry._EVENTS)) == 1
-    assert len(live.ledger._read(liquidation._EVENTS)) == 1
+    assert len(live.ledger._read(lot_liquidation._EVENTS)) == 1
     assert first["liquidation"]["status"] == "ready"
+
+
+def test_v1_plan_and_terms_remain_fixed_after_default_changes(ticking, config, tmp_path):
+    live, clock, _, _, _ = ticking
+    v1 = automatic.prepare_default_comparison(
+        live,
+        project_root=tmp_path,
+        defaults={**config, "liquidation_version": "v1"},
+        selection_policy=POLICY,
+    )
+    protocol_id = v1["comparison"]["protocol"]["protocol_id"]
+    handoff = automatic.auto_liquidation.read_plan(live, protocol_id)
+    assert handoff["plan"]["schema"] == "provisional_auto_liquidation_plan_v1"
+    assert "terms_version" not in handoff["plan"]["identity"]
+    assert v1["liquidation"]["version"] == "v1"
+    old_events = live.ledger._read(liquidation._EVENTS)
+    clock[0] += timedelta(minutes=1)
+    resumed = automatic.prepare_default_comparison(
+        live,
+        project_root=tmp_path,
+        defaults={**config, "liquidation_version": "v2"},
+        selection_policy=POLICY,
+    )
+    assert resumed["reused"] and resumed["comparison"]["protocol"]["protocol_id"] == protocol_id
+    assert resumed["liquidation"]["version"] == "v1"
+    assert resumed["liquidation"]["terms_id"] == v1["liquidation"]["terms_id"]
+    assert live.ledger._read(liquidation._EVENTS) == old_events
+    assert live.ledger._read(lot_liquidation._EVENTS) == []
+    clock[0] = datetime.fromisoformat(
+        v1["comparison"]["protocol"]["protocol"]["start_at"]
+    ) + timedelta(minutes=1)
+    later = automatic.prepare_default_comparison(
+        live,
+        project_root=tmp_path,
+        defaults=config,
+        selection_policy=POLICY,
+    )
+    assert later["liquidation"]["version"] == "v1"
+
+
+def test_v2_term_interruption_recovers_original_version(ticking, config, tmp_path, monkeypatch):
+    live, clock, _, _, _ = ticking
+    sync = automatic.control._sync
+    calls = []
+
+    def interrupted(ledger, name, check):
+        if name == lot_liquidation._EVENTS and not calls:
+            calls.append(True)
+            raise OSError("synthetic v2 terms interruption")
+        return sync(ledger, name, check)
+
+    monkeypatch.setattr(automatic.control, "_sync", interrupted)
+    with pytest.raises(OSError, match="v2 terms interruption"):
+        automatic.prepare_default_comparison(
+            live,
+            project_root=tmp_path,
+            defaults=config,
+            selection_policy=POLICY,
+        )
+    original = live.ledger._read(lot_liquidation._EVENTS)[0]
+    result = automatic.prepare_default_comparison(
+        live,
+        project_root=tmp_path,
+        defaults={**config, "liquidation_version": "v1"},
+        selection_policy=POLICY,
+    )
+    assert result["reused"] and result["liquidation"]["version"] == "v2"
+    assert result["liquidation"]["event"] == original
+    assert len(live.ledger._read(lot_liquidation._EVENTS)) == 1
+    assert len(live.ledger._read(lot_liquidation._RECEIPTS)) == 1
+    assert live.ledger._read(liquidation._EVENTS) == []
+    clock[0] = datetime.fromisoformat(
+        result["comparison"]["protocol"]["protocol"]["start_at"]
+    ) + timedelta(minutes=1)
+    after_start = automatic.prepare_default_comparison(
+        live,
+        project_root=tmp_path,
+        defaults={**config, "liquidation_version": "v1"},
+        selection_policy=POLICY,
+    )
+    assert after_start["liquidation"]["version"] == "v2"
+    assert after_start["liquidation"]["terms_id"] == original["terms_id"]
+
+
+def test_conflicting_v1_terms_cannot_convert_frozen_v2_plan(ticking, config, tmp_path, monkeypatch):
+    live, _, _, _, _ = ticking
+    register = lot_liquidation.register_lot_terms
+
+    def interrupted(*_args, **_kwargs):
+        raise OSError("synthetic before v2 terms")
+
+    monkeypatch.setattr(lot_liquidation, "register_lot_terms", interrupted)
+    with pytest.raises(OSError, match="before v2 terms"):
+        automatic.prepare_default_comparison(
+            live,
+            project_root=tmp_path,
+            defaults=config,
+            selection_policy=POLICY,
+        )
+    monkeypatch.setattr(lot_liquidation, "register_lot_terms", register)
+    protocol = live.ledger._read(automatic.registry._EVENTS)[0]
+    with pytest.raises(ValueError, match="automatic liquidation plan version conflict"):
+        liquidation.register_liquidation_terms(live, protocol["protocol_id"], {})
+    recovered = automatic.prepare_default_comparison(
+        live, project_root=tmp_path, defaults=config, selection_policy=POLICY
+    )
+    assert recovered["liquidation"]["status"] == "ready"
+    assert recovered["liquidation"]["version"] == "v2"
+    assert live.ledger._read(liquidation._EVENTS) == []
+    assert len(live.ledger._read(lot_liquidation._EVENTS)) == 1
+
+
+def test_conflicting_v2_terms_cannot_poison_frozen_v1_plan(ticking, config, tmp_path, monkeypatch):
+    live, _, _, _, _ = ticking
+    original = liquidation.register_liquidation_terms
+
+    def interrupted(*_args, **_kwargs):
+        raise OSError("synthetic before v1 terms")
+
+    monkeypatch.setattr(liquidation, "register_liquidation_terms", interrupted)
+    with pytest.raises(OSError, match="before v1 terms"):
+        automatic.prepare_default_comparison(
+            live,
+            project_root=tmp_path,
+            defaults={**config, "liquidation_version": "v1"},
+            selection_policy=POLICY,
+        )
+    monkeypatch.setattr(liquidation, "register_liquidation_terms", original)
+    protocol = live.ledger._read(automatic.registry._EVENTS)[0]
+    with pytest.raises(ValueError, match="automatic liquidation plan version conflict"):
+        lot_liquidation.register_lot_terms(live, protocol["protocol_id"])
+    recovered = automatic.prepare_default_comparison(
+        live,
+        project_root=tmp_path,
+        defaults={**config, "liquidation_version": "v2"},
+        selection_policy=POLICY,
+    )
+    assert recovered["liquidation"]["status"] == "ready"
+    assert recovered["liquidation"]["version"] == "v1"
+    assert live.ledger._read(lot_liquidation._EVENTS) == []
+    assert len(live.ledger._read(liquidation._EVENTS)) == 1
+
+
+def test_missing_automatic_plan_observation_blocks_term_recovery(ticking, config, tmp_path):
+    live, _, _, _, _ = ticking
+    result = automatic.prepare_default_comparison(
+        live, project_root=tmp_path, defaults=config, selection_policy=POLICY
+    )
+    protocol_id = result["comparison"]["protocol"]["protocol_id"]
+    (live.ledger.root / f"{automatic.auto_liquidation._RECEIPTS}.jsonl").unlink()
+    with pytest.raises(ValueError, match="automatic liquidation plan observation unavailable"):
+        lot_liquidation.register_lot_terms(live, protocol_id)
+
+
+def test_concurrent_wrong_version_cannot_preempt_frozen_plan(
+    ticking, config, tmp_path, monkeypatch
+):
+    live, _, _, _, _ = ticking
+    original = lot_liquidation.register_lot_terms
+
+    def interrupted(*_args, **_kwargs):
+        raise OSError("synthetic before v2 terms")
+
+    monkeypatch.setattr(lot_liquidation, "register_lot_terms", interrupted)
+    with pytest.raises(OSError, match="before v2 terms"):
+        automatic.prepare_default_comparison(
+            live, project_root=tmp_path, defaults=config, selection_policy=POLICY
+        )
+    monkeypatch.setattr(lot_liquidation, "register_lot_terms", original)
+    protocol_id = live.ledger._read(automatic.registry._EVENTS)[0]["protocol_id"]
+
+    def attempt(kind):
+        try:
+            if kind == "v1":
+                liquidation.register_liquidation_terms(live, protocol_id, {})
+            else:
+                automatic.prepare_default_comparison(
+                    live, project_root=tmp_path, defaults=config, selection_policy=POLICY
+                )
+            return "ready"
+        except Timeout:
+            return "busy"
+        except ValueError as exc:
+            assert "automatic liquidation plan version conflict" in str(exc)
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(attempt, ("v1", "v2")))
+    assert outcomes[0] in {"busy", "conflict"} and outcomes[1] in {"busy", "ready"}
+    with pytest.raises(ValueError, match="automatic liquidation plan version conflict"):
+        liquidation.register_liquidation_terms(live, protocol_id, {})
+    final = automatic.prepare_default_comparison(
+        live, project_root=tmp_path, defaults=config, selection_policy=POLICY
+    )
+    assert final["liquidation"]["status"] == "ready" and final["liquidation"]["version"] == "v2"
+    assert live.ledger._read(liquidation._EVENTS) == []
+
+
+def test_rejects_unknown_configured_liquidation_version(config):
+    with pytest.raises(ValueError):
+        automatic.ComparisonDefaults.model_validate({**config, "liquidation_version": "v3"})
+    configured, _ = automatic.load_defaults(Path(__file__).resolve().parents[1])
+    assert configured.liquidation_version == "v2"
 
 
 def test_start_skips_weekend_and_last_minute(ticking, config):

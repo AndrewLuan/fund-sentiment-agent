@@ -5,6 +5,7 @@
 # 代码库关系：复用比较协议账本、受控账户绑定与配对库事务；锁顺序为周期锁、
 # 账本锁、主账户保留锁、配对库写保留锁。条款关联协议回执和账户绑定的原始哈希。
 # 输入输出与副作用：登记只追加本地账本事件及实际回执，读取同步已有证明文件；
+# 自动交接计划存在时核验已观察的固定版本、条款及账户初始化先后顺序；
 # 无条款的旧协议保持原样。本模块不提交订单、不采集行情、不进行清算或评价。
 
 import uuid
@@ -192,12 +193,48 @@ def read_liquidation_terms(session, protocol_id):
             return _result(protocol_id, event, receipts.get(protocol_id))
 
 
+def _reject_lot_terms(session, protocol_id, protocols, protocol_receipts, now):
+    """在共用账本锁内拒绝同协议已登记的逐批清算条款。"""
+    from . import provisional_paired_lot_liquidation as lot_liquidation
+
+    events, _ = lot_liquidation._records(session, protocols, protocol_receipts, now)
+    if protocol_id in events:
+        raise ValueError("lot liquidation terms already exist")
+
+
+def _require_auto_plan(session, protocol_id, version, content, now, check):
+    """自动交接已存在时，核验事前观察、固定版本与完整条款；手工协议直接通过。"""
+    from . import provisional_auto_liquidation_plan as automatic
+
+    _, events, observations = automatic._records(session, now)
+    event = events.get(protocol_id)
+    if event is None:
+        return
+    receipt = observations.get(event["event_id"])
+    if receipt is None:
+        raise ValueError("automatic liquidation plan observation unavailable")
+    if automatic.plan_version(event) != version:
+        raise ValueError("automatic liquidation plan version conflict")
+    if event["identity"]["terms"] != content:
+        raise ValueError("automatic liquidation plan terms conflict")
+    plans, _, _ = control._records(session.ledger, now)
+    matching = [p for p in plans.values() if p["identity"]["protocol_id"] == protocol_id]
+    if len(matching) != 1 or _instant(receipt["observed_at"]) >= _instant(
+        matching[0]["recorded_at"]
+    ):
+        raise ValueError("automatic liquidation plan observation order unavailable")
+    control._sync(session.ledger, automatic._EVENTS, check)
+    control._sync(session.ledger, automatic._RECEIPTS, check)
+
+
 def register_liquidation_terms(session, protocol_id, terms):
     """在窗口开始前固定条款，按实际时钟写入或恢复观察回执。"""
     content = LiquidationTerms.model_validate(terms).model_dump(mode="json")
     with session.lock, session.ledger.lock, directories._pinned_root(session.ledger) as check:
         now = _instant(session.clock())
         protocol, protocols, protocol_receipts = _protocol(session, protocol_id, now)
+        _reject_lot_terms(session, protocol_id, protocols, protocol_receipts, now)
+        _require_auto_plan(session, protocol_id, "v1", content, now, check)
         events, receipts = _records(session.ledger, protocols, protocol_receipts, now)
         event = events.get(protocol_id)
         receipt = receipts.get(protocol_id)
@@ -247,6 +284,8 @@ def register_liquidation_terms(session, protocol_id, terms):
             if current["status"] != "ready" or current["current_model_status"] != "available":
                 raise ValueError("comparison dependencies changed during liquidation registration")
             observed = _instant(session.clock())
+            _reject_lot_terms(session, protocol_id, protocols, protocol_receipts, observed)
+            _require_auto_plan(session, protocol_id, "v1", content, observed, check)
             if observed < _instant(event["recorded_at"]) or observed >= start:
                 raise ValueError("liquidation terms must be observed before comparison start")
             receipt = {

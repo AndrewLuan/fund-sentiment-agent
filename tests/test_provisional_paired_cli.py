@@ -18,6 +18,7 @@ def test_paired_commands_use_controlled_path_and_existing_batch(tmp_path, monkey
         provisional_paired_discovery,
         provisional_paired_liquidation,
         provisional_paired_live_evaluation,
+        provisional_paired_lot_liquidation,
         provisional_paired_refresh,
     )
 
@@ -99,6 +100,22 @@ def test_paired_commands_use_controlled_path_and_existing_batch(tmp_path, monkey
         calls.append(("liquidate", protocol_id))
         return {"status": "pending"}
 
+    def read_lots(session, selected):
+        assert session.root == live.root and selected == protocol_id
+        calls.append(("lot_terms", selected))
+        return {"status": "legacy"}
+
+    def register_lots(session, selected):
+        assert session.root == live.root and selected == protocol_id
+        calls.append(("register_lots", selected))
+        return {"status": "ready"}
+
+    def liquidate_lots(session, paired_path, *, protocol_id, redemption_status):
+        assert session.root == live.root and paired_path == path
+        assert redemption_status is None
+        calls.append(("liquidate_lots", protocol_id))
+        return {"status": "pending"}
+
     monkeypatch.setattr(provisional_paired_control, "initialize_comparison", initialize)
     monkeypatch.setattr(
         provisional_comparison_defaults, "load_defaults", lambda _: ("defaults", "selection")
@@ -115,6 +132,9 @@ def test_paired_commands_use_controlled_path_and_existing_batch(tmp_path, monkey
     monkeypatch.setattr(provisional_liquidation_terms, "read_liquidation_terms", read_terms)
     monkeypatch.setattr(provisional_liquidation_terms, "register_liquidation_terms", register_terms)
     monkeypatch.setattr(provisional_paired_liquidation, "liquidate_paired", liquidate)
+    monkeypatch.setattr(provisional_paired_lot_liquidation, "read_lot_terms", read_lots)
+    monkeypatch.setattr(provisional_paired_lot_liquidation, "register_lot_terms", register_lots)
+    monkeypatch.setattr(provisional_paired_lot_liquidation, "liquidate_lots", liquidate_lots)
     (live.root / "report.json").write_text(json.dumps({"refresh_batch": {"batch_id": "batch"}}))
     runner = CliRunner()
     commands = [
@@ -138,6 +158,9 @@ def test_paired_commands_use_controlled_path_and_existing_batch(tmp_path, monkey
         ["forward-paired-liquidation-terms", protocol_id],
         ["forward-paired-register-liquidation", protocol_id],
         ["forward-paired-liquidate", protocol_id],
+        ["forward-paired-lot-terms", protocol_id],
+        ["forward-paired-register-lots", protocol_id],
+        ["forward-paired-liquidate-lots", protocol_id],
     ]
     for command in commands:
         result = runner.invoke(app, [*command, "--live-config", str(config)])
@@ -156,8 +179,11 @@ def test_paired_commands_use_controlled_path_and_existing_batch(tmp_path, monkey
         "terms",
         "register_terms",
         "liquidate",
+        "lot_terms",
+        "register_lots",
+        "liquidate_lots",
     ]
-    assert calls[-6][1] == {"batch_id": "batch"}
+    assert calls[-9][1] == {"batch_id": "batch"}
 
 
 def test_paired_commands_reject_invalid_protocol_path(tmp_path):

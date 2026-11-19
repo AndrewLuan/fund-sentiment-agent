@@ -9,6 +9,7 @@ ledger_profit_exact。持有、待到账及无法核对的批次单列，均不�
 认证口径，也不发送提醒。
 
 _audit_paired_ledger 为已由配对适配器核验身份的专库账户复用相同审计核心；
+_audit_shadow_ledger 为已由影子适配器核验身份的专库账户复用相同审计核心；
 公开的 audit_ledger 继续只接受普通策略账户，不改变账户胜率的统计范围。
 """
 
@@ -344,7 +345,12 @@ def _audit_paired_ledger(account_id, state, as_of):
     return _audit_ledger(account_id, state, as_of, paired=True)
 
 
-def _audit_ledger(account_id, state, as_of, *, paired):
+def _audit_shadow_ledger(account_id, state, as_of):
+    """对调用方已验证专库身份的影子账户复用逐批审计。"""
+    return _audit_ledger(account_id, state, as_of, paired=False, shadow=True)
+
+
+def _audit_ledger(account_id, state, as_of, *, paired, shadow=False):
     """按要求的账户种类运行共享 FIFO、费用及到账核验。"""
     if not isinstance(as_of, (str, datetime)):
         raise ValueError("invalid audit timestamp")
@@ -358,7 +364,11 @@ def _audit_ledger(account_id, state, as_of, *, paired):
         raise ValueError("account identity mismatch")
     policy = state.get("policy")
     if not isinstance(policy, dict) or (
-        policy.get("kind") != "paired" if paired else policy.get("kind") in ("shadow", "paired")
+        policy.get("kind") != "shadow"
+        if shadow
+        else policy.get("kind") != "paired"
+        if paired
+        else policy.get("kind") in ("shadow", "paired")
     ):
         raise ValueError("strategy account required")
     try:

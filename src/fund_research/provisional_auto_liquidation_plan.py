@@ -5,6 +5,7 @@
 # 调用，复用比较协议账本、受控账户计划和 liquidation terms 的规范化契约。
 # 输入输出与副作用：写入独立 Ledger 事件与回执并同步；缺少计划的历史协议维持
 # legacy。时序只提供本机记录，调用方须核验观察严格早于实际账户初始化计划。
+# v1 计划保持原有身份及全仓条款；v2 计划额外固定版本与逐批清算的完整条款。
 
 import uuid
 from pathlib import Path
@@ -13,12 +14,23 @@ from . import paired_portfolio_protocol as directories
 from . import provisional_comparison_registry as registry
 from . import provisional_liquidation_terms as liquidation
 from . import provisional_paired_control as control
+from . import provisional_paired_lot_liquidation as lot_liquidation
 from .paired_portfolio_protocol import _digest
 from .paper import _instant
 
 _EVENTS = "provisional_auto_liquidation_plans"
 _RECEIPTS = "provisional_auto_liquidation_plan_receipts"
 _SCHEMA = "provisional_auto_liquidation_plan_v1"
+_SCHEMA_V2 = "provisional_auto_liquidation_plan_v2"
+
+
+def plan_version(plan):
+    """按原封不动的计划格式识别固定的清算版本。"""
+    if plan["schema"] == _SCHEMA:
+        return "v1"
+    if plan["schema"] == _SCHEMA_V2 and plan["identity"].get("terms_version") == "v2":
+        return "v2"
+    raise ValueError("unsupported automatic liquidation plan version")
 
 
 def _records(session, now):
@@ -29,21 +41,27 @@ def _records(session, now):
             identity = event["identity"]
             protocol = protocols[identity["protocol_id"]]
             receipt = protocol_receipts[protocol["event_id"]]
-            canonical = liquidation.LiquidationTerms.model_validate(identity["terms"]).model_dump(
-                mode="json"
+            version = plan_version(event)
+            terms_model = (
+                liquidation.LiquidationTerms
+                if version == "v1"
+                else lot_liquidation.LotLiquidationTerms
             )
+            canonical = terms_model.model_validate(identity["terms"]).model_dump(mode="json")
             uuid.UUID(event["event_id"])
             if (
                 set(event) != {"schema", "plan_id", "event_id", "identity", "recorded_at", "sha256"}
                 or set(identity)
-                != {
-                    "protocol_id",
-                    "protocol_event_id",
-                    "protocol_event_sha256",
-                    "protocol_receipt_sha256",
-                    "terms",
-                }
-                or event["schema"] != _SCHEMA
+                != (
+                    {
+                        "protocol_id",
+                        "protocol_event_id",
+                        "protocol_event_sha256",
+                        "protocol_receipt_sha256",
+                        "terms",
+                    }
+                    | ({"terms_version"} if version == "v2" else set())
+                )
                 or not protocol["identity"]["policy"]["policy_name"].startswith("auto-comparison-")
                 or identity["protocol_event_id"] != protocol["event_id"]
                 or identity["protocol_event_sha256"] != protocol["event_sha256"]
@@ -141,10 +159,12 @@ def observe_plan(session, protocol_id):
         return {"plan": plan, "receipt": row}
 
 
-def create_plan(session, registered):
+def create_plan(session, registered, *, version="v2"):
     """仅为本调用新登记的协议写计划，再记录实际观察。"""
     if registered.get("created") is not True:
         raise ValueError("new automatic comparison registration required")
+    if version not in ("v1", "v2"):
+        raise ValueError("unsupported automatic liquidation version")
     with session.lock, session.ledger.lock, directories._pinned_root(session.ledger) as check:
         now = _instant(session.clock())
         protocols, plans, _ = _records(session, now)
@@ -178,8 +198,14 @@ def create_plan(session, registered):
             "protocol_event_id": event["event_id"],
             "protocol_event_sha256": event["event_sha256"],
             "protocol_receipt_sha256": protocol_receipt["receipt_sha256"],
-            "terms": liquidation.LiquidationTerms().model_dump(mode="json"),
+            "terms": (
+                liquidation.LiquidationTerms()
+                if version == "v1"
+                else lot_liquidation.LotLiquidationTerms()
+            ).model_dump(mode="json"),
         }
+        if version == "v2":
+            identity["terms_version"] = "v2"
         recorded = _instant(session.clock())
         if (
             not _instant(protocol_receipt["observed_at"])
@@ -188,7 +214,7 @@ def create_plan(session, registered):
         ):
             raise ValueError("automatic liquidation plan must precede start")
         plan = {
-            "schema": _SCHEMA,
+            "schema": _SCHEMA if version == "v1" else _SCHEMA_V2,
             "plan_id": _digest(identity),
             "event_id": uuid.uuid4().hex,
             "identity": identity,

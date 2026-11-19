@@ -7,7 +7,8 @@
 # PaperStore 订单及基金日历；后续成交、确认、到账由 provisional_paired_refresh 推进。
 # 输入输出与副作用：接收 LiveSession 和已有配对库；仅在条款窗口结束后创建模拟
 # 卖单，不生成预测或建议。未确认、未解锁、暂停赎回和缺价保持待处理；实际渠道
-# 的暂停状态需调用方提供或另行核验，冻结基金规则属于模拟假设。
+# 的暂停状态需调用方提供或另行核验；显式状态字典缺项按未知处理，None 使用
+# 冻结基金规则的模拟假设。
 
 import json
 from datetime import date
@@ -181,12 +182,14 @@ def liquidate_paired(session, path, *, protocol_id, redemption_status=None):
     with session.lock, session.ledger.lock, directories._pinned_root(session.ledger) as check:
         now = _instant(session.clock())
         protocol, protocols, protocol_receipts = terms._protocol(session, protocol_id, now)
+        terms._reject_lot_terms(session, protocol_id, protocols, protocol_receipts, now)
         events, receipts = terms._records(session.ledger, protocols, protocol_receipts, now)
         event, receipt = events.get(protocol_id), receipts.get(protocol_id)
         if event is None:
             raise ValueError("legacy comparison has no liquidation terms")
         if receipt is None:
             raise ValueError("liquidation terms observation unavailable")
+        terms._require_auto_plan(session, protocol_id, "v1", event["identity"]["terms"], now, check)
         policy = protocol["identity"]["policy"]
         if set(statuses) - set(policy["funds"]):
             raise ValueError("redemption status fund outside protocol")
@@ -247,7 +250,9 @@ def liquidate_paired(session, path, *, protocol_id, redemption_status=None):
                             "remaining_units": str(units),
                         }
                         continue
-                    declared = statuses.get(code)
+                    declared = (
+                        statuses.get(code, "unknown") if redemption_status is not None else None
+                    )
                     if not rules.redemption_allowed or declared in ("closed", "unknown"):
                         results[code][arm] = {
                             "status": "pending",
@@ -298,6 +303,12 @@ def liquidate_paired(session, path, *, protocol_id, redemption_status=None):
             final_now = _instant(session.clock())
             current_protocol, current_protocols, current_receipts = terms._protocol(
                 session, protocol_id, final_now
+            )
+            terms._reject_lot_terms(
+                session, protocol_id, current_protocols, current_receipts, final_now
+            )
+            terms._require_auto_plan(
+                session, protocol_id, "v1", event["identity"]["terms"], final_now, check
             )
             new_events, new_receipts = terms._records(
                 session.ledger, current_protocols, current_receipts, final_now

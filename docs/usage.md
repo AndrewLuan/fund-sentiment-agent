@@ -1116,9 +1116,19 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 
 `forward-paired-list` 展示已登记协议、窗口、账户绑定和待结算状态；自定义协议可通过 `forward-paired-initialize` 在窗口开始前登记。逐基金按协议中的代码顺序申请；汇合后资料缺失的基金可用 `forward-paired-skip PROTOCOL_ID FUND_CODE TARGET_DATE REASON` 固定跳过原因。收益信号缺失或模型不可用时省略 `--signal-id`，比较臂回退 NAV 动作。已冻结的动作在申请前因依赖失效或截止而无法执行时，`forward-paired-abandon PROTOCOL_ID DECISION_ID` 保留原动作和原因，并让后续基金继续处理。刷新命令使用最近一次 `forward-refresh` 报告保存的已有净值批次；两臂和共同批次在同一事务推进。评价命令读取已保存批次，计算两臂权益、收益和回撤；缺少有效观察时保留未知状态。双臂属于独立模拟账户，主账户交易胜率保持独立。
 
-新自动协议会在窗口开始前登记清算计划和条款；自定义协议可通过 `forward-paired-register-liquidation PROTOCOL_ID` 固定条款，`forward-paired-liquidation-terms PROTOCOL_ID` 显示状态。到期后 `forward-paired-liquidate PROTOCOL_ID` 按条款提交独立模拟赎回，后续刷新推进成交和到账。可用 `--redemption-status-file` 提供逐基金 `open`、`closed` 或 `unknown` 状态；未提供时按协议冻结的模拟规则处理，须在运行记录中说明公告核验情况。无条款的历史协议保留 `legacy`。清算后的最终比较仍在开发，准备和发现命令用于离线验证及已登记协议的维护。
+新自动协议会在窗口开始前登记清算计划和条款，默认选择逐批清算。自定义协议可通过 `forward-paired-register-liquidation PROTOCOL_ID` 固定全仓条款，`forward-paired-liquidation-terms PROTOCOL_ID` 显示状态；到期后 `forward-paired-liquidate PROTOCOL_ID` 提交独立模拟赎回，后续刷新推进成交和到账。可用 `--redemption-status-file` 提供逐基金 `open`、`closed` 或 `unknown` 状态；未提供时按协议冻结的模拟规则处理，须在运行记录中说明公告核验情况。无条款的历史协议保留 `legacy`。清算后的最终比较仍在开发，准备和发现命令用于离线验证及已登记协议的维护。
+
+自定义未来协议也可在开始前选用逐批清算：`forward-paired-register-lots PROTOCOL_ID` 固定条款，`forward-paired-lot-terms PROTOCOL_ID` 读取，`forward-paired-liquidate-lots PROTOCOL_ID` 按 FIFO 为每批分别申请赎回并等待到账后继续。两种条款只能选择一种；每批以实际模拟成交日的净值和持有期计算费用。逐批清算的案例审计仍在开发。
 
 `forward-paired-cases` 审计两臂逐笔买入、FIFO 卖出、费用和到账，并核验订单与每日决策的关联。已结清、持有、待到账与关联未知分别显示；结果用于配对模拟研究。
+
+### 固定期限共同影子场景
+
+`forward-counterfactual-prepare` 按 `config/shadow-counterfactual-defaults.json` 准备未来无模型计划；默认窗口为 180 个自然日，持有 10 个基金开放日，基金及每次模拟金额来自前向配置。使用 `schema counterfactual-protocol` 查看绑定模型的固定期限观察协议，使用 `schema counterfactual-cold-protocol` 查看无模型冷启动协议；自定义计划可在窗口开始前以 `forward-counterfactual-register policy.json` 登记，再用 `forward-counterfactual-plan PLAN_ID` 读取事前证明。`forward-counterfactual-list` 展示协议窗口、场景和待推进状态。对符合协议的准时 NAV 买入预测，使用 `forward-counterfactual-create PLAN_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID` 建立独立场景；绑定模型的协议可通过 `--signal-id` 记录已有收益信号，信号缺失的预测也可纳入。每次净值刷新后，`forward-counterfactual-refresh SCENARIO_KEY --redemption-status 状态` 使用最近的已保存批次推进买入、固定期限退出、确认及到账；状态可为 `open`、`closed` 或 `unknown`，需依据实际公告记录。
+
+`forward-counterfactual-audit SCENARIO_KEY` 检查影子场景的净值来源、成交、费用、剩余份额和资金，并将按期到账后的暂定净利作为固定期限观察结果。`forward-counterfactual-archive SCENARIO_KEY` 保存审计版本及实际写后确认；中断留下未确认版本时，可用 `--fresh-review` 重新审计并记录新的实际确认时间。`forward-counterfactual-cases --training-cutoff 带时区的时间` 读取严格早于该截止时间确认、当前仍可核对的正负案例；`forward-counterfactual-research PLAN_ID --training-cutoff 时间` 进行本地候选开发评价。将评价保存后，可通过 `forward-counterfactual-publish 评价文件 --plan-id PLAN_ID --training-cutoff 时间` 复核并登记符合冻结门槛的候选，以 `forward-counterfactual-model-status MODEL_ID` 检查其状态。场景的固定期限净盈利与现有模型预测的主账户最终净盈利是两个不同目标；独立未来验证和自动晋升仍在开发。
+
+`forward-counterfactual-signal PLAN_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID` 记录独立未来观察机会；可选 `--model-id MODEL_ID` 生成固定期限收益概率。`forward-counterfactual-signals` 列出机会、准时状态及失败原因。当前信号的模型选择时间尚未认证，结果用于研究；未来评价需另行固定模型选择和评价窗口。
 
 ```bash
 uv run fund-research forward-signal-supervision --account frequency --account sentiment

@@ -1256,6 +1256,345 @@ def forward_paired_liquidate(
     output(result)
 
 
+@app.command("forward-paired-lot-terms")
+@friendly_errors
+def forward_paired_lot_terms(
+    ctx: typer.Context, protocol_id: str, live_config: Path = Path("config/forward.json")
+):
+    """读取配对协议的逐批赎回条款。"""
+    from .provisional_paired_lot_liquidation import read_lot_terms
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = read_lot_terms(session, protocol_id)
+    output(result)
+
+
+@app.command("forward-paired-register-lots")
+@friendly_errors
+def forward_paired_register_lots(
+    ctx: typer.Context, protocol_id: str, live_config: Path = Path("config/forward.json")
+):
+    """为尚未开始的比较协议固定逐批赎回条款。"""
+    from .provisional_paired_lot_liquidation import register_lot_terms
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = register_lot_terms(session, protocol_id)
+    output(result)
+
+
+@app.command("forward-paired-liquidate-lots")
+@friendly_errors
+def forward_paired_liquidate_lots(
+    ctx: typer.Context,
+    protocol_id: str,
+    redemption_status_file: Annotated[Path | None, typer.Option("--redemption-status-file")] = None,
+    live_config: Path = Path("config/forward.json"),
+):
+    """按事前条款逐批提交到期模拟赎回。"""
+    from .provisional_paired_lot_liquidation import liquidate_lots
+
+    statuses = read_json(redemption_status_file) if redemption_status_file else None
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = liquidate_lots(
+            session,
+            _paired_path(session, protocol_id),
+            protocol_id=protocol_id,
+            redemption_status=statuses,
+        )
+    output(result)
+
+
+@app.command("forward-counterfactual-prepare")
+@friendly_errors
+def forward_counterfactual_prepare(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """按配置准备未来无模型共同影子协议。"""
+    from .shadow_counterfactual_defaults import load_defaults, prepare_default_shadow_counterfactual
+
+    defaults = load_defaults(ctx.obj["root"])
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = prepare_default_shadow_counterfactual(
+            session, project_root=ctx.obj["root"], defaults=defaults
+        )
+    output(result)
+
+
+@app.command("forward-counterfactual-register")
+@friendly_errors
+def forward_counterfactual_register(
+    ctx: typer.Context, policy_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """事前登记固定持有期的共同影子观察协议。"""
+    from .shadow_counterfactual_protocol import register_plan
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = register_plan(session, read_json(policy_file))
+    output(result)
+
+
+@app.command("forward-counterfactual-plan")
+@friendly_errors
+def forward_counterfactual_plan(
+    ctx: typer.Context, plan_id: str, live_config: Path = Path("config/forward.json")
+):
+    """读取共同影子观察协议及其事前证明。"""
+    from .shadow_counterfactual_protocol import read_plan
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = read_plan(session, plan_id)
+    output(result)
+
+
+@app.command("forward-counterfactual-list")
+@friendly_errors
+def forward_counterfactual_list(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """发现共同影子协议及仍待推进的场景。"""
+    from .shadow_counterfactual_discovery import discover_shadow_counterfactuals
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = discover_shadow_counterfactuals(session)
+    output(result)
+
+
+@app.command("forward-counterfactual-create")
+@friendly_errors
+def forward_counterfactual_create(
+    ctx: typer.Context,
+    plan_id: str,
+    intent_id: Annotated[str, typer.Option("--intent-id")] = ...,
+    prediction_id: Annotated[str, typer.Option("--prediction-id")] = ...,
+    signal_id: Annotated[str | None, typer.Option("--signal-id")] = None,
+    live_config: Path = Path("config/forward.json"),
+):
+    """为符合协议的预测创建独立影子买入场景。"""
+    from .shadow_counterfactual_scenario import create_scenario
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = create_scenario(
+            session,
+            plan_id=plan_id,
+            intent_id=intent_id,
+            prediction_id=prediction_id,
+            signal_id=signal_id,
+        )
+    output(result)
+
+
+@app.command("forward-counterfactual-refresh")
+@friendly_errors
+def forward_counterfactual_refresh(
+    ctx: typer.Context,
+    scenario_key: str,
+    redemption_status: Annotated[str | None, typer.Option("--redemption-status")] = None,
+    live_config: Path = Path("config/forward.json"),
+):
+    """用已有净值批次推进固定期限影子场景。"""
+    from .shadow_counterfactual_exit import refresh_scenario
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        report = read_json(session.root / "report.json")
+        if not isinstance(report, dict) or not isinstance(report.get("refresh_batch"), dict):
+            raise ValueError("latest forward refresh batch unavailable")
+        result = refresh_scenario(
+            session,
+            scenario_key=scenario_key,
+            nav_batch=report["refresh_batch"],
+            redemption_status=redemption_status,
+        )
+    output(result)
+
+
+@app.command("forward-counterfactual-audit")
+@friendly_errors
+def forward_counterfactual_audit(
+    ctx: typer.Context, scenario_key: str, live_config: Path = Path("config/forward.json")
+):
+    """核对影子场景的成交、费用、资金及固定期限结果。"""
+    from .shadow_counterfactual_audit import audit_scenario
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = audit_scenario(session, scenario_key=scenario_key)
+    output(result)
+
+
+@app.command("forward-counterfactual-archive")
+@friendly_errors
+def forward_counterfactual_archive(
+    ctx: typer.Context,
+    scenario_key: str,
+    fresh_review: Annotated[bool, typer.Option("--fresh-review")] = False,
+    live_config: Path = Path("config/forward.json"),
+):
+    """归档影子场景的审计版本和实际写后观察。"""
+    from .shadow_counterfactual_archive import archive_scenario
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = archive_scenario(session, scenario_key=scenario_key, fresh_review=fresh_review)
+    output(result)
+
+
+@app.command("forward-counterfactual-cases")
+@friendly_errors
+def forward_counterfactual_cases(
+    ctx: typer.Context,
+    training_cutoff: Annotated[str, typer.Option("--training-cutoff")] = ...,
+    live_config: Path = Path("config/forward.json"),
+):
+    """读取训练截止前确认且当前可复核的固定期限案例。"""
+    from .shadow_counterfactual_archive import training_cases
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = training_cases(session, training_cutoff=training_cutoff)
+    output(result)
+
+
+@app.command("forward-counterfactual-research")
+@friendly_errors
+def forward_counterfactual_research(
+    ctx: typer.Context,
+    plan_id: str,
+    training_cutoff: Annotated[str, typer.Option("--training-cutoff")] = ...,
+    selection_policy: Path = Path("config/trade-candidate-development-policy.json"),
+    n_splits: Annotated[int, typer.Option(min=2)] = 2,
+    min_train_samples: Annotated[int, typer.Option(min=2)] = 4,
+    live_config: Path = Path("config/forward.json"),
+):
+    """对固定期限已确认案例执行本地开发候选评价。"""
+    from .shadow_counterfactual_training import evaluate_counterfactual_candidates
+
+    policy_path = (
+        selection_policy if selection_policy.is_absolute() else ctx.obj["root"] / selection_policy
+    )
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = evaluate_counterfactual_candidates(
+            session,
+            plan_id=plan_id,
+            training_cutoff=training_cutoff,
+            policy=read_json(policy_path),
+            n_splits=n_splits,
+            min_train_samples=min_train_samples,
+        )
+    output(result)
+
+
+@app.command("forward-counterfactual-publish")
+@friendly_errors
+def forward_counterfactual_publish(
+    ctx: typer.Context,
+    evaluation_file: Path,
+    plan_id: Annotated[str, typer.Option("--plan-id")] = ...,
+    training_cutoff: Annotated[str, typer.Option("--training-cutoff")] = ...,
+    selection_policy: Path = Path("config/trade-candidate-development-policy.json"),
+    n_splits: Annotated[int, typer.Option(min=2)] = 2,
+    min_train_samples: Annotated[int, typer.Option(min=2)] = 4,
+    live_config: Path = Path("config/forward.json"),
+):
+    """复核开发评价并登记固定期限目标的本地候选模型。"""
+    from .shadow_counterfactual_model_registry import publish_counterfactual_model
+
+    policy_path = (
+        selection_policy if selection_policy.is_absolute() else ctx.obj["root"] / selection_policy
+    )
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = publish_counterfactual_model(
+            session,
+            evaluation=read_json(evaluation_file),
+            policy=read_json(policy_path),
+            plan_id=plan_id,
+            training_cutoff=training_cutoff,
+            n_splits=n_splits,
+            min_train_samples=min_train_samples,
+        )
+    output(result)
+
+
+@app.command("forward-counterfactual-model-status")
+@friendly_errors
+def forward_counterfactual_model_status(
+    ctx: typer.Context, model_id: str, live_config: Path = Path("config/forward.json")
+):
+    """核验固定期限目标模型的本地登记和当前可用性。"""
+    from .shadow_counterfactual_model_load import inspect_counterfactual_model
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = inspect_counterfactual_model(session, model_id)
+    output(result)
+
+
+@app.command("forward-counterfactual-signal")
+@friendly_errors
+def forward_counterfactual_signal(
+    ctx: typer.Context,
+    plan_id: str,
+    intent_id: Annotated[str, typer.Option("--intent-id")] = ...,
+    prediction_id: Annotated[str, typer.Option("--prediction-id")] = ...,
+    model_id: Annotated[str | None, typer.Option("--model-id")] = None,
+    live_config: Path = Path("config/forward.json"),
+):
+    """固定观察机会并记录独立的固定期限收益信号。"""
+    from .shadow_counterfactual_future_signal import record_future_signal
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = record_future_signal(
+            session,
+            plan_id=plan_id,
+            intent_id=intent_id,
+            prediction_id=prediction_id,
+            model_id=model_id,
+        )
+    output(result)
+
+
+@app.command("forward-counterfactual-signals")
+@friendly_errors
+def forward_counterfactual_signals(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """读取固定期限的观察机会及本地信号状态。"""
+    from .shadow_counterfactual_future_signal import read_future_signals
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = read_future_signals(session)
+    output(result)
+
+
 @app.command("forward-daily-observation")
 @friendly_errors
 def forward_daily_observation(
@@ -1462,6 +1801,7 @@ def schema(kind: str):
     from .fund_risk import FundRiskRequest
     from .paper import CashDistributionElection, CashDividend
     from .provisional_comparison_policy import ProvisionalComparisonPolicy
+    from .shadow_counterfactual_protocol import CounterfactualColdProtocol, CounterfactualProtocol
 
     models = {
         "cash-election": CashDistributionElection,
@@ -1479,6 +1819,8 @@ def schema(kind: str):
         "collection-plan": CollectionPlanInput,
         "collection-review": CollectionReviewInput,
         "provisional-comparison": ProvisionalComparisonPolicy,
+        "counterfactual-protocol": CounterfactualProtocol,
+        "counterfactual-cold-protocol": CounterfactualColdProtocol,
     }
     if kind not in models:
         raise ValueError(f"kind 必须是 {', '.join(models)}")

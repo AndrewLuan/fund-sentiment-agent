@@ -6,21 +6,157 @@
 
 import json
 import sqlite3
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 from test_paired_complete_chain import _forecast
 from test_paired_complete_chain import complete_setup as complete_setup
 from test_provisional_candidate_selection import completed_run as completed_run
+from test_provisional_comparison_registry import prepared as prepared
+from test_provisional_liquidation_terms import controlled as controlled
+from test_provisional_paired_control import ticking_prepared as ticking_prepared
 from test_provisional_paired_daily import setup as setup
+from test_provisional_paired_lot_liquidation import _two_buys
+from test_provisional_paired_lot_liquidation import configured as configured
 from test_provisional_paired_refresh import _capture
 
 from fund_research import provisional_future_signal as signals
+from fund_research import provisional_liquidation_terms as terms
 from fund_research import provisional_paired_cases as cases
 from fund_research import provisional_paired_control as control
 from fund_research import provisional_paired_daily as daily
+from fund_research import provisional_paired_liquidation as liquidation
+from fund_research import provisional_paired_lot_liquidation as lot_liquidation
 from fund_research import provisional_paired_refresh as refresh
+from fund_research.paper import _offset
+
+
+@pytest.fixture(params=["v1", "v2"])
+def liquidated_case(request, completed_run, tmp_path, monkeypatch):
+    version = request.param
+    original = control.initialize_comparison
+
+    def initialize_with_terms(session, policy):
+        result = original(session, policy)
+        protocol_id = result["protocol"]["protocol_id"]
+        if version == "v1":
+            terms.register_liquidation_terms(session, protocol_id, {})
+        else:
+            lot_liquidation.register_lot_terms(session, protocol_id)
+        return result
+
+    monkeypatch.setattr(control, "initialize_comparison", initialize_with_terms)
+    setup = complete_setup.__wrapped__(completed_run, tmp_path)
+    live, clock, path, protocol, _, intent, prediction = setup
+    buy = daily.freeze_action(
+        live,
+        path,
+        protocol_id=protocol["protocol_id"],
+        intent_id=intent["event"]["intent_id"],
+        prediction_id=prediction.prediction_id,
+    )
+    clock[0] += timedelta(seconds=1)
+    daily.apply_decision(live, path, decision_id=buy["decision_id"])
+    for day in ("2026-05-19", "2026-05-20"):
+        refresh.refresh_paired(live, path, _capture(setup, day))
+    last = date.fromisoformat(protocol["protocol"]["end_date"])
+    clock[0] = datetime.combine(
+        last + timedelta(days=1), datetime.min.time(), ZoneInfo("Asia/Shanghai")
+    ) + timedelta(hours=20, minutes=30)
+    module = liquidation if version == "v1" else lot_liquidation
+    submit = module.liquidate_paired if version == "v1" else module.liquidate_lots
+    assert submit(live, path, protocol_id=protocol["protocol_id"])["created_orders"] == 2
+    execution = _offset(clock[0].date(), 1, live.funds[prediction.fund_code].rules)
+    for day in (execution, _offset(execution, 4, live.funds[prediction.fund_code].rules)):
+        refresh.refresh_paired(live, path, _capture(setup, day.isoformat()))
+    return setup, version, module
+
+
+def test_liquidation_cases_have_terms_and_order_proofs(liquidated_case):
+    setup, version, _ = liquidated_case
+    live, _, path, *_ = setup
+    audit = cases.audit_paired_cases(live, path)
+    for arm in audit["arms"].values():
+        batch = arm["batches"][0]
+        assert batch["status"] == "completed", batch
+        proof = next(p for p in batch["order_proofs"] if p.get("kind") == "liquidation_" + version)
+        assert proof["terms_receipt_sha256"] and proof["liquidation_order_sha256"]
+        assert proof["nav_proof"]["version_id"]
+
+
+def test_v2_proves_multiple_fifo_lots_with_ordered_payment(configured):
+    live, _, path, protocol_id = configured
+    _two_buys(configured)
+    assert (
+        lot_liquidation.liquidate_lots(live, path, protocol_id=protocol_id)["created_orders"] == 2
+    )
+    for day in ("2026-05-26", "2026-05-27", "2026-05-28"):
+        refresh.refresh_paired(live, path, _capture(configured, day))
+    assert (
+        lot_liquidation.liquidate_lots(live, path, protocol_id=protocol_id)["created_orders"] == 2
+    )
+    for day in ("2026-05-29", "2026-06-01", "2026-06-02"):
+        refresh.refresh_paired(live, path, _capture(configured, day))
+    with (
+        live.lock,
+        live.ledger.lock,
+        cases.directories._pinned_root(live.ledger) as check,
+        cases.cases._reserve_account(live) as reserved,
+        refresh._database(path, live.clock) as (db, view, _),
+    ):
+        db.execute("PRAGMA query_only = ON")
+        binding = control.verify_controlled_binding(
+            live, path, protocol_id, reserved_account=reserved, db=db
+        )
+        proofs = cases._liquidation_proofs(
+            live, db, view, binding["protocol"], binding, live.clock(), check
+        )
+    assert len(proofs) == 4
+    assert all(proof["kind"] == "liquidation_v2" for proof in proofs.values())
+
+
+@pytest.mark.parametrize("damage", ["proof", "request", "terms_receipt"])
+def test_liquidation_case_missing_or_tampered_proof_is_unresolved(liquidated_case, damage):
+    setup, version, module = liquidated_case
+    live, _, path, *_ = setup
+    if damage == "terms_receipt":
+        name = terms._RECEIPTS if version == "v1" else lot_liquidation._RECEIPTS
+        (live.ledger.root / f"{name}.jsonl").write_text("")
+    else:
+        with sqlite3.connect(path) as db:
+            request_id = db.execute(f"SELECT request_id FROM {module._TABLE} LIMIT 1").fetchone()[0]
+            if damage == "proof":
+                db.execute(f"DELETE FROM {module._TABLE} WHERE request_id=?", (request_id,))
+            else:
+                db.execute(
+                    "UPDATE requests SET request=? WHERE request=?",
+                    ("altered-" + request_id, request_id),
+                )
+    audit = cases.audit_paired_cases(live, path)
+    assert any(arm["batches"][0]["status"] == "unresolved" for arm in audit["arms"].values())
+
+
+def test_liquidation_receipt_changed_during_audit_rejects(liquidated_case, monkeypatch):
+    setup, version, _ = liquidated_case
+    live, _, path, *_ = setup
+    name = terms._RECEIPTS if version == "v1" else lot_liquidation._RECEIPTS
+    receipt_path = live.ledger.root / f"{name}.jsonl"
+    original = cases._nav_proof
+    changed = []
+
+    def change_receipt(*args):
+        proof = original(*args)
+        if args[4]["prediction_id"] is None and not changed:
+            receipt_path.write_text("")
+            changed.append(True)
+        return proof
+
+    monkeypatch.setattr(cases, "_nav_proof", change_receipt)
+    with pytest.raises(ValueError, match="liquidation terms receipt"):
+        cases.audit_paired_cases(live, path)
+    assert changed
 
 
 def test_controlled_paired_cases_through_payment_and_missing_receipt(complete_setup, monkeypatch):

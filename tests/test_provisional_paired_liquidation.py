@@ -94,6 +94,33 @@ def test_pending_buy_waits_until_confirmed(configured):
     )
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_missing_explicit_fund_status_waits_and_existing_order_settles(configured, partial):
+    live, clock, path, protocol_id = configured
+    code = _buy(configured)
+    refresh.refresh_paired(live, path, _capture(configured, "2026-05-19"))
+    refresh.refresh_paired(live, path, _capture(configured, "2026-05-20"))
+    _time(clock, "2026-05-25")
+    other = next(fund for fund in sorted(live.funds) if fund != code)
+    status = {other: "open"} if partial else {}
+    blocked = liquidation.liquidate_paired(
+        live, path, protocol_id=protocol_id, redemption_status=status
+    )
+    assert blocked["created_orders"] == 0
+    assert all(
+        item["reason"] == "redemption_unavailable" for item in blocked["funds"][code].values()
+    )
+    submitted = liquidation.liquidate_paired(
+        live, path, protocol_id=protocol_id, redemption_status={code: "open"}
+    )
+    assert submitted["created_orders"] == 2
+    for day in ("2026-05-26", "2026-05-27", "2026-05-28"):
+        refresh.refresh_paired(live, path, _capture(configured, day))
+    paid = liquidation.liquidate_paired(live, path, protocol_id=protocol_id, redemption_status={})
+    assert paid["created_orders"] == 0
+    assert all(item["status"] == "paid" for item in paid["funds"][code].values())
+
+
 def test_buy_liquidation_missing_nav_and_payment_are_idempotent(configured):
     live, clock, path, protocol_id = configured
     code = _buy(configured)
