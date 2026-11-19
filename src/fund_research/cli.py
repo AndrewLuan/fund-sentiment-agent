@@ -22,6 +22,8 @@ forward-shadow-daily-cases 归档已生成的影子建议日度观察，保留�
 forward-collection-plan/result/summary 固定开放来源采集任务、登记子会话结果
 并汇合已有捕获；调用与模型身份为子会话声明，入口本身不发起采集。
 forward-collection-preflight/input-audit 在冻结前后逐条检查采集证据与输入包的本地关联和时序。
+forward-workflow-start/stage-start/stage-finish/status 登记日常运行进度与恢复依据，
+读取既有周期和采集汇合状态；实际业务结果仍由对应入口核验，不重放业务动作。
 forward-provisional-profit-signal 固定已登记模型的未来模拟收益信号，
 forward-provisional-future-evaluation 按已结清模拟买卖评价该信号及其冻结基线。
 forward-shadow-learning/research 准备并评价指定方向和开放日期限的影子样本与隔离折。
@@ -602,6 +604,106 @@ def forward_sentiment_predict(
                 ],
             )
         )
+
+
+@app.command("forward-workflow-start")
+@friendly_errors
+def forward_workflow_start(
+    ctx: typer.Context,
+    kind: str,
+    slot: str,
+    cycle_id: str | None = None,
+    live_config: Path = Path("config/forward.json"),
+):
+    """登记预测或刷新运行，slot 使用稳定的实际计划时段身份。"""
+    from .forward_workflow_progress import start_run
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], read_only=True
+    ) as session:
+        result = start_run(session, kind=kind, slot=slot, cycle_id=cycle_id)
+    output(result)
+
+
+@app.command("forward-workflow-stage-start")
+@friendly_errors
+def forward_workflow_stage_start(
+    ctx: typer.Context,
+    run_id: str,
+    stage: str,
+    attempt_key: str,
+    fund_code: str | None = None,
+    subject: str | None = None,
+    recovery_file: Path | None = None,
+    live_config: Path = Path("config/forward.json"),
+):
+    """登记阶段尝试，重试时可交接已核查的恢复依据文件。"""
+    from .forward_workflow_progress import start_stage
+
+    recovery = read_json(recovery_file) if recovery_file is not None else None
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], read_only=True
+    ) as session:
+        result = start_stage(
+            session,
+            run_id,
+            stage=stage,
+            attempt_key=attempt_key,
+            fund_code=fund_code,
+            subject=subject,
+            recovery=recovery,
+        )
+    output(result)
+
+
+@app.command("forward-workflow-stage-finish")
+@friendly_errors
+def forward_workflow_stage_finish(
+    ctx: typer.Context,
+    run_id: str,
+    stage: str,
+    attempt_key: str,
+    outcome: str,
+    fund_code: str | None = None,
+    subject: str | None = None,
+    refs_file: Path | None = None,
+    detail: str | None = None,
+    live_config: Path = Path("config/forward.json"),
+):
+    """记录调用者取得的阶段结果和引用。"""
+    from .forward_workflow_progress import finish_stage
+
+    refs = read_json(refs_file) if refs_file is not None else None
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], read_only=True
+    ) as session:
+        result = finish_stage(
+            session,
+            run_id,
+            stage=stage,
+            attempt_key=attempt_key,
+            outcome=outcome,
+            fund_code=fund_code,
+            subject=subject,
+            refs=refs,
+            detail=detail,
+        )
+    output(result)
+
+
+@app.command("forward-workflow-status")
+@friendly_errors
+def forward_workflow_status(
+    ctx: typer.Context, run_id: str, live_config: Path = Path("config/forward.json")
+):
+    """读取阶段声明、缺失、迟到与需要先核查的中断。"""
+    from .forward_workflow_progress import inspect_run
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], read_only=True
+    ) as session:
+        result = inspect_run(session, run_id)
+    output(result)
 
 
 @app.command("forward-handoff-plan")

@@ -6,6 +6,16 @@
 
 所有当前资料、预测、模拟订单写入 `data/forward`。原 `data/research` 历史研究不变，更不能将本次取得的 2026 年净值回填到旧研究。
 
+## 日常进度与中断恢复
+
+进度库保存阶段声明和原始引用。每次运行使用稳定的 `slot`，例如 `2026-11-19-2030` 或 `2026-11-19-2230`；重复调用使用同一 `slot`。预测运行先完成下方第 3 步，从 `cycle-latest.json` 的 `registry.cycle_id` 取得已登记周期 ID，再调用 `forward-workflow-start forecast SLOT --cycle-id CYCLE_ID --live-config config/forward.json`。刷新运行在取数前调用 `forward-workflow-start refresh SLOT --live-config config/forward.json`。保存返回的 `run_id`。周期初始化中断时先核查周期清单、账本和账户中的已有记录，依据实际状态处理。
+
+阶段开始前调用 `forward-workflow-stage-start RUN_ID STAGE ATTEMPT_KEY --live-config config/forward.json`，并保存 `ATTEMPT_KEY`。预测运行使用全局 `collection`、逐基金 `prediction` 和 `application`；后两者加 `--fund-code 六位基金代码`。刷新运行使用 `refresh`、`shadow`、`research` 和 `alert`；需要分开记录影子或研究项目时可加 `--fund-code` 和 `--subject`。按下方具体步骤执行现有业务入口，逐项读取输出与相关账本、订单或报告。完成后调用 `forward-workflow-stage-finish RUN_ID STAGE ATTEMPT_KEY OUTCOME --live-config config/forward.json`，基金及 subject 参数与开始时一致。`OUTCOME` 使用 `success`、`missing`、`failed` 或 `unknown`；可用 `--refs-file 文件` 交接 JSON 对象，记录实际取得的 dispatch、预测、订单、批次、研究运行或提醒事件 ID，`--detail` 记录简短原因。进度记录采用本地实际时间，逾期结果保留实际状态。
+
+调用 `forward-workflow-status RUN_ID --live-config config/forward.json` 检查阶段、`next_steps` 和 `unfinished`。`caller_declared` 表示运行子会话登记的声明；周期、采集、预测、订单、影子和提醒的具体状态仍以对应业务入口及证据为准。采集摘要的周期绑定保持 `unknown` 时，单独核对交接计划及周期身份。本地时钟和最后提交的独立时间认证保持未知。
+
+中断后先用状态入口定位原 `ATTEMPT_KEY`，通过对应业务入口核查已有预测、申请、订单、采集、研究归档或提醒事件。原尝试仍未结束时，用同一 key 登记核查后的实际结果；副作用无法判定时记录 `unknown` 并保留原因。需要新尝试时，先保存恢复依据 JSON，例如 `{"assessment":"same_idempotent_request","reference":"已核查的原请求或事件身份"}`，然后对新 key 的 stage-start 传入 `--recovery-file 文件`；确认副作用未发生时可使用 `side_effect_absent`。恢复依据由调用方声明，须结合对应业务入口核验。截止后保留未完成及迟到记录，订单按已有申请和账本状态处理。
+
 ## 20:30 预测
 
 1. 读取 `config/forward.json`、本文件和 `config/forward-sentiment-method.md`。检查基金管理人公告中的暂停申赎、费用变更、分红或拆分。无法确认的规则继续标为模拟假设；发现与已冻结规则实质冲突时暂停新指令并报告，不静默重置账户。现金分红须先有显式方式选择及已核验事件登记，见下节；再投资和拆分仍未支持，不能宣称已处理未知事件后的总回报。
