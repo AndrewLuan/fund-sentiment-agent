@@ -159,7 +159,7 @@ def _reviewed_material(session, plan, fund_code, cutoff, rejected, direct_ids):
     for raw in session.ledger._read("evidence"):
         item = Evidence.model_validate(raw)
         if (
-            fund_code in item.related_funds
+            (not item.related_funds or fund_code in item.related_funds)
             and max(_instant(item.observed_at), _instant(item.recorded_at)) <= cutoff
             and (str(item.search_run_id) in captures or item.evidence_id in direct_ids)
         ):

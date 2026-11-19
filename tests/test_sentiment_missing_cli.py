@@ -46,6 +46,23 @@ def test_missing_cli_policy_register_and_read(tmp_path, monkeypatch):
     assert discovered["decisions"] == []
 
 
+def test_missing_prepare_cli_reuses_future_policy(tmp_path, monkeypatch):
+    live, clock, _ = test_live.rig.__wrapped__(tmp_path)
+    clock[0] = clock[0].replace(hour=20, minute=0)
+    live.initialize()
+    _session(monkeypatch, live)
+    options = tmp_path / "defaults.json"
+    options.write_text(
+        json.dumps({"action": "hold", "window_days": 10, "minimum_lead_minutes": 10})
+    )
+    first = _call("forward-missing-prepare", "--defaults-file", str(options))
+    second = _call("forward-missing-prepare", "--defaults-file", str(options))
+    assert first["status"] == second["status"] == "ready"
+    assert first["created"] and not second["created"]
+    assert first["policy_id"] == second["policy_id"]
+    assert first["window"]["action"] == "hold"
+
+
 def test_missing_cli_freezes_recovers_and_applies_once(tmp_path, monkeypatch):
     live, clock, _, ids = _make_rig(tmp_path)
     _session(monkeypatch, live)
@@ -112,6 +129,35 @@ def test_cli_uses_existing_research_session_for_saved_policy(tmp_path, monkeypat
         "forward-missing-policy-read", saved["event"]["record_id"], "--live-config", str(config)
     )
     assert checked["status"] == "registered"
+
+
+def test_missing_prepare_cli_uses_existing_session(tmp_path, monkeypatch):
+    live, clock, _ = test_live.rig.__wrapped__(tmp_path)
+    clock[0] = clock[0].replace(hour=20, minute=0)
+    live.initialize()
+    config = tmp_path / "forward.json"
+    config.write_text(live.settings.model_copy(update={"root": str(live.root)}).model_dump_json())
+    options = tmp_path / "defaults.json"
+    options.write_text("{}")
+    original = cli._existing_research_session
+
+    @contextmanager
+    def timed(*args, **kwargs):
+        with original(*args, **kwargs) as session:
+            session.clock = session.ledger.clock = session.paper.clock = lambda: clock[0]
+            yield session
+
+    monkeypatch.setattr(cli, "_existing_research_session", timed)
+    args = (
+        "forward-missing-prepare",
+        "--defaults-file",
+        str(options),
+        "--live-config",
+        str(config),
+    )
+    first, second = _call(*args), _call(*args)
+    assert first["created"] and not second["created"]
+    assert first["policy_id"] == second["policy_id"]
 
 
 def test_cli_uses_existing_session_to_freeze_and_apply(tmp_path, monkeypatch):

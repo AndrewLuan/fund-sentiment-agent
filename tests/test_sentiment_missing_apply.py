@@ -1,6 +1,6 @@
 """对合成前向账户验证缺证回退的共享执行与互斥。"""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from test_sentiment_missing_decision import _make_rig
@@ -30,14 +30,86 @@ def test_baseline_fallback_executes_once_and_is_not_sentiment_success(missing_ri
     assert report["orders"][0]["order_id"] == first["advice"]["result"]["order_id"]
 
 
-def test_hold_fallback_records_advice_without_order(tmp_path):
-    live, clock, _, ids = _make_rig(tmp_path, action="hold")
+def test_order_and_advice_rollback_together_on_interruption(missing_rig, monkeypatch):
+    live, clock, _, ids = missing_rig
+    clock[0] += timedelta(minutes=5)
+    decision = missing.freeze_missing_decision(live, **ids)
+    clock[0] += timedelta(microseconds=1)
+    original = live.paper._resolve_advice_tx
+
+    def interrupted(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError("synthetic interruption")
+
+    monkeypatch.setattr(live.paper, "_resolve_advice_tx", interrupted)
+    with pytest.raises(RuntimeError, match="synthetic interruption"):
+        apply.apply_missing_decision(live, decision["event"]["record_id"])
+    assert live.paper.report("sentiment", [])["orders"] == []
+    monkeypatch.setattr(live.paper, "_resolve_advice_tx", original)
+    result = apply.apply_missing_decision(live, decision["event"]["record_id"])
+    assert result["status"] == "submitted"
+    assert len(live.paper.report("sentiment", [])["orders"]) == 1
+
+
+def test_completed_transaction_survives_report_failure_and_expiry(missing_rig, monkeypatch):
+    live, clock, _, ids = missing_rig
+    clock[0] += timedelta(minutes=5)
+    decision = missing.freeze_missing_decision(live, **ids)
+    clock[0] += timedelta(microseconds=1)
+    original = live.write_report
+
+    def interrupted(*args, **kwargs):
+        raise RuntimeError("synthetic post-commit interruption")
+
+    monkeypatch.setattr(live, "write_report", interrupted)
+    with pytest.raises(RuntimeError, match="post-commit"):
+        apply.apply_missing_decision(live, decision["event"]["record_id"])
+    monkeypatch.setattr(live, "write_report", original)
+    clock[0] += timedelta(days=1)
+    result = apply.apply_missing_decision(live, decision["event"]["record_id"])
+    assert result["status"] == "expired" and result["order"] is not None
+    with live.paper._connect() as db:
+        state = live.paper._load(db, "sentiment")
+    assert len(state["orders"]) == 1
+    assert state["advices"][0]["status"] == "submitted"
+
+
+def test_legacy_pending_order_reconciles_after_expiry(missing_rig, monkeypatch):
+    live, clock, _, ids = missing_rig
+    clock[0] += timedelta(minutes=5)
+    decision = missing.freeze_missing_decision(live, **ids)
+    clock[0] += timedelta(microseconds=1)
+    original = live.paper._resolve_advice_tx
+    monkeypatch.setattr(live.paper, "_resolve_advice_tx", lambda *args, **kwargs: None)
+    first = apply.apply_missing_decision(live, decision["event"]["record_id"])
+    assert first["status"] == "pending"
+    monkeypatch.setattr(live.paper, "_resolve_advice_tx", original)
+    clock[0] += timedelta(days=1)
+    recovered = apply.apply_missing_decision(live, decision["event"]["record_id"])
+    assert recovered["status"] == "expired" and recovered["order"] is not None
+    with live.paper._connect() as db:
+        state = live.paper._load(db, "sentiment")
+    assert len(state["orders"]) == 1
+    assert state["advices"][0]["status"] == "submitted"
+    assert datetime.fromisoformat(state["advices"][0]["result"]["recorded_at"]) == clock[0]
+
+
+@pytest.mark.parametrize("falling", [False, True])
+def test_hold_fallback_records_advice_without_order(tmp_path, falling):
+    live, clock, _, ids = _make_rig(tmp_path, action="hold", falling=falling)
     clock[0] += timedelta(minutes=5)
     decision = missing.freeze_missing_decision(live, **ids)
     clock[0] += timedelta(microseconds=1)
     result = apply.apply_missing_decision(live, decision["event"]["record_id"])
     assert result["status"] == "hold"
     assert result["advice"]["intent"]["action"] == "hold"
+    probability = result["advice"]["intent"]["probability"]
+    assert (
+        probability <= live.settings.sell_threshold
+        if falling
+        else probability >= live.settings.buy_threshold
+    )
+    assert result["advice"]["result"]["reason"] == "missing_evidence_policy_hold"
     assert live.paper.report("sentiment", [])["orders"] == []
 
 
@@ -158,7 +230,10 @@ def test_hold_cannot_resolve_without_authentic_decision_observation(tmp_path):
     assert state["orders"] == []
 
 
-def test_fallback_buy_sell_settlement_stays_out_of_sentiment_training(tmp_path):
+@pytest.mark.parametrize("legacy_pending", [False, True])
+def test_fallback_buy_sell_settlement_stays_out_of_sentiment_training(
+    tmp_path, monkeypatch, legacy_pending
+):
     from datetime import date
 
     from fund_research import collection_dispatch, provisional_trade_cases, terra_handoff_live
@@ -169,9 +244,18 @@ def test_fallback_buy_sell_settlement_stays_out_of_sentiment_training(tmp_path):
     clock[0] += timedelta(minutes=5)
     buy = missing.freeze_missing_decision(live, **ids)
     clock[0] += timedelta(seconds=1)
-    assert apply.apply_missing_decision(live, buy["event"]["record_id"])["status"] == "submitted"
+    resolve = live.paper._resolve_advice_tx
+    if legacy_pending:
+        monkeypatch.setattr(live.paper, "_resolve_advice_tx", lambda *args, **kwargs: None)
+    initial = apply.apply_missing_decision(live, buy["event"]["record_id"])
+    assert initial["status"] == ("pending" if legacy_pending else "submitted")
+    if legacy_pending:
+        monkeypatch.setattr(live.paper, "_resolve_advice_tx", resolve)
 
     clock[0] = clock[0].replace(day=4, hour=22, minute=30, second=0, microsecond=0)
+    if legacy_pending:
+        recovered = apply.apply_missing_decision(live, buy["event"]["record_id"])
+        assert recovered["status"] == "expired" and recovered["order"] is not None
     live._test_fetch_state["last"] = date(2025, 3, 4)
     live.refresh()
     original_fetch = live.fetcher
@@ -185,6 +269,11 @@ def test_fallback_buy_sell_settlement_stays_out_of_sentiment_training(tmp_path):
     clock[0] = clock[0].replace(day=5, hour=20, minute=31, second=0, microsecond=0)
     live._test_fetch_state["last"] = date(2025, 3, 5)
     live.cycle()
+    before_retry = live.paper.report("sentiment", [])["orders"]
+    retry = apply.apply_missing_decision(live, buy["event"]["record_id"])
+    assert retry["status"] == "expired"
+    assert retry["order"]["order_id"] == before_retry[0]["order_id"]
+    assert live.paper.report("sentiment", [])["orders"] == before_retry
     manifest = __import__("json").loads((live.root / "cycle-latest.json").read_text())
     clock[0] += timedelta(seconds=1)
     handoff = terra_handoff_live.freeze(live, {"search": 1, "open": 0, "read": 0})

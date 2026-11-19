@@ -11,7 +11,7 @@ from fund_research import sentiment_missing_decision as missing
 from fund_research import sentiment_missing_policy as policy
 
 
-def _make_rig(tmp_path, action="baseline", ticking=False):
+def _make_rig(tmp_path, action="baseline", ticking=False, falling=False):
     live, clock, state = test_live.rig.__wrapped__(tmp_path)
     live._test_fetch_state = state
     if ticking:
@@ -33,6 +33,15 @@ def _make_rig(tmp_path, action="baseline", ticking=False):
         },
     )
     clock[0] += timedelta(minutes=2)
+    if falling:
+        fetch = live.fetcher
+
+        def fetch_falling(code):
+            frame = fetch(code)
+            frame["unit_nav"] = [1.5 - index * 0.01 for index in range(len(frame))]
+            return frame
+
+        live.fetcher = fetch_falling
     live.cycle()
     manifest = json.loads((live.root / "cycle-latest.json").read_text())
     clock[0] += timedelta(microseconds=1)
@@ -133,6 +142,55 @@ def test_direct_recorded_evidence_requires_explicit_rejection(missing_rig):
     assert review["evidence"][0]["record"]["evidence_id"] == evidence.evidence_id
     assert review["evidence"][0]["rejection"] == rejected[evidence.evidence_id]
     assert review["semantic_authentication"] == "caller_declared"
+
+
+@pytest.mark.parametrize("source", ["direct", "dispatch"])
+def test_unscoped_market_material_requires_explicit_review(missing_rig, tmp_path, source):
+    from fund_research.models import EvidenceInput, SearchRunInput
+    from fund_research.terra_handoff import record_capture
+
+    live, clock, _, ids = missing_rig
+    url = "https://fixture.invalid/market"
+    request = {"url": url, "content": "market mood", "observed_at": clock[0], "query": "market"}
+    direct = []
+    if source == "dispatch":
+        plan = collection_dispatch._read_plan(live.ledger, ids["dispatch_id"])
+        folder = tmp_path / "collection" / "web"
+        folder.mkdir(parents=True, exist_ok=True)
+        raw = folder / "market.txt"
+        raw.write_text("market mood")
+        run = live.ledger.add_search_run(
+            SearchRunInput(
+                provider="synthetic",
+                query="market",
+                started_at=clock[0],
+                completed_at=clock[0],
+                outcome="completed",
+                results=[{"url": url}],
+            )
+        )
+        record_capture(
+            live.ledger,
+            plan_id=plan["handoff_plan_id"],
+            kind="search",
+            search_run_id=run.search_run_id,
+            path=raw,
+        )
+        request.update(search_run_id=run.search_run_id, search_result_index=0)
+    evidence = live.ledger.add_evidence(EvidenceInput(**request))
+    if source == "direct":
+        direct.append(evidence.evidence_id)
+    clock[0] += timedelta(minutes=5)
+    with pytest.raises(ValueError, match="unreviewed eligible evidence"):
+        missing.freeze_missing_decision(live, **ids, direct_evidence_ids=direct)
+    result = missing.freeze_missing_decision(
+        live,
+        **ids,
+        direct_evidence_ids=direct,
+        rejected_evidence={evidence.evidence_id: {"reason": "other", "detail": "reviewed fixture"}},
+    )
+    review = result["event"]["identity"]["collection"]["material_review"]
+    assert review["evidence"][0]["record"]["evidence_id"] == evidence.evidence_id
 
 
 def test_missing_decision_requires_unchanged_baseline_snapshot(missing_rig):

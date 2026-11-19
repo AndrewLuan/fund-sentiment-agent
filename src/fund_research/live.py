@@ -1418,13 +1418,29 @@ class LiveSession:
                         _transaction(self, **missing_context, operation=lambda db: None)
                 prior_order = self.paper.find_order_by_request(account_id, request)
                 if prior_order is not None:
-                    self.paper.resolve_advice(
-                        account_id,
-                        request,
-                        status="submitted",
-                        reason="order_submitted",
-                        order_id=prior_order["order_id"],
-                    )
+                    if missing_context is None:
+                        self.paper.resolve_advice(
+                            account_id,
+                            request,
+                            status="submitted",
+                            reason="order_submitted",
+                            order_id=prior_order["order_id"],
+                        )
+                    else:
+                        from .sentiment_missing_apply import _transaction
+
+                        _transaction(
+                            self,
+                            **missing_context,
+                            operation=lambda db: self.paper._resolve_advice_tx(
+                                db,
+                                account_id,
+                                request,
+                                status="submitted",
+                                reason="order_submitted",
+                                order_id=prior_order["order_id"],
+                            ),
+                        )
                     continue
 
             def blocked(reason):
@@ -1460,7 +1476,17 @@ class LiveSession:
                     else:
 
                         def operation(db):
-                            return self.paper._submit_order_tx(db, **kwargs, **order_args)
+                            order = self.paper._submit_order_tx(db, **kwargs, **order_args)
+                            if missing_context is not None and advice is not None:
+                                self.paper._resolve_advice_tx(
+                                    db,
+                                    account_id,
+                                    request,
+                                    status="submitted",
+                                    reason="order_submitted",
+                                    order_id=order["order_id"],
+                                )
+                            return order
 
                         if missing_context is None:
                             order = self._proven_advice_transaction(
@@ -1482,7 +1508,7 @@ class LiveSession:
                         raise
                     blocked(reasons[str(exc)])
                     return
-                if advice is not None:
+                if advice is not None and missing_context is None:
                     self.paper.resolve_advice(
                         account_id,
                         request,
@@ -1515,9 +1541,13 @@ class LiveSession:
             elif advice is not None:
                 action = advice["intent"]["action"]
                 if action == "hold":
-                    self.paper.resolve_advice(
-                        account_id, request, status="hold", reason="within_threshold"
+                    reason = (
+                        "missing_evidence_policy_hold"
+                        if missing_context is not None
+                        and missing_context["decision"]["event"]["identity"]["mode"] == "hold"
+                        else "within_threshold"
                     )
+                    self.paper.resolve_advice(account_id, request, status="hold", reason=reason)
                 else:
                     blocked("already_holding" if action == "buy" else "no_available_units")
 

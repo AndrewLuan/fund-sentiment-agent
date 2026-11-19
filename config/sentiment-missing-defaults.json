@@ -1,0 +1,5 @@
+{
+  "action": "baseline",
+  "window_days": 30,
+  "minimum_lead_minutes": 10
+}

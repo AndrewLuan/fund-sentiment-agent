@@ -16,7 +16,9 @@
 
 ## 采集缺证回退
 
-在预测窗口开始前准备 JSON 政策，例如 `{"start_at":"2026-11-23T20:00:00+08:00","end_at":"2026-12-01T00:00:00+08:00","action":"baseline"}`，用 `forward-missing-policy-register 政策.json --live-config config/forward.json` 登记并保存 `event.record_id`。日期按实际未来窗口设置；`baseline` 使用同周期上涨频率及冻结阈值，`hold` 固定持有。使用 `forward-missing-policy-read 政策ID` 核验最终观察；实际最终观察须早于当日配置的预测开始时间。政策及账户依赖变化后按当前业务结果处理。
+在预测窗口开始前执行 `forward-missing-prepare --live-config config/forward.json`。默认参数来自 `config/sentiment-missing-defaults.json`：使用 `baseline`，窗口为 30 个自然日，至少提前 10 分钟准备；`hold` 固定持有。入口按配置的基金开放日和真实时钟准备未来窗口，已有政策按原身份复用；配置变化对未来新政策生效。窗口末尾可预先准备后继政策，`active_policy_id` 标识当前仍有效的原政策，`policy_id` 标识后继政策；按当日实际生效范围选择并执行 `forward-missing-policy-read 政策ID`。保存政策 ID 和最终观察，实际最终观察须早于当日配置的预测开始时间。首次准备较晚时，入口按未来开放日登记并保留当日缺失状态。`waiting` 和证明失效保留原因。政策准备由实际运行子会话显式调用，任务启停以 Codex 应用状态为准。
+
+需要明确指定窗口时，也可准备 JSON 政策，例如 `{"start_at":"2026-11-23T20:00:00+08:00","end_at":"2026-12-01T00:00:00+08:00","action":"baseline"}`，用 `forward-missing-policy-register 政策.json --live-config config/forward.json` 登记并保存 `event.record_id`。日期按实际未来窗口设置；基线使用同周期上涨频率及冻结阈值。政策及账户依赖变化后按当前业务结果处理。
 
 本轮采集汇合后，逐基金检查已记录的派发结果和直接材料。对于截止前未取得可用材料的基金，准备请求 JSON，填写 `policy_id`、`cycle_id`、`fund_code`、`dispatch_id`；有直接材料时在 `direct_evidence_ids` 中列出 ID，并在 `rejected_evidence` 中逐 ID 填写 `{"reason":"outside_horizon","detail":"实际审阅理由"}` 等真实审阅结果。调用 `forward-missing-decision 请求.json`，随后使用返回的 `event.record_id` 调用 `forward-missing-decision-read` 和 `forward-missing-apply`。申请以实际截止时间和共享账户状态为准；逾期保留原状态。正常舆情决策与缺证决策共用同基金、目标日互斥身份。`evidence_status=missing_for_current_round` 的范围是本轮已记录派发和声明的直接材料；语义审阅为 `caller_declared`。缺证结果保留基线回退身份，账户已到账净收益可进入模拟胜率，缺证案例不作为舆情训练成功样本。
 

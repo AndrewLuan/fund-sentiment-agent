@@ -484,6 +484,25 @@ class MissingDecisionRequest(BaseModel):
     direct_evidence_ids: list[str] = Field(default_factory=list)
 
 
+@app.command("forward-missing-prepare")
+@friendly_errors
+def forward_missing_prepare(
+    ctx: typer.Context,
+    defaults_file: Path = Path("config/sentiment-missing-defaults.json"),
+    live_config: Path = Path("config/forward.json"),
+):
+    """按实际开放日准备未来缺证回退政策。"""
+    from .sentiment_missing_defaults import MissingPolicyDefaults, prepare_missing_policy
+
+    path = defaults_file if defaults_file.is_absolute() else ctx.obj["root"] / defaults_file
+    defaults = MissingPolicyDefaults.model_validate(read_json(path))
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = prepare_missing_policy(session, defaults)
+    output(result)
+
+
 @app.command("forward-missing-policy-register")
 @friendly_errors
 def forward_missing_policy_register(

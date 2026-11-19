@@ -170,6 +170,50 @@ def _transaction(session, decision, cycle, advice, dependencies, operation):
             raise
 
 
+def _reconcile_expired_order(session, decision, advice):
+    """在真实当前时刻恢复既有订单关联；身份不足时保留原状态。"""
+    with closing(session.paper._connect()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            state = session.paper._load(db, "sentiment")
+            matches = [
+                row
+                for row in state.get("advices", [])
+                if row.get("intent", {}).get("request_id") == advice["request_id"]
+            ]
+            request = db.execute(
+                "SELECT order_id FROM requests WHERE account=? AND request=?",
+                ("sentiment", advice["request_id"]),
+            ).fetchone()
+            if request is None:
+                db.rollback()
+                return None
+            orders = [row for row in state.get("orders", []) if row["order_id"] == request[0]]
+            if len(matches) != 1 or matches[0]["intent"] != advice or len(orders) != 1:
+                raise ValueError("existing fallback order or advice unavailable")
+            order, row = orders[0], matches[0]
+            if not (
+                _instant(decision["final_sync_observation"]["observed_at"])
+                < _instant(row["recorded_at"])
+                <= _instant(order["submitted_at"])
+                <= _instant(advice["deadline"])
+            ):
+                raise ValueError("existing fallback order timing unavailable")
+            session.paper._resolve_advice_tx(
+                db,
+                "sentiment",
+                advice["request_id"],
+                status="submitted",
+                reason="order_submitted",
+                order_id=order["order_id"],
+            )
+            db.commit()
+            return order
+        except BaseException:
+            db.rollback()
+            raise
+
+
 def apply_missing_decision(session, decision_id):
     """执行或恢复一条已冻结缺证决策，返回实际建议与模拟订单状态。"""
     with session.lock, session.ledger.lock, directories._pinned_root(session.ledger) as check:
@@ -177,9 +221,6 @@ def apply_missing_decision(session, decision_id):
         if decision.get("status") != "recorded":
             return {"status": "unknown", "reason": "missing_decision_unavailable"}
         identity = decision["event"]["identity"]
-        cycle, manifest, baseline = missing._cycle_baseline(
-            session, identity["cycle_id"], identity["fund_code"]
-        )
         advice = _advice(identity)
         now = _instant(session.clock())
         if now > _instant(advice["deadline"]):
@@ -187,8 +228,11 @@ def apply_missing_decision(session, decision_id):
                 "status": "expired",
                 "reason": "deadline_passed_reconcile_existing_only",
                 "request_id": advice["request_id"],
-                "order": session.paper.find_order_by_request("sentiment", advice["request_id"]),
+                "order": _reconcile_expired_order(session, decision, advice),
             }
+        cycle, manifest, baseline = missing._cycle_baseline(
+            session, identity["cycle_id"], identity["fund_code"]
+        )
         policy_proof = policies.read_missing_policy(session, identity["policy_id"])
         if policy_proof.get("status") != "registered":
             return {"status": "unknown", "reason": "missing_policy_unavailable"}
