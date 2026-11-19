@@ -48,6 +48,11 @@ def _project(ledger, state, batch, records):
     """恢复被审计买单的预测输入、材料和持仓时间，不引入平仓后材料。"""
     predictions, methods, evidence, annotations = records
     identity = batch["identity"]
+    if any(
+        methods[item["method_id"]]["name"] == "pooled_recent_up_frequency"
+        for item in (identity["buy"], *identity["sales"])
+    ):
+        raise ValueError("missing-evidence fallback excluded from sentiment training")
     buy = next(order for order in state["orders"] if order["order_id"] == batch["buy_order_id"])
     prediction = Forecast.model_validate(predictions[identity["buy"]["prediction_id"]])
     dependencies = [prediction]

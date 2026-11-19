@@ -201,8 +201,11 @@ def _guard(paper, cycle):
     return guard
 
 
-def _before(ledger, paper, db, fund, target, baseline_method):
+def _before(ledger, paper, db, fund, target, baseline_method, *, allow_missing_decision_id=None):
     """只排除该舆情方法预测及 sentiment 账户行为，允许频率基线。"""
+    from .sentiment_missing_decision import assert_no_competing_decision
+
+    assert_no_competing_decision(ledger, fund, target, allowed_id=allow_missing_decision_id)
     for row in ledger._read("predictions"):
         prediction = Forecast.model_validate(row)
         if (

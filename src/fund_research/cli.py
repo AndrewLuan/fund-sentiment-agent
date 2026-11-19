@@ -7,6 +7,7 @@ forward-cycle/refresh/apply 通过 LiveSession 读显式前向配置，分别登
 forward-apply 可显式选择单只基金，同轮清单保留方法及行情身份并支持幂等恢复。
 forward-sentiment-input/intent/predict 使用显式 JSON 请求和既有账户、前向账本，
 分别冻结舆情材料、完整预测请求、登记并核验预测；实际时钟和原始附件字节由本地读取。
+forward-missing-* 登记缺证回退政策、冻结本轮决策并显式提交模拟申请，支持只读发现与恢复。
 forward-provisional-decision 读取舆情账户的交易与冻结证明，输出完整审计及暂定胜率；
 该入口使用项目锁协调读取，保留各项未核验状态，不更新账户或发送通知。
 forward-provisional-alert-refresh/ack 分别持久化暂定门槛观察及确认调用方已处理事件；
@@ -469,6 +470,108 @@ def _sentiment_artifacts(request, request_file):
             raise ValueError("raw artifact bytes do not match declared SHA256")
         artifacts.append(dict(evidence_id=item.evidence_id, kind=item.kind, bytes=raw))
     return artifacts
+
+
+class MissingDecisionRequest(BaseModel):
+    """缺证决策的调用方声明及关联身份。"""
+
+    model_config = ConfigDict(extra="forbid")
+    policy_id: str
+    cycle_id: str
+    fund_code: str
+    dispatch_id: str
+    rejected_evidence: dict[str, dict[str, str]] | None = None
+    direct_evidence_ids: list[str] = Field(default_factory=list)
+
+
+@app.command("forward-missing-policy-register")
+@friendly_errors
+def forward_missing_policy_register(
+    ctx: typer.Context, request_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """在生效前登记本轮无有效材料时的回退规则。"""
+    from .sentiment_missing_policy import MissingPolicyRequest, register_missing_policy
+
+    request = MissingPolicyRequest.model_validate(read_json(request_file))
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = register_missing_policy(session, request)
+    output(result)
+
+
+@app.command("forward-missing-policy-read")
+@friendly_errors
+def forward_missing_policy_read(
+    ctx: typer.Context, policy_id: str, live_config: Path = Path("config/forward.json")
+):
+    """读取并复验已有缺证政策。"""
+    from .sentiment_missing_policy import read_missing_policy
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        result = read_missing_policy(session, policy_id)
+    output(result)
+
+
+@app.command("forward-missing-decision")
+@friendly_errors
+def forward_missing_decision(
+    ctx: typer.Context, request_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """按实际采集和审阅声明冻结单基金缺证决策。"""
+    from .sentiment_missing_decision import freeze_missing_decision
+
+    request = MissingDecisionRequest.model_validate(read_json(request_file))
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = freeze_missing_decision(session, **request.model_dump())
+    output(result)
+
+
+@app.command("forward-missing-decision-read")
+@friendly_errors
+def forward_missing_decision_read(
+    ctx: typer.Context, decision_id: str, live_config: Path = Path("config/forward.json")
+):
+    """读取并复验已有缺证决策。"""
+    from .sentiment_missing_decision import read_missing_decision
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        result = read_missing_decision(session, decision_id)
+    output(result)
+
+
+@app.command("forward-missing-list")
+@friendly_errors
+def forward_missing_list(ctx: typer.Context, live_config: Path = Path("config/forward.json")):
+    """只读发现政策和决策，并逐条报告其当前证明状态。"""
+    from .sentiment_missing_discovery import list_missing_records
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        result = list_missing_records(session)
+    output(result)
+
+
+@app.command("forward-missing-apply")
+@friendly_errors
+def forward_missing_apply(
+    ctx: typer.Context, decision_id: str, live_config: Path = Path("config/forward.json")
+):
+    """复验缺证决策并按冻结规则提交模拟申请。"""
+    from .sentiment_missing_apply import apply_missing_decision
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = apply_missing_decision(session, decision_id)
+    output(result)
 
 
 @app.command("forward-sentiment-input")

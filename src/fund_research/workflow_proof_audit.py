@@ -48,6 +48,7 @@ def audit_proven_workflow(session, account_id="sentiment"):
         path, identity = _paper_identity(paper)
         applications = {}
         verified_orders = []
+        verified_fallbacks = set()
         with closing(
             sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, isolation_level=None)
         ) as db:
@@ -76,6 +77,9 @@ def audit_proven_workflow(session, account_id="sentiment"):
                 state = {}
 
             def verify(account, prediction, intent, order):
+                from . import sentiment_missing_apply as missing_apply
+                from . import sentiment_missing_decision as missing
+
                 if account != account_id:
                     raise ValueError("account identity mismatch")
                 if account_error:
@@ -89,6 +93,61 @@ def audit_proven_workflow(session, account_id="sentiment"):
                     if event["prediction_id"] == prediction.prediction_id
                     and event["account_id"] == account
                 ]
+                missing_events, _, _ = missing.proofs._records(
+                    ledger, started, missing._EVENTS, missing._OBSERVATIONS, missing._FINALS
+                )
+                fallback = [
+                    item
+                    for item in missing_events.values()
+                    if item["identity"]["fund_code"] == intent.fund_code
+                    and item["identity"]["target_date"] == intent.execution_date.isoformat()
+                    and item["identity"]["baseline_prediction"]["prediction_id"]
+                    == prediction.prediction_id
+                ]
+                if fallback:
+                    if len(fallback) != 1 or matching:
+                        raise ValueError("fallback and sentiment advice are ambiguous")
+                    entry = missing.read_missing_decision(session, fallback[0]["record_id"])
+                    if entry.get("status") != "recorded":
+                        raise ValueError("missing-evidence decision proof unavailable")
+                    identity = entry["event"]["identity"]
+                    cycle, _, baseline = missing._cycle_baseline(
+                        session,
+                        identity["cycle_id"],
+                        identity["fund_code"],
+                        historical_dispatch_id=identity["dispatch_id"],
+                    )
+                    _check_account_cycle(view, cycle)
+                    if (
+                        baseline != prediction
+                        or AdviceIntent.model_validate(missing_apply._advice(identity)) != intent
+                    ):
+                        raise ValueError("fallback prediction or advice mismatch")
+                    matches = [
+                        a
+                        for a in state.get("advices", [])
+                        if a.get("intent") == intent.model_dump(mode="json")
+                    ]
+                    if len(matches) != 1 or sum(x == order for x in state.get("orders", [])) != 1:
+                        raise ValueError("fallback advice or order unavailable")
+                    if not (
+                        cycles.cycle_order_authentication(cycle, prediction.issued_at)
+                        == "recorded_before"
+                        and _instant(prediction.issued_at)
+                        <= _instant(entry["event"]["recorded_at"])
+                        <= _instant(entry["observation"]["observed_at"])
+                        <= _instant(entry["final"]["observed_at"])
+                        <= _instant(entry["final_sync_observation"]["observed_at"])
+                        < _instant(matches[0]["recorded_at"])
+                        <= _instant(order["submitted_at"])
+                        <= _instant(intent.deadline)
+                    ):
+                        raise ValueError("fallback decision and order timing unavailable")
+                    _forecast_snapshot_history(ledger, prediction, session.clock())
+                    verified_fallbacks.add(entry["event"]["record_id"])
+                    result = {"cycle": cycle, "missing_fallback_verified": True}
+                    verified_orders.append((account, prediction, intent, order, result))
+                    return result
                 if len(matching) != 1:
                     raise ValueError("advice freeze unavailable or ambiguous")
                 event = matching[0]
@@ -217,7 +276,11 @@ def audit_proven_workflow(session, account_id="sentiment"):
             association_authentication="local_frozen_evidence_current_account",
             cycle_authentication="local_frozen_evidence",
             account_view_scope="sqlite_snapshot_at_observed_at",
-            application_authentication="current_content_only",
+            application_authentication=(
+                "mixed_frozen_fallback_and_current_content"
+                if verified_fallbacks
+                else "current_content_only"
+            ),
             order_persistence_timing="unknown",
             historical_initial_cash_authentication="unknown",
             source_authentication="unknown",

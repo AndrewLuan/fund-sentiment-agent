@@ -14,6 +14,14 @@
 
 调用 `forward-workflow-status RUN_ID --live-config config/forward.json` 检查阶段、`next_steps` 和 `unfinished`。`caller_declared` 表示运行子会话登记的声明；周期、采集、预测、订单、影子和提醒的具体状态仍以对应业务入口及证据为准。采集摘要的周期绑定保持 `unknown` 时，单独核对交接计划及周期身份。本地时钟和最后提交的独立时间认证保持未知。
 
+## 采集缺证回退
+
+在预测窗口开始前准备 JSON 政策，例如 `{"start_at":"2026-11-23T20:00:00+08:00","end_at":"2026-12-01T00:00:00+08:00","action":"baseline"}`，用 `forward-missing-policy-register 政策.json --live-config config/forward.json` 登记并保存 `event.record_id`。日期按实际未来窗口设置；`baseline` 使用同周期上涨频率及冻结阈值，`hold` 固定持有。使用 `forward-missing-policy-read 政策ID` 核验最终观察；实际最终观察须早于当日配置的预测开始时间。政策及账户依赖变化后按当前业务结果处理。
+
+本轮采集汇合后，逐基金检查已记录的派发结果和直接材料。对于截止前未取得可用材料的基金，准备请求 JSON，填写 `policy_id`、`cycle_id`、`fund_code`、`dispatch_id`；有直接材料时在 `direct_evidence_ids` 中列出 ID，并在 `rejected_evidence` 中逐 ID 填写 `{"reason":"outside_horizon","detail":"实际审阅理由"}` 等真实审阅结果。调用 `forward-missing-decision 请求.json`，随后使用返回的 `event.record_id` 调用 `forward-missing-decision-read` 和 `forward-missing-apply`。申请以实际截止时间和共享账户状态为准；逾期保留原状态。正常舆情决策与缺证决策共用同基金、目标日互斥身份。`evidence_status=missing_for_current_round` 的范围是本轮已记录派发和声明的直接材料；语义审阅为 `caller_declared`。缺证结果保留基线回退身份，账户已到账净收益可进入模拟胜率，缺证案例不作为舆情训练成功样本。
+
+中断后先执行 `forward-missing-list` 查找已登记政策及决策，再用各自的 `read` 命令复验证明和模拟订单。发现记录仅提供当前状态及原身份，实际订单状态以业务入口为准；未知、缺失或逾期状态保留原因及真实时间。
+
 中断后先用状态入口定位原 `ATTEMPT_KEY`，通过对应业务入口核查已有预测、申请、订单、采集、研究归档或提醒事件。原尝试仍未结束时，用同一 key 登记核查后的实际结果；副作用无法判定时记录 `unknown` 并保留原因。需要新尝试时，先保存恢复依据 JSON，例如 `{"assessment":"same_idempotent_request","reference":"已核查的原请求或事件身份"}`，然后对新 key 的 stage-start 传入 `--recovery-file 文件`；确认副作用未发生时可使用 `side_effect_absent`。恢复依据由调用方声明，须结合对应业务入口核验。截止后保留未完成及迟到记录，订单按已有申请和账本状态处理。
 
 ## 20:30 预测

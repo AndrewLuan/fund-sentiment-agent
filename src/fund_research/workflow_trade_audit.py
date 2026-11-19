@@ -58,7 +58,11 @@ def _check_cycle(proof, account, prediction, intent, order, baseline, policy):
         raise ValueError("cycle frequency method mismatch")
     if baseline is not None and context["method_id"] != baseline.method_id:
         raise ValueError("cycle baseline method mismatch")
-    if account == "sentiment" and proof.get("application_verified") is not True:
+    if (
+        account == "sentiment"
+        and proof.get("application_verified") is not True
+        and proof.get("missing_fallback_verified") is not True
+    ):
         raise ValueError("sentiment application proof unavailable")
     return {
         "cycle_id": cycle["cycle_id"],

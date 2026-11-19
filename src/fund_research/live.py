@@ -1353,6 +1353,7 @@ class LiveSession:
         only_selected=False,
         thresholds=None,
         proven_advice=None,
+        missing_context=None,
     ):
         report = self.paper.report(account_id, self._paper_history(history))
         known = {p.fund_code: p for p in predictions}
@@ -1383,8 +1384,38 @@ class LiveSession:
             request = f"{account_id}:{code}:{target}"
             advice = advices.get(request)
             if advice is not None:
+                if missing_context is not None:
+                    from .sentiment_missing_apply import _advice
+
+                    expected = _advice(missing_context["decision"]["event"]["identity"])
+                    if (
+                        advice["intent"] != expected
+                        or expected["prediction_id"] != prediction.prediction_id
+                    ):
+                        raise ValueError("缺证回退建议与冻结决策不一致")
+                else:
+                    from .paired_action_rules import nav_intent
+
+                    if (
+                        advice["intent"]["prediction_id"] != prediction.prediction_id
+                        or advice["intent"]["fund_code"] != code
+                        or advice["intent"]["execution_date"] != str(target)
+                        or advice["intent"]["probability"] != prediction.p_up
+                        or advice["intent"]["action"] != nav_intent(prediction.p_up, **thresholds)
+                    ):
+                        raise ValueError("建议与冻结预测及阈值不一致")
+            if advice is not None:
                 if advice["status"] != "pending":
                     continue
+                if proven_advice is not None:
+                    if missing_context is None:
+                        self._proven_advice_transaction(
+                            proven_advice[request]["freeze"], lambda db: None
+                        )
+                    else:
+                        from .sentiment_missing_apply import _transaction
+
+                        _transaction(self, **missing_context, operation=lambda db: None)
                 prior_order = self.paper.find_order_by_request(account_id, request)
                 if prior_order is not None:
                     self.paper.resolve_advice(
@@ -1427,10 +1458,18 @@ class LiveSession:
                     if proven_advice is None:
                         order = self.paper.submit_order(**kwargs, **order_args)
                     else:
-                        order = self._proven_advice_transaction(
-                            proven_advice[request]["freeze"],
-                            lambda db: self.paper._submit_order_tx(db, **kwargs, **order_args),
-                        )
+
+                        def operation(db):
+                            return self.paper._submit_order_tx(db, **kwargs, **order_args)
+
+                        if missing_context is None:
+                            order = self._proven_advice_transaction(
+                                proven_advice[request]["freeze"], operation
+                            )
+                        else:
+                            from .sentiment_missing_apply import _transaction
+
+                            order = _transaction(self, **missing_context, operation=operation)
                 except ValueError as exc:
                     reasons = {
                         "fund is closed to this transaction": "transaction_closed",
@@ -1452,7 +1491,16 @@ class LiveSession:
                         order_id=order["order_id"],
                     )
 
-            if p >= thresholds["buy_threshold"] and units == 0:
+            action = (
+                advice["intent"]["action"]
+                if advice is not None
+                else "buy"
+                if p >= thresholds["buy_threshold"]
+                else "sell"
+                if p <= thresholds["sell_threshold"]
+                else "hold"
+            )
+            if action == "buy" and units == 0:
                 cash = min(budget, Decimal(str(report["cash"]))).quantize(Decimal("0.01"))
                 if cash >= 1:
                     if self.clock() > deadline:
@@ -1460,7 +1508,7 @@ class LiveSession:
                     submit(side="buy", amount=str(cash))
                 else:
                     blocked("insufficient_cash")
-            elif p <= thresholds["sell_threshold"] and available > 0:
+            elif action == "sell" and available > 0:
                 if self.clock() > deadline:
                     raise ValueError("已超过本轮固定截止时间，不能生成新订单")
                 submit(side="sell", units=str(available))

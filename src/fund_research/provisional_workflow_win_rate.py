@@ -158,7 +158,9 @@ class _Audit(BaseModel):
     cycle_authentication: Literal["local_frozen_evidence"]
     association_authentication: Literal["local_frozen_evidence_current_account"]
     account_view_scope: Literal["sqlite_snapshot_at_observed_at"]
-    application_authentication: Literal["current_content_only"]
+    application_authentication: Literal[
+        "current_content_only", "mixed_frozen_fallback_and_current_content"
+    ]
     order_persistence_timing: Literal["unknown"]
     historical_initial_cash_authentication: Literal["unknown"]
     source_authentication: Literal["unknown"]
