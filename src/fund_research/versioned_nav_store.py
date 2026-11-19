@@ -85,7 +85,9 @@ def _replay(ledger):
     return events, latest
 
 
-def record_snapshot(ledger, path, *, observed_at, source, deadline=None):
+def record_snapshot(
+    ledger, path, *, observed_at, source, deadline=None, expected_sha256=None, expected_fund=None
+):
     """同步已存在快照并记录观察；已有不完整记录保持不可认证。"""
     path = Path(path).absolute()
     if not isinstance(source, str) or not source.strip():
@@ -146,6 +148,10 @@ def record_snapshot(ledger, path, *, observed_at, source, deadline=None):
             if any(_instant(value) != observed for value in history.observed_at):
                 raise ValueError("snapshot observation time mismatch")
             digest = hashlib.sha256(raw).hexdigest()
+            if expected_sha256 is not None and digest != expected_sha256:
+                raise ValueError("snapshot sha256 mismatch")
+            if expected_fund is not None and set(history.fund_code) != {expected_fund}:
+                raise ValueError("snapshot fund mismatch")
 
             def verify_snapshot():
                 check_ledger()
@@ -189,6 +195,9 @@ def record_snapshot(ledger, path, *, observed_at, source, deadline=None):
             if identity(after) != identity(os.lstat(path)):
                 raise ValueError("snapshot changed")
             events, latest = _replay(ledger)
+            existing_receipts = ledger._read(_RECEIPTS)
+            if any(_instant(r["observed_at"]) > start for r in existing_receipts):
+                raise ValueError("clock moved backwards across batches")
             matches = [
                 e
                 for e in events
@@ -207,6 +216,8 @@ def record_snapshot(ledger, path, *, observed_at, source, deadline=None):
                 verify_snapshot()
                 _replay(ledger)
                 verify_snapshot()
+                if _instant(ledger.clock()) < start:
+                    raise ValueError("clock moved backwards")
                 return dict(
                     event=matches[0],
                     receipt=receipt,
@@ -216,9 +227,6 @@ def record_snapshot(ledger, path, *, observed_at, source, deadline=None):
                 )
             if deadline is not None and completed > deadline:
                 raise ValueError("snapshot completion time invalid or late")
-            existing_receipts = ledger._read(_RECEIPTS)
-            if any(_instant(r["observed_at"]) > start for r in existing_receipts):
-                raise ValueError("clock moved backwards across batches")
             rows = []
             for item in history.itertuples(index=False):
                 key = (item.fund_code, item.nav_date.isoformat())
@@ -252,8 +260,10 @@ def record_snapshot(ledger, path, *, observed_at, source, deadline=None):
             check_ledger()
             check_parent()
             event_completed = _instant(ledger.clock())
-            if event_completed < completed or (deadline is not None and event_completed > deadline):
-                raise ValueError("event completion time invalid or late")
+            if event_completed < completed:
+                raise ValueError("event completion time invalid")
+            if deadline is not None and event_completed > deadline:
+                raise ValueError("event completed late")
             receipt = dict(
                 receipt_id=uuid.uuid4().hex,
                 event_id=event["event_id"],

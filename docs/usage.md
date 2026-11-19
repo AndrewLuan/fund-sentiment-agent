@@ -1198,3 +1198,9 @@ uv run fund-research evaluate-versioned-sentiment data/ledger \
 位置参数为已有账本目录、净值版本 CSV、预测样本 CSV、`sample_id` 到 `snapshot_id` 的 JSON 对象，以及带时区的选择截止和评价时点；`--delta` 固定修正幅度。输入 CSV 字段沿用上一节。入口读取已有账本，文件锁可能按需创建锁文件；它不会创建账户或保存模型。调用方须控制账本及其祖先目录并遵守同一文件锁；目录身份检查对绕锁的外部替换只能尽力检测。
 
 开发前完整读取、校验和哈希原始输入表及映射；开发折全部完成并固定候选后，才构造测试特征、标签和舆情。每折在共同可用案例上比较价格、同向、反向及同幅常数修正，缺失舆情保留未知。来源、语义、日历和历史持久化保持 `unknown`；结果不自动晋升。
+
+### 逐基金净值版本研究交接
+
+Python 函数 `versioned_nav_handoff.handoff_snapshots(ledger, sources, allowed_funds=..., cutoff=...)` 接收已有账本和逐基金文件声明。每条声明包含 `fund_code`、`path`、原文件 `sha256`、调用方声明的 `observed_at` 和 `source`；名单及截止须显式给出。入口复用版本存储检查单基金范围、来源、观察时间与文件哈希，按基金报告事件完成观察上界、截止状态和失败原因。`observation_time_authentication=caller_declared` 表明观察时间由调用方声明。文件是归一化 CSV，原始 HTTP 与来源真实性为 `unknown`；缺回执保持未知。该入口写版本研究账本，不联网，也不生成预测或订单；它尚未接入正式采集流程。调用方须控制账本及文件目录并遵守锁。
+
+调用方可以用 `{"fund_code": "000001", "failure": {"stage": "fetch", "reason": "实际失败原因", "started_at": "带时区的开始时间", "completed_at": "带时区的结束时间", "source": "实际来源", "parameters": {}}}` 交接已知失败。返回值保留声明原文、参数和时间，并标记 `failure_time_authentication="caller_declared"`；失败不创建净值事件。调用方负责保存包含失败的返回值。共享账本的事件或回执不完整、身份校验失败时，后续来源返回未知；异常为 `observation incomplete or invalid` 时进一步标记 `blocked_by_incomplete_or_invalid_chain`。该状态涵盖缺少回执及其他链校验异常，保留原异常供排查。共享账本当前没有自动弃用事件或跨来源恢复机制。
