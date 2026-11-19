@@ -15,6 +15,12 @@ forward-provisional-trade-research 归档暂定案例并运行非 LLM 开发折�
 保留样本质量、时间隔离和独立案例版本；账户余额与模拟订单由其他入口维护。
 forward-provisional-select 根据已保存研究重算候选并输出暂定选择，目标为已结清
 模拟买入的最终净盈利概率，选择结果供后续未来观察与评估使用。
+forward-provisional-publish/model-status 登记和检查本地暂定 sklearn 候选、
+训练案例版本及模型字节，未来信号与模拟策略切换由独立入口负责。
+forward-shadow-daily-cases 归档已生成的影子建议日度观察，保留修订和写后时间，
+影子假设的价格效果与主账户已结清交易的胜率分开。
+forward-collection-plan/result/summary 固定开放来源采集任务、登记子会话结果
+并汇合已有捕获；调用与模型身份为子会话声明，入口本身不发起采集。
 forward-trade-research 在现有前向账本中冻结可信交易案例并运行离线开发折，
 该入口注入只读账户访问器，禁止在预检后创建或改写账户库。
 只写案例和研究归档，不取数或提交订单；数据不足保留状态。
@@ -632,6 +638,75 @@ def forward_handoff_status(
     output(result)
 
 
+@app.command("forward-collection-plan")
+@friendly_errors
+def forward_collection_plan(
+    ctx: typer.Context, spec: Path, live_config: Path = Path("config/forward.json")
+):
+    """固定多子会话采集范围、各自预算和截止时间。"""
+    from .collection_dispatch import freeze_dispatch
+
+    request = read_json(spec)
+    if not isinstance(request, dict) or set(request) != {
+        "handoff_plan_id",
+        "output_root",
+        "information_cutoff",
+        "join_deadline",
+        "workers",
+    }:
+        raise ValueError("采集计划字段无效")
+    with _existing_research_session(ctx.obj["root"], live_config, ["frequency"]) as session:
+        with session.lock:
+            result = freeze_dispatch(session.ledger, **request)
+    output(result)
+
+
+@app.command("forward-collection-result")
+@friendly_errors
+def forward_collection_result(
+    ctx: typer.Context, spec: Path, live_config: Path = Path("config/forward.json")
+):
+    """登记已有子会话的实际返回及捕获身份。"""
+    from .collection_dispatch import record_worker_result
+
+    request = read_json(spec)
+    required = {
+        "dispatch_id",
+        "worker_id",
+        "status",
+        "started_at",
+        "completed_at",
+        "usage",
+        "capture_ids",
+    }
+    if (
+        not isinstance(request, dict)
+        or not required <= set(request)
+        or not set(request) <= required | {"error"}
+    ):
+        raise ValueError("采集结果字段无效")
+    with _existing_research_session(ctx.obj["root"], live_config, ["frequency"]) as session:
+        with session.lock:
+            result = record_worker_result(session.ledger, **request)
+    output(result)
+
+
+@app.command("forward-collection-summary")
+@friendly_errors
+def forward_collection_summary(
+    ctx: typer.Context, dispatch_id: str, live_config: Path = Path("config/forward.json")
+):
+    """汇合已登记材料并分别报告信息与汇合截止状态。"""
+    from .collection_dispatch import summarize_dispatch
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency"], read_only=True
+    ) as session:
+        with session.lock:
+            result = summarize_dispatch(session.ledger, dispatch_id)
+    output(result)
+
+
 @app.command("forward-trade-research")
 @friendly_errors
 def forward_trade_research(
@@ -693,6 +768,58 @@ def forward_provisional_select(
         ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
     ) as session:
         result = plan_provisional_candidate(session, run_id, policy)
+    output(result)
+
+
+@app.command("forward-shadow-daily-cases")
+@friendly_errors
+def forward_shadow_daily_cases(
+    ctx: typer.Context,
+    live_config: Path = Path("config/forward.json"),
+):
+    """归档影子买卖建议已有的日度模拟观察。"""
+    from .shadow_learning_archive import archive_shadow_daily_cases
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = archive_shadow_daily_cases(session)
+    output(result)
+
+
+@app.command("forward-provisional-publish")
+@friendly_errors
+def forward_provisional_publish(
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Option("--run-id")] = ...,
+    policy_file: Annotated[Path, typer.Option("--policy-file")] = Path(
+        "config/trade-candidate-development-policy.json"
+    ),
+    live_config: Path = Path("config/forward.json"),
+):
+    """拟合并登记已选中的暂定模拟收益候选。"""
+    from .provisional_model_registry import publish_provisional_candidate
+
+    policy = json.loads(policy_file.read_bytes())
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = publish_provisional_candidate(session, run_id, policy)
+    output(result)
+
+
+@app.command("forward-provisional-model-status")
+@friendly_errors
+def forward_provisional_model_status(
+    ctx: typer.Context, model_id: str, live_config: Path = Path("config/forward.json")
+):
+    """检查本地暂定候选与其训练案例版本。"""
+    from .provisional_model_registry import inspect_provisional_candidate
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = inspect_provisional_candidate(session, model_id)
     output(result)
 
 

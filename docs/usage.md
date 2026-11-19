@@ -1041,6 +1041,8 @@ PYTHONPATH=src .venv/bin/python autoresearch/classic-261028-2237/run_current_coh
 
 订单提交与意图结果分两次事务；中断时按同一请求键及基金、方向、日期和预测身份恢复。刷新先在本地恢复已提交关联和过期意图，再获取行情；未完成基线周期还会在核对冻结快照与方法后补记已保存预测的意图。过期意图记录实际恢复时间，已提交订单保持原身份。报告可展示逐建议暂定价格观察及独立影子模拟；认证净收益依赖公司行为覆盖核验。
 
+`.venv/bin/fund-research forward-shadow-daily-cases --live-config config/forward.json` 将已有影子建议的日度观察归档为独立研究样本。买入样本使用持仓价格盈亏，卖出样本使用卖出与继续持有的价格差；版本、来源及写后标签时间随案例保存。影子假设和公司行为覆盖保留未核验状态，影子案例不计入主账户完成交易胜率。
+
 ### 本地交易案例开发评价
 
 `forward-trade-research` 读取既有前向配置和策略账户，核验并归档当前模拟交易案例，执行非 LLM 候选的开发折评价。账户必须显式指定，可多次传入：
@@ -1072,6 +1074,15 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 ```
 
 该命令复用 `config/trade-candidate-development-policy.json`，重建输入及开发折，重算候选并与同案例日期等权频率基线比较。结果目标是已结清且收益非零的模拟买入最终净盈利概率；选择结果用于未来观察，独立于次日净值涨跌预测和账户交易胜率。
+
+选择结果包含非基线候选时，可登记模型并检查其训练案例：
+
+```bash
+.venv/bin/fund-research forward-provisional-publish --run-id <研究运行ID> --live-config config/forward.json
+.venv/bin/fund-research forward-provisional-model-status <模型ID> --live-config config/forward.json
+```
+
+登记复用现有 sklearn Pipeline 与内容寻址存储，固定训练案例、收益预测目标、策略和方法身份。新增案例可继续积累；历史训练案例被修订时，状态检查会标出变化。模型登记完成后，未来信号和策略切换由后续流程处理。
 
 ```bash
 uv run fund-research forward-signal-supervision --account frequency --account sentiment
@@ -1150,6 +1161,18 @@ Terra 运行子会话可在基线周期完成后登记一次交接计划。预�
 ```
 
 `search-run` 输入可由 `prepare-web-capture` 生成；`raw.txt` 保存账本 `raw_response` 的完整 UTF-8 字节。独立调用分别登记；同一 SearchRun 和原件的重试复用已有记录。失败及迟到状态保留。摘要分别列出登记证据、来源文件当前状态和预测依赖；来源声明与证据语义由运行子会话核对。`historical_or_unknown` 表示计划与当前周期的关系未能确认为当前周期。正式预测和模拟建议仍使用已有 `forward-apply` 校验。交接命令只使用已有前向目录与账户，由原生 Terra 子会话决定工具调用。
+
+### 广域采集派发与汇合
+
+现有 handoff 计划可分配给多个原生 Terra 子会话。计划 JSON 指定 `handoff_plan_id`、`output_root`、带时区的 `information_cutoff` 和 `join_deadline`，以及 `workers` 列表；每个 worker 指定唯一 `worker_id`、开放文本 `scope`、`output_dir` 和 `budget`（包含非负整数 `search`、`open`、`read`）。各输出目录须位于根目录下且互不重叠，总预算须在 handoff 预算内。范围可以随发现扩展，重复来源保留。
+
+```bash
+.venv/bin/fund-research forward-collection-plan plan.json --live-config config/forward.json
+.venv/bin/fund-research forward-collection-result result.json --live-config config/forward.json
+.venv/bin/fund-research forward-collection-summary DISPATCH_ID --live-config config/forward.json
+```
+
+结果 JSON 包含 `dispatch_id`、`worker_id`、`status`、`started_at`、`completed_at`、`usage` 和 `capture_ids`；失败或超时附 `error`。时间采用带时区格式，未知用量及失联时间使用 JSON `null`。材料须先通过 `forward-handoff-capture` 登记。汇合分别报告预算一致性、汇合截止和信息截止；迟到原件保留供后续研究。三个命令管理计划和记录；原生子会话的派发由 Codex 执行。
 
 ### 逐基金只读观察
 
