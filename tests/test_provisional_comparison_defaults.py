@@ -583,8 +583,9 @@ def test_missing_automatic_plan_observation_blocks_term_recovery(ticking, config
         lot_liquidation.register_lot_terms(live, protocol_id)
 
 
+@pytest.mark.parametrize("first_version", ["v1", "v2"])
 def test_concurrent_wrong_version_cannot_preempt_frozen_plan(
-    ticking, config, tmp_path, monkeypatch
+    ticking, config, tmp_path, monkeypatch, first_version
 ):
     live, _, _, _, _ = ticking
     original = lot_liquidation.register_lot_terms
@@ -600,31 +601,49 @@ def test_concurrent_wrong_version_cannot_preempt_frozen_plan(
     monkeypatch.setattr(lot_liquidation, "register_lot_terms", original)
     protocol_id = live.ledger._read(automatic.registry._EVENTS)[0]["protocol_id"]
 
-    def attempt(kind):
-        try:
-            if kind == "v1":
-                liquidation.register_liquidation_terms(live, protocol_id, {})
-            else:
-                automatic.prepare_default_comparison(
-                    live, project_root=tmp_path, defaults=config, selection_policy=POLICY
-                )
-            return "ready"
-        except Timeout:
-            return "busy"
-        except ValueError as exc:
-            assert "automatic liquidation plan version conflict" in str(exc)
-            return "conflict"
+    entered, release = Event(), Event()
+    require_plan = liquidation._require_auto_plan
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        outcomes = list(pool.map(attempt, ("v1", "v2")))
-    assert outcomes[0] in {"busy", "conflict"} and outcomes[1] in {"busy", "ready"}
-    with pytest.raises(ValueError, match="automatic liquidation plan version conflict"):
+    def controlled(session, pid, version, content, now, check):
+        if version == first_version and not entered.is_set():
+            entered.set()
+            assert release.wait(timeout=10), "blocked registration was not released"
+        return require_plan(session, pid, version, content, now, check)
+
+    monkeypatch.setattr(liquidation, "_require_auto_plan", controlled)
+
+    def attempt(kind):
+        if kind == "v1":
+            return liquidation.register_liquidation_terms(live, protocol_id, {})
+        return automatic.prepare_default_comparison(
+            live, project_root=tmp_path, defaults=config, selection_policy=POLICY
+        )
+
+    second_version = "v2" if first_version == "v1" else "v1"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(attempt, first_version)
+        try:
+            assert entered.wait(timeout=10), "first registration did not reach the plan check"
+            with pytest.raises(Timeout):
+                attempt(second_version)
+        finally:
+            release.set()
+        if first_version == "v1":
+            with pytest.raises(ValueError, match="^automatic liquidation plan version conflict$"):
+                first.result(timeout=20)
+            assert attempt("v2")["liquidation"]["version"] == "v2"
+        else:
+            assert first.result(timeout=20)["liquidation"]["version"] == "v2"
+
+    with pytest.raises(ValueError, match="^lot liquidation terms already exist$"):
         liquidation.register_liquidation_terms(live, protocol_id, {})
     final = automatic.prepare_default_comparison(
         live, project_root=tmp_path, defaults=config, selection_policy=POLICY
     )
     assert final["liquidation"]["status"] == "ready" and final["liquidation"]["version"] == "v2"
     assert live.ledger._read(liquidation._EVENTS) == []
+    assert len(live.ledger._read(lot_liquidation._EVENTS)) == 1
+    assert len(live.ledger._read(lot_liquidation._RECEIPTS)) == 1
 
 
 def test_rejects_unknown_configured_liquidation_version(config):
