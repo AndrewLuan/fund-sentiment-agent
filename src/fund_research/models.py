@@ -11,6 +11,7 @@ sentiment_snapshot_ids 默认空列表兼容旧预测，指定后由 Ledger 校�
 ContextAdjustment 显式保存有界候选的基线预测、概率调整和方向支持声明；ForecastInput
 可选 context_adjustment 由 context_adjustment 模块按登记的方法策略核验，旧记录沿用空值。
 Evidence、Forecast、Method、Outcome 增加由账本生成的时间和身份，调用者不能回写历史。
+新前向 Forecast 固定净值解析器、依赖源码及运行环境；旧预测缺字段时保持未知。
 Outcome 可选结算输入绑定保留登记身份与幂等请求；旧记录缺字段沿用 None。
 EvidenceProvenance通过可选字段保存SourceAuthor、SourceTime、源帖子ID、正文范围、
 引用文字和来源指纹，旧证据缺字段时为None。SourceTime仅保留源端日期文字及角色，
@@ -302,10 +303,22 @@ class ForecastInput(Record):
         return self
 
 
+class ForecastSnapshotParser(Record):
+    """登记时观察到的解析器身份；磁盘源码与已加载函数的对应关系未知。"""
+
+    parser_id: Nonempty
+    source_sha256: dict[str, Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]]
+    pandas_version: Nonempty
+    numpy_version: Nonempty
+    python_version: Nonempty
+    runtime_source_equivalence: Literal["unknown"] = "unknown"
+
+
 class Forecast(ForecastInput):
     prediction_id: str
     issued_at: AwareDatetime
     late: bool
+    snapshot_parser: ForecastSnapshotParser | None = None
 
 
 class SettlementProvenance(Record):

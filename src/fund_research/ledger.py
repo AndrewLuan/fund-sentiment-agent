@@ -23,6 +23,7 @@ validate_forecast_dependencies 为应用模拟订单前在账本锁内只读复�
 检查是调用时的本地记录核验，无法阻止不遵循账本锁的外部文件修改。
 直接引用证据的非空基金标签须包含预测基金；空列表保留为调用者未声明关联。
 add_forecast 可选 reject_late 在持锁追加前复核当前时钟，供有严格截止的批次使用。
+新前向预测冻结净值解析器身份，结算与评分以同一契约读取预测快照；旧记录沿用旧读取。
 显式有界候选在追加前调用context_adjustment核验基线引用、步长与概率；通用旧方法沿用原输入。
 截止后完成确定性聚合可以使用，但前向预测的证据、标注和方法须在截止前可用。
 settle 只追加净值结算/更正，缺失数据保持 pending；settle_registered 使用已登记的
@@ -118,6 +119,52 @@ def validate_history(history: pd.DataFrame, now: datetime) -> pd.DataFrame:
     return data.sort_values(["fund_code", "nav_date"]).reset_index(drop=True)
 
 
+class ForecastParserUnavailable(ValueError):
+    """预测登记时冻结的解析环境当前不可用。"""
+
+
+def _validate_forecast_parser_method(method, identity):
+    definition = method.model_dump(include={"name", "hypothesis", "files", "parent_method_id"})
+    if method_content_id(**definition) != method.method_id:
+        raise ValueError("预测方法内容与身份哈希不一致")
+    if method.name == "pooled_recent_up_frequency":
+        for name, digest in identity["source_sha256"].items():
+            content = method.files.get(name)
+            if content is None or sha256(content.encode()).hexdigest() != digest:
+                raise ValueError("预测方法与净值解析依赖不一致")
+
+
+def _forecast_snapshot_history(ledger, prediction, now):
+    """按预测已冻结的契约读取同一原字节；历史缺字段使用旧解析规则。"""
+    payload = (ledger.root / "snapshots" / f"{prediction.data_snapshot_sha256}.csv").read_bytes()
+    if sha256(payload).hexdigest() != prediction.data_snapshot_sha256:
+        raise ValueError("归档快照哈希不符")
+    if prediction.snapshot_parser is None:
+        return validate_history(pd.read_csv(BytesIO(payload), dtype={"fund_code": str}), now)
+    from . import nav_snapshot_csv
+    from .settlement_input_registry import _source_material
+
+    methods = [
+        Method.model_validate(m)
+        for m in ledger._read("methods")
+        if m.get("method_id") == prediction.method_id
+    ]
+    if len(methods) != 1:
+        raise ValueError("预测方法缺失或重复")
+    frozen = prediction.snapshot_parser.model_dump(mode="json")
+    _validate_forecast_parser_method(methods[0], frozen)
+    try:
+        _, current = _source_material()
+    except (OSError, ValueError, AttributeError) as exc:
+        raise ForecastParserUnavailable("预测快照解析环境不可用") from exc
+    if current != frozen:
+        raise ForecastParserUnavailable("预测快照解析环境与冻结身份不一致")
+    parsed = nav_snapshot_csv.parse_nav_snapshot_csv(payload, now=now)
+    if parsed["snapshot_sha256"] != prediction.data_snapshot_sha256:
+        raise ValueError("归档快照哈希不符")
+    return parsed["history"]
+
+
 def _settlement_values(prediction, prior, data, known, event_flags, events_checked):
     """复用旧净值结算规则；缺少已结算目标时保留既有结果。"""
     rows = data[data.fund_code == prediction.fund_code]
@@ -170,7 +217,7 @@ def _sync_registered_settlement_logs(ledger, check_root):
     """同步现有结果和观察账本；保留半截、非普通文件及替换证据。"""
     from . import paired_portfolio_protocol as directories
 
-    for name in ("outcomes", "settlement_observations"):
+    for name in ("outcomes", "settlement_observations", "settlement_observation_anchors"):
         path = ledger.root / f"{name}.jsonl"
         try:
             original = os.lstat(path)
@@ -208,6 +255,83 @@ def _registered_outcome_sha256(raw):
         key: value for key, value in raw["settlement_provenance"].items() if key != "event_sha256"
     }
     return directories._digest(body)
+
+
+def _observation_anchor_status(ledger, *, allow_pending=False):
+    """核对观察及独立准备链；旧前缀与整份回滚的真实性保持未知。"""
+    from . import paired_portfolio_protocol as directories
+
+    rows = ledger._read("settlement_observations")
+    anchors = ledger._read("settlement_observation_anchors")
+    if not anchors:
+        return {"status": "legacy_unknown", "legacy_count": len(rows), "anchors": [], "rows": rows}
+    first = anchors[0]
+    if not isinstance(first, dict):
+        raise ValueError("invalid settlement observation anchor")
+    legacy_count = first.get("legacy_count")
+    if type(legacy_count) is not int or legacy_count < 0 or len(rows) < legacy_count:
+        raise ValueError("settlement observation anchor legacy prefix mismatch")
+    legacy_hash = directories._digest(rows[:legacy_count])
+    previous = None
+    previous_prepared = None
+    now = ledger.clock()
+    if not isinstance(now, datetime) or now.utcoffset() is None:
+        raise ValueError("settlement observation anchor clock must be timezone-aware")
+    for index, anchor in enumerate(anchors):
+        if not isinstance(anchor, dict) or set(anchor) != {
+            "schema",
+            "sequence",
+            "legacy_count",
+            "legacy_sha256",
+            "previous_anchor_sha256",
+            "observation",
+            "prepared_at",
+            "anchor_sha256",
+        }:
+            raise ValueError("invalid settlement observation anchor")
+        try:
+            prepared = datetime.fromisoformat(anchor["prepared_at"])
+            observation = SettlementObservation.model_validate(anchor["observation"])
+            valid_time = (
+                prepared.utcoffset() is not None and observation.recorded_at <= prepared <= now
+            )
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("invalid settlement observation anchor") from exc
+        if (
+            anchor["schema"] != "settlement_observation_anchor_v1"
+            or type(anchor["sequence"]) is not int
+            or anchor["sequence"] != index
+            or type(anchor["legacy_count"]) is not int
+            or anchor["legacy_count"] != legacy_count
+            or anchor["legacy_sha256"] != legacy_hash
+            or anchor["previous_anchor_sha256"] != previous
+            or not valid_time
+            or (previous_prepared is not None and prepared < previous_prepared)
+            or anchor["anchor_sha256"]
+            != directories._digest(
+                {key: value for key, value in anchor.items() if key != "anchor_sha256"}
+            )
+        ):
+            raise ValueError("invalid settlement observation anchor chain")
+        previous = anchor["anchor_sha256"]
+        previous_prepared = prepared
+    expected = [anchor["observation"] for anchor in anchors]
+    current = rows[legacy_count:]
+    if current != expected:
+        if allow_pending and len(expected) == len(current) + 1 and current == expected[:-1]:
+            return {
+                "status": "pending_unknown",
+                "legacy_count": legacy_count,
+                "anchors": anchors,
+                "rows": rows,
+            }
+        raise ValueError("settlement observation and anchor mismatch")
+    return {
+        "status": "anchored" if legacy_count == 0 else "legacy_unknown",
+        "legacy_count": legacy_count,
+        "anchors": anchors,
+        "rows": rows,
+    }
 
 
 def _registered_settlement_logs(ledger, now):
@@ -715,7 +839,19 @@ class Ledger:
         payload = snapshot.read_bytes()
         if sha256(payload).hexdigest() != request.data_snapshot_sha256:
             raise ValueError("输入快照哈希与预测声明不一致")
-        history = validate_history(pd.read_csv(BytesIO(payload), dtype={"fund_code": str}), now)
+        parser_identity = None
+        if request.mode == "forward":
+            # 本次哈希和规范解析均使用同一份已读取的不可变字节。
+            from .nav_snapshot_csv import parse_nav_snapshot_csv
+            from .settlement_input_registry import _source_material
+
+            _, parser_identity = _source_material()
+            parsed = parse_nav_snapshot_csv(payload, now=now)
+            if parsed["snapshot_sha256"] != request.data_snapshot_sha256:
+                raise ValueError("输入快照哈希与预测声明不一致")
+            history = parsed["history"]
+        else:
+            history = validate_history(pd.read_csv(BytesIO(payload), dtype={"fund_code": str}), now)
         if history.empty or request.fund_code not in set(history.fund_code):
             raise ValueError("输入快照缺少目标基金行情")
         if request.information_cutoff > now:
@@ -739,6 +875,11 @@ class Ledger:
             methods = {x["method_id"]: Method.model_validate(x) for x in self._read("methods")}
             if request.method_id not in methods:
                 raise ValueError("请先登记方法快照")
+            if parser_identity is not None:
+                _, current_parser = _source_material()
+                if current_parser != parser_identity:
+                    raise ForecastParserUnavailable("预测期间净值解析环境发生变化")
+                _validate_forecast_parser_method(methods[request.method_id], parser_identity)
             method_time = methods[request.method_id].recorded_at
             if method_time > now:
                 raise ValueError("预测方法登记时间不能晚于实际登记时间")
@@ -794,8 +935,14 @@ class Ledger:
                 prediction_id=str(uuid4()),
                 issued_at=now,
                 late=now > request.deadline,
+                snapshot_parser=parser_identity,
             )
-            self._append("predictions", item.model_dump(mode="json"))
+            self._append(
+                "predictions",
+                item.model_dump(
+                    mode="json", exclude={"snapshot_parser"} if parser_identity is None else set()
+                ),
+            )
             return item
 
     def _existing_forecast(self, request: ForecastInput) -> Forecast | None:
@@ -833,11 +980,7 @@ class Ledger:
             if not matching:
                 raise ValueError("预测不存在")
             prediction = Forecast.model_validate(matching[0])
-            archive = self.root / "snapshots" / f"{prediction.data_snapshot_sha256}.csv"
-            payload = archive.read_bytes()
-            if sha256(payload).hexdigest() != prediction.data_snapshot_sha256:
-                raise ValueError("归档快照哈希不符")
-            known = validate_history(pd.read_csv(BytesIO(payload), dtype={"fund_code": str}), now)
+            known = _forecast_snapshot_history(self, prediction, now)
             previous = [
                 Outcome.model_validate(x)
                 for x in self._read("outcomes")
@@ -905,6 +1048,7 @@ class Ledger:
         )
         with self.lock, directories._pinned_root(self) as check_root:
             _sync_registered_settlement_logs(self, check_root)
+            _observation_anchor_status(self)
             now = self.clock()
             if not isinstance(now, datetime) or now.utcoffset() is None:
                 raise ValueError("settlement clock must be timezone-aware")
@@ -971,11 +1115,7 @@ class Ledger:
             prediction = predictions[0]
             if prediction.issued_at > now:
                 raise ValueError("prediction occurs after settlement time")
-            archive = self.root / "snapshots" / f"{prediction.data_snapshot_sha256}.csv"
-            payload = archive.read_bytes()
-            if sha256(payload).hexdigest() != prediction.data_snapshot_sha256:
-                raise ValueError("归档快照哈希不符")
-            known = validate_history(pd.read_csv(BytesIO(payload), dtype={"fund_code": str}), now)
+            known = _forecast_snapshot_history(self, prediction, now)
             prior = latest.get(prediction_id)
             values = _settlement_values(
                 prediction, prior, parsed["history"], known, event_flags, events_checked
@@ -1105,8 +1245,31 @@ class Ledger:
                 raw["settlement_provenance"]["event_sha256"] = _registered_outcome_sha256(raw)
                 outcome = Outcome.model_validate(raw)
                 kind, name, observation = "outcome", "outcomes", None
+            if kind == "observation":
+                anchor_state = _observation_anchor_status(self)
+                anchors = anchor_state["anchors"]
+                legacy_count = anchor_state["legacy_count"]
+                prepared_at = self.clock()
+                if prepared_at.utcoffset() is None or prepared_at < recorded:
+                    raise ValueError("settlement observation anchor clock moved backwards")
+                anchor = dict(
+                    schema="settlement_observation_anchor_v1",
+                    sequence=len(anchors),
+                    legacy_count=legacy_count,
+                    legacy_sha256=directories._digest(anchor_state["rows"][:legacy_count]),
+                    previous_anchor_sha256=anchors[-1]["anchor_sha256"] if anchors else None,
+                    observation=raw,
+                    prepared_at=prepared_at.isoformat(),
+                )
+                anchor["anchor_sha256"] = directories._digest(anchor)
+                self._append("settlement_observation_anchors", anchor)
+                _sync_registered_settlement_logs(self, check_root)
+                state = _observation_anchor_status(self, allow_pending=True)
+                if state["status"] != "pending_unknown" or state["anchors"][-1] != anchor:
+                    raise ValueError("settlement observation anchor changed")
             self._append(name, raw)
             _sync_registered_settlement_logs(self, check_root)
+            _observation_anchor_status(self)
             after = self.clock()
             if not isinstance(after, datetime) or after.utcoffset() is None or after < recorded:
                 raise ValueError("settlement clock moved backwards after append")
@@ -1183,6 +1346,7 @@ class Ledger:
             _sync_registered_settlement_logs(self, check_root)
             now = self.clock()
             outcomes, observations, _, _ = _registered_settlement_logs(self, now)
+            _observation_anchor_status(self)
             by_id = {outcome.outcome_id: outcome for outcome in outcomes}
             for observation in observations:
                 registration = read_settlement_input(self, observation.registration_id)[
@@ -1197,6 +1361,81 @@ class Ledger:
                     raise ValueError("settlement observation provenance mismatch")
             check_root()
             return self._read("settlement_observations")
+
+    def settlement_observation_integrity(self):
+        """报告本地观察锚的核验范围；旧记录与双侧回滚的来源真实性未知。"""
+        from . import paired_portfolio_protocol as directories
+
+        with self.lock, directories._pinned_root(self) as check_root:
+            _sync_registered_settlement_logs(self, check_root)
+            status = _observation_anchor_status(self)
+            self._verified_settlement_observation_rows()
+            check_root()
+            return {
+                "status": status["status"],
+                "legacy_count": status["legacy_count"],
+                "anchored_count": len(status["anchors"]),
+                "whole_ledger_rollback": "unknown",
+                "source_authentication": "unknown",
+            }
+
+    def recover_settlement_observation(self, request_id):
+        """显式补齐唯一准备尾行；原始持久化先后与单侧删除保持无法区分。"""
+        from . import paired_portfolio_protocol as directories
+        from .settlement_input_registry import read_settlement_input
+
+        with self.lock, directories._pinned_root(self) as check_root:
+            _sync_registered_settlement_logs(self, check_root)
+            state = _observation_anchor_status(self, allow_pending=True)
+            if not state["anchors"]:
+                raise ValueError("no uniquely pending settlement observation anchor")
+            anchor = state["anchors"][-1]
+            raw = anchor["observation"]
+            item = SettlementObservation.model_validate(raw)
+            if item.request_id != request_id:
+                raise ValueError("settlement observation recovery request mismatch")
+            if item.event_sha256 != directories._digest(
+                {key: value for key, value in raw.items() if key != "event_sha256"}
+            ):
+                raise ValueError("invalid settlement observation recovery payload")
+            now = self.clock()
+            outcomes, _, _, requests = _registered_settlement_logs(self, now)
+            existing = requests.get(request_id)
+            if (state["status"] == "pending_unknown" and existing is not None) or not any(
+                outcome.outcome_id == item.prior_outcome_id
+                and outcome.prediction_id == item.prediction_id
+                and outcome.recorded_at <= item.recorded_at
+                for outcome in outcomes
+            ):
+                raise ValueError("settlement observation recovery chain mismatch")
+            registration = read_settlement_input(self, item.registration_id)["registration"]
+            if (
+                registration["event_sha256"] != item.registration_event_sha256
+                or datetime.fromisoformat(registration["input_persisted_at"]) > item.recorded_at
+            ):
+                raise ValueError("settlement observation recovery provenance mismatch")
+            created = state["status"] == "pending_unknown"
+            if created:
+                self._append("settlement_observations", raw)
+            elif (
+                existing is None
+                or existing[0] != "observation"
+                or existing[1].model_dump(mode="json") != raw
+            ):
+                raise ValueError("settlement observation recovery chain mismatch")
+            _sync_registered_settlement_logs(self, check_root)
+            _observation_anchor_status(self)
+            self._verified_settlement_observation_rows()
+            after = self.clock()
+            if after < now:
+                raise ValueError("settlement observation recovery clock moved backwards")
+            check_root()
+            return {
+                "observation_id": item.observation_id,
+                "recovered_at": after.isoformat(),
+                "created": created,
+                "original_persistence_order": "unknown",
+            }
 
     def _verified_outcome_rows(self, *, with_status=False):
         """复核绑定及可用解析环境；环境漂移时将该结果标为未知。调用者持锁。"""
@@ -1268,15 +1507,17 @@ class Ledger:
                         prediction = predictions.get(outcome.prediction_id)
                         if prediction is None:
                             raise ValueError("bound settlement prediction missing")
-                        payload = (
-                            self.root / "snapshots" / f"{prediction.data_snapshot_sha256}.csv"
-                        ).read_bytes()
-                        if sha256(payload).hexdigest() != prediction.data_snapshot_sha256:
-                            raise ValueError("forecast snapshot hash mismatch")
-                        known = validate_history(
-                            pd.read_csv(BytesIO(payload), dtype={"fund_code": str}),
-                            outcome.recorded_at,
-                        )
+                        try:
+                            known = _forecast_snapshot_history(
+                                self, prediction, outcome.recorded_at
+                            )
+                        except ForecastParserUnavailable:
+                            verification[outcome.outcome_id] = (
+                                "forecast_parser_environment_unavailable"
+                            )
+                            latest[outcome.prediction_id] = outcome
+                            seen.add(outcome.outcome_id)
+                            continue
                         parsed = nav_snapshot_csv.parse_nav_snapshot_csv(
                             source["snapshot_bytes"], now=outcome.recorded_at
                         )

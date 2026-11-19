@@ -226,7 +226,8 @@ def test_invalid_nav_dates_do_not_create_forecasts_or_snapshots(setup, mode, val
     request = request.model_copy(
         update={"mode": mode, "data_snapshot_sha256": sha256(snapshot.read_bytes()).hexdigest()}
     )
-    with pytest.raises(ValueError, match="nav_date 必须"):
+    expected = "nav_date must be a valid YYYY-MM-DD" if mode == "forward" else "nav_date 必须"
+    with pytest.raises(ValueError, match=expected):
         store.add_forecast(request, snapshot=snapshot)
     assert store.records("predictions") == []
     assert not (store.root / "snapshots").exists()

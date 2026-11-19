@@ -231,6 +231,13 @@ def test_parser_change_is_independent_observation(rig, monkeypatch):
     from fund_research import nav_snapshot_csv
 
     ledger, _, prediction, _, capture = rig
+    # 模拟此前没有解析器身份的预测，验证历史结算比较语义。
+    rows = ledger._read("predictions")
+    for row in rows:
+        row.pop("snapshot_parser", None)
+    import json
+
+    (ledger.root / "predictions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     first = ledger.settle_registered(prediction.prediction_id, capture(), request_id="first")[
         "outcome"
     ]
@@ -247,6 +254,13 @@ def test_parser_change_cannot_silently_settle_a_bound_pending_result(rig, monkey
     from fund_research import nav_snapshot_csv
 
     ledger, _, prediction, _, capture = rig
+    # 模拟此前没有解析器身份的预测，保持旧 pending 记录的比较契约。
+    rows = ledger._read("predictions")
+    for row in rows:
+        row.pop("snapshot_parser", None)
+    import json
+
+    (ledger.root / "predictions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     pending_csv = (
         b"fund_code,nav_date,unit_nav,observed_at,source\n"
         b"000001,2026-10-28,1.1,2026-10-30T11:00:00Z,fixture\n"
@@ -634,18 +648,14 @@ def test_old_frequency_method_cannot_mix_after_source_change(tmp_path, monkeypat
         ]
     ).to_csv(path, index=False)
     original_read = Path.read_text
-    original_add = ledger.add_forecast
 
     def old_source(file, *args, **kwargs):
         text = original_read(file, *args, **kwargs)
         return text + "\n# frozen historical source\n" if file.name == "ledger.py" else text
 
-    def fail_after_first(request, **kwargs):
-        if ledger.records("predictions"):
-            raise RuntimeError("interrupted")
-        return original_add(request, **kwargs)
-
     with monkeypatch.context() as patch:
+        from fund_research.models import Forecast
+
         patch.setattr(Path, "read_text", old_source)
         method = register_forward_method(ledger, fund_codes=funds, lookback_dates=2)
         args = dict(
@@ -657,12 +667,24 @@ def test_old_frequency_method_cannot_mix_after_source_change(tmp_path, monkeypat
             expected_base_date=date(2026, 10, 28),
             lookback_dates=2,
         )
-        if partial:
-            patch.setattr(ledger, "add_forecast", fail_after_first)
-            with pytest.raises(RuntimeError, match="interrupted"):
-                issue_frequency(ledger, path, **args)
-        else:
-            original = issue_frequency(ledger, path, **args)
+        original = []
+        for fund in funds[:1] if partial else funds:
+            old = Forecast(
+                fund_code=fund,
+                base_nav_date=args["expected_base_date"],
+                target_nav_date=args["target_nav_date"],
+                information_cutoff=INITIAL,
+                deadline=INITIAL,
+                p_up=1.0,
+                method_id=method.method_id,
+                prediction_id=f"historical-{fund}",
+                issued_at=INITIAL,
+                late=False,
+                data_snapshot_sha256=sha256(path.read_bytes()).hexdigest(),
+                rationale="historical fixture",
+            )
+            ledger._append("predictions", old.model_dump(mode="json", exclude={"snapshot_parser"}))
+            original.append(old)
     before = (ledger.root / "predictions.jsonl").read_bytes()
     new_method = register_forward_method(ledger, fund_codes=funds, lookback_dates=2)
     assert new_method.method_id != method.method_id

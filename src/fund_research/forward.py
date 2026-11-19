@@ -5,6 +5,7 @@ register_forward_method 固化计算源码；issue_frequency 使用显式基金�
 settle_previous_registered 显式接收逐基金登记身份，以固定批次请求键调用带来源绑定的
 结算入口；该新入口尚需前向运行编排显式接入，不把调用者批次名认证为来源证明。
 追加预测前复用同一方法定义核对当前磁盘源码，部分批次同时核对快照、截止和期限。
+新预测使用固定字节快照的规范净值解析器，方法快照包含解析器源码。
 完整批次返回原记录；源码比较描述磁盘文件的一致性。
 本文件或 ledger.py 源码变化会产生新频率方法身份；旧未完成批次须保持旧方法及源码，
 不能以新源码补写；已完成批次继续返回原预测。
@@ -16,14 +17,13 @@ settle_previous_registered 显式接收逐基金登记身份，以固定批次�
 import json
 from datetime import date, datetime
 from hashlib import sha256
-from io import BytesIO
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 from filelock import FileLock
 
-from . import experiment, frequency
+from . import experiment, frequency, nav_snapshot_csv
 from . import ledger as ledger_module
 from .ledger import Ledger, validate_history
 from .models import Forecast, ForecastInput, Method, Outcome, method_content_id
@@ -48,7 +48,7 @@ def _method_definition(fund_codes: list[str], lookback_dates: int) -> dict:
     protocol = _protocol(fund_codes, lookback_dates)
     files = {
         Path(m.__file__).name: Path(m.__file__).read_text()
-        for m in (frequency, experiment, ledger_module)
+        for m in (frequency, experiment, ledger_module, nav_snapshot_csv)
     }
     files["forward.py"] = Path(__file__).read_text()
     files["protocol.json"] = protocol
@@ -124,7 +124,8 @@ def issue_frequency(
             for x in prior.values()
         ):
             raise ValueError("快照、信息截止或期限与已有预测不一致")
-        history = validate_history(pd.read_csv(BytesIO(payload), dtype={"fund_code": str}), now)
+        parsed = nav_snapshot_csv.parse_nav_snapshot_csv(payload, now=now)
+        history = parsed["history"]
         if set(history.fund_code) != set(fund_codes):
             raise ValueError("净值快照基金必须与指定列表一致")
         if (history.observed_at > pd.Timestamp(information_cutoff)).any():

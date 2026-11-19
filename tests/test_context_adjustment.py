@@ -12,6 +12,7 @@ from hashlib import sha256
 
 import pytest
 
+from fund_research.forward import register_forward_method
 from fund_research.ledger import Ledger
 from fund_research.models import EvidenceInput, ForecastInput
 
@@ -31,9 +32,7 @@ POLICY = json.dumps(
 def setup(tmp_path):
     clock = [datetime(2026, 10, 28, 12, tzinfo=timezone.utc)]
     ledger = Ledger(tmp_path / "ledger", clock=lambda: clock[0])
-    base_method = ledger.add_method(
-        name="pooled_recent_up_frequency", hypothesis="合成基线", files={"base.txt": "base"}
-    )
+    base_method = register_forward_method(ledger, fund_codes=["000001", "000002"], lookback_dates=1)
     method = ledger.add_method(
         name="candidate", hypothesis="合成候选", files={"context-adjustment-policy.json": POLICY}
     )

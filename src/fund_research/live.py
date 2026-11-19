@@ -58,7 +58,7 @@ import pandas as pd
 from filelock import FileLock
 from pydantic import Field, model_validator
 
-from .forward import issue_frequency, register_forward_method, settle_previous
+from .forward import issue_frequency, register_forward_method, settle_previous_registered
 from .ledger import Ledger, validate_history
 from .market import fetch_nav_history
 from .models import FundCode, Record
@@ -428,6 +428,36 @@ class LiveSession:
             {"batch_id": batch["batch_id"], "manifest": manifest, "results": batch["results"]},
         )
 
+    def _settle_snapshot_sources(self, sources, *, batch_id, before_target_date):
+        """逐基金登记冻结字节并结算；单基金失败保留在报告中。"""
+        from .settlement_input_registry import read_settlement_input, register_settlement_input
+
+        failures = {}
+        for code, source in sources.items():
+            try:
+                payload = Path(source["path"]).read_bytes()
+                digest = sha256(payload).hexdigest()
+                if digest != source["sha256"]:
+                    raise ValueError("净值快照哈希不一致")
+                event = register_settlement_input(self.ledger, payload)["registration"]
+                registered = read_settlement_input(self.ledger, event["registration_id"])
+                if (
+                    registered["registration"] != event
+                    or registered["snapshot_bytes"] != payload
+                    or event["identity"]["snapshot_sha256"] != digest
+                    or code not in event["identity"]["fund_codes"]
+                ):
+                    raise ValueError("登记净值与基金快照不一致")
+                settle_previous_registered(
+                    self.ledger,
+                    {code: event["registration_id"]},
+                    batch_id=batch_id,
+                    before_target_date=before_target_date,
+                )
+            except Exception as exc:
+                failures[code] = f"{type(exc).__name__}: {exc}"
+        return failures
+
     def refresh(self):
         """更新净值、既有订单和结果；不产生新预测或交易申请。"""
         with self.lock:
@@ -475,14 +505,16 @@ class LiveSession:
                     self._refresh_daily_supervision(
                         market_path, history, sources=sources, failures=failures, batch=batch
                     )
-                settle_previous(
-                    self.ledger,
-                    history,
+                settlement_failures = self._settle_snapshot_sources(
+                    sources,
+                    batch_id=f"refresh:{batch['batch_id']}",
                     before_target_date=self.clock().astimezone(SHANGHAI).date() + timedelta(days=1),
                 )
                 if supervision_context is not None and failures and not recovery_error:
                     supervision_context["partial_market"] = True
                 errors = [f"本轮部分基金净值不可用：{failures}"] if failures else []
+                if settlement_failures:
+                    errors.append(f"本轮基金结算失败：{settlement_failures}")
                 if recovery_error:
                     errors.append(recovery_error)
                 error = "；".join(errors) or None
@@ -1110,7 +1142,20 @@ class LiveSession:
                 if cycle.get("baseline_status", "ready") == "ready":
                     self._baseline_predictions(cycle, sha256(path.read_bytes()).hexdigest())
                     self._run_shadow(cycle, "frequency", cycle["frequency_method_id"])
-                    return self.write_report(history)
+                    settlement_failures = self._settle_snapshot_sources(
+                        {
+                            code: {"path": str(path), "sha256": cycle["snapshot_sha256"]}
+                            for code in self.funds
+                        },
+                        batch_id=f"cycle:{cycle['registry']['cycle_id']}",
+                        before_target_date=target,
+                    )
+                    return self.write_report(
+                        history,
+                        error=f"本轮基金结算失败：{settlement_failures}"
+                        if settlement_failures
+                        else None,
+                    )
                 method = register_forward_method(
                     self.ledger,
                     fund_codes=list(self.funds),
@@ -1153,12 +1198,24 @@ class LiveSession:
                 self.paper.advance(self._paper_history(history))
                 self._orders("frequency", predictions, history, target, deadline)
                 self._orders("buy_hold", [], history, target, deadline)
-                settle_previous(self.ledger, history, before_target_date=target)
+                settlement_failures = self._settle_snapshot_sources(
+                    {
+                        code: {"path": str(path), "sha256": cycle["snapshot_sha256"]}
+                        for code in self.funds
+                    },
+                    batch_id=f"cycle:{cycle['registry']['cycle_id']}",
+                    before_target_date=target,
+                )
                 if cycle.get("baseline_status") == "preparing":
                     cycle = {**cycle, "baseline_status": "ready"}
                     self._write_cycle(cycle_path, cycle)
                 self._run_shadow(cycle, "frequency", cycle["frequency_method_id"])
-                return self.write_report(history)
+                return self.write_report(
+                    history,
+                    error=f"本轮基金结算失败：{settlement_failures}"
+                    if settlement_failures
+                    else None,
+                )
             except Exception as exc:
                 try:
                     self.write_report(None, error=str(exc))
@@ -3105,15 +3162,97 @@ class LiveSession:
             "模拟费用/到账按配置规则；当前收益未包含未处理的分红拆分。",
             "晚间申请按未来开放日未知净值成交，不获得买入前的预测日涨跌。",
         ]
-        if error:
-            warnings.append(error)
         if unavailable_funds:
             warnings.append("最大回撤来自已有权益曲线；本次部分行情未追加曲线。")
         if history is not None:
             for code, frame in history.groupby("fund_code"):
                 warnings.extend(self.funds[code].assumptions)
-        outcomes = {x["prediction_id"]: x for x in self.ledger.records("outcomes")}
-        names = {m["method_id"]: m["name"] for m in self.ledger.records("methods")}
+        supervision_error = error
+        try:
+            with self.ledger.lock:
+                names = {m["method_id"]: m["name"] for m in self.ledger.records("methods")}
+                predictions = self.ledger.records("predictions")
+                evaluated = self.ledger.forecast_report()
+                observations = self.ledger.records("settlement_observations")
+                observation_integrity = self.ledger.settlement_observation_integrity()
+            cases = {case["forecast"]["prediction_id"]: case for case in evaluated["cases"]}
+            pending_observations = {}
+            for observation in observations:
+                case = cases.get(observation["prediction_id"])
+                if case is None:
+                    raise ValueError("结算观察关联的预测不存在")
+                reason = observation["reason"]
+                previous = case["latest_outcome"] or {}
+                candidate = observation["candidate"]
+                changed_legacy = reason == "legacy_comparison_unknown" and any(
+                    candidate.get(field) != previous.get(field)
+                    for field in (
+                        "status",
+                        "base_nav",
+                        "target_nav",
+                        "actual_return",
+                        "event_flags",
+                        "event_status",
+                    )
+                )
+                if reason in {"nav_version_order_unknown", "parser_reevaluation"} or changed_legacy:
+                    pending_observations.setdefault(observation["prediction_id"], []).append(
+                        {
+                            "observation_id": observation["observation_id"],
+                            "reason": reason,
+                            "prior_outcome_id": observation["prior_outcome_id"],
+                            "registration_id": observation["registration_id"],
+                            "recorded_at": observation["recorded_at"],
+                            "candidate": candidate,
+                            "candidate_verification": "record_integrity_only",
+                        }
+                    )
+            scores = {**evaluated["score"], "method_names": names}
+            if observation_integrity["status"] == "legacy_unknown":
+                if observation_integrity["legacy_count"]:
+                    error = "；".join(filter(None, [error, "历史结算观察缺少独立锚，完整性待核验"]))
+                else:
+                    warnings.append("结算观察锚状态待核验；整个账本回滚的检测状态未知。")
+            if any(case["feedback_status"] == "unknown" for case in cases.values()):
+                error = "；".join(filter(None, [error, "预测结算解析环境不可核验"]))
+                supervision_error = error
+            if pending_observations:
+                details = []
+                for key, items in pending_observations.items():
+                    case = cases[key]
+                    prediction = case["forecast"]
+                    previous = case["latest_outcome"] or {}
+                    for item in items:
+                        details.append(
+                            f"{prediction['fund_code']} {prediction['target_nav_date']} "
+                            f"原净值 {previous.get('target_nav')}，"
+                            f"候选净值 {item['candidate'].get('target_nav')}，"
+                            f"原因 {item['reason']}"
+                        )
+                error = "；".join(
+                    filter(None, [error, f"基金净值候选差异待核验：{'；'.join(details)}"])
+                )
+        except Exception as exc:
+            # 核验失败时仅显示独立取得的预测信息和账户进度。
+            # 评分与结果统一设为 unknown，避免沿用上次成功报告。
+            error = "；".join(
+                filter(None, [error, f"预测结算核验失败：{type(exc).__name__}: {exc}"])
+            )
+            supervision_error = error
+            try:
+                predictions = self.ledger.records("predictions")
+            except Exception:
+                predictions = []
+            try:
+                names = {m["method_id"]: m["name"] for m in self.ledger.records("methods")}
+            except Exception:
+                names = {}
+            cases = {}
+            pending_observations = {}
+            observation_integrity = {"status": "unknown", "whole_ledger_rollback": "unknown"}
+            scores = {"groups": {}, "method_names": names, "status": "unknown"}
+        if error:
+            warnings.append(error)
         forecasts = [
             {
                 "fund_code": p["fund_code"],
@@ -3123,10 +3262,33 @@ class LiveSession:
                 "issued_at": p["issued_at"],
                 "information_cutoff": p.get("information_cutoff"),
                 "rationale": p.get("rationale"),
-                "status": outcomes.get(p["prediction_id"], {}).get("status", "pending"),
-                "actual_return": outcomes.get(p["prediction_id"], {}).get("actual_return"),
+                "status": (
+                    "unknown"
+                    if p["prediction_id"] not in cases
+                    or cases[p["prediction_id"]]["feedback_status"] == "unknown"
+                    else (cases[p["prediction_id"]]["latest_outcome"] or {}).get(
+                        "status", "pending"
+                    )
+                ),
+                "raw_status": (
+                    (cases[p["prediction_id"]]["latest_outcome"] or {}).get("status", "pending")
+                    if p["prediction_id"] in cases
+                    else "unknown"
+                ),
+                "verification": (
+                    cases[p["prediction_id"]]["settlement_verification"]
+                    if p["prediction_id"] in cases
+                    else {"status": "unknown", "registration_order_status": "unknown"}
+                ),
+                "actual_return": (
+                    (cases[p["prediction_id"]]["latest_outcome"] or {}).get("actual_return")
+                    if p["prediction_id"] in cases
+                    and cases[p["prediction_id"]]["feedback_status"] != "unknown"
+                    else None
+                ),
+                "pending_settlement_observations": pending_observations.get(p["prediction_id"], []),
             }
-            for p in self.ledger.records("predictions")
+            for p in predictions
         ]
         report = {
             "generated_at": self.clock().isoformat(),
@@ -3142,7 +3304,8 @@ class LiveSession:
             ),
             "daily_supervision": self._daily_supervision_report(),
             "forecasts": forecasts,
-            "prediction_scores": {**self.ledger.score(), "method_names": names},
+            "prediction_scores": scores,
+            "settlement_observation_integrity": observation_integrity,
             "market_data": []
             if history is None
             else [
@@ -3225,7 +3388,7 @@ class LiveSession:
                 for key in ("fund_code", "account_id", "buy_order_id", "initial_holding_id")
             )
 
-        global_error = bool(error and not partial_market) or any(
+        global_error = bool(supervision_error and not partial_market) or any(
             not scoped(entry) for entry in supervision_errors
         )
         view["supervision_status"] = (

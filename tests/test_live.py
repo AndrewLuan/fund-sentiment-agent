@@ -258,7 +258,11 @@ def test_explicit_context_policy_checked_before_application(rig, fault):
         other = live.ledger.add_method(
             name="pooled_recent_up_frequency",
             hypothesis="another registered baseline",
-            files={"baseline.txt": "synthetic alternative"},
+            files=next(
+                method["files"]
+                for method in live.ledger.records("methods")
+                if method["method_id"] == baselines[0].method_id
+            ),
         )
         base_request = baselines[0].model_dump(include=set(ForecastInput.model_fields))
         base_request["method_id"] = other.method_id
