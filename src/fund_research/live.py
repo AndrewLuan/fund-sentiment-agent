@@ -24,6 +24,9 @@ write_report 原子替换看板报告，错误和滞后数据保留；浏览器�
 cycle-latest 冻结行情、日期、截止及方法；基线准备完成后才允许应用舆情。
 同目标日重试复用冻结上下文；write_report 从 applications 与账本预测派生周期状态，
 记录缺失、未完成或身份冲突，不把创建时的 sentiment_status 当作当前结果。
+apply_sentiment 的单基金入口逐项冻结同一周期的方法、预测及处理状态；清单与 SQLite
+分别持久化，依据持久化建议结果区分已处理和截止过期；重试通过原建议和订单请求键
+恢复，截止后只核验已有结果并标记过期。逐基金申请只遍历选定基金的订单流程。
 信号记录日期和订单成交日期分开：晚间预测不获得次日买入之前的净值涨跌收益。
 distribution_status 核对三个已有账户与配置，返回原政策指纹及现金分红选择；
 elect_cash_distribution 和 register_cash_dividend 显式接收已审阅输入，复用PaperStore
@@ -551,6 +554,9 @@ class LiveSession:
                 status["sentiment_status"] = "awaiting_codex_forecasts"
                 return status
             app = json.loads(application.read_bytes())
+            if app.get("schema_version") == 2:
+                status.update(self._partial_application_status(cycle, digest, app))
+                return status
             if (
                 app.get("status") not in ("planned", "applied")
                 or app.get("target_nav_date") != cycle["target_nav_date"]
@@ -595,6 +601,105 @@ class LiveSession:
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             status["error"] = str(exc)
         return status
+
+    def _partial_application_status(self, cycle, digest, app):
+        """验证逐基金清单并派生各基金状态；任何身份冲突使整个报告未知。"""
+        from .models import Forecast, Method
+
+        identity = {
+            "schema_version": 2,
+            "target_nav_date": cycle["target_nav_date"],
+            "base_nav_date": cycle["base_nav_date"],
+            "deadline": cycle["deadline"],
+            "snapshot_sha256": digest,
+        }
+        if any(app.get(key) != value for key, value in identity.items()):
+            raise ValueError("逐基金申请与周期冻结身份不一致")
+        thresholds = self._cycle_strategy_thresholds(cycle)
+        if app.get("thresholds") != thresholds:
+            raise ValueError("逐基金申请缺少冻结门限或门限不一致")
+        methods = {m["method_id"]: Method.model_validate(m) for m in self.ledger.records("methods")}
+        method = methods.get(app.get("method_id"))
+        if method is None or method.name == "pooled_recent_up_frequency":
+            raise ValueError("逐基金申请方法无效")
+        items = app.get("funds")
+        if not isinstance(items, dict) or not items or set(items) - set(self.funds):
+            raise ValueError("逐基金申请基金无效")
+        predictions = {
+            p["prediction_id"]: Forecast.model_validate(p)
+            for p in self.ledger.records("predictions")
+        }
+        seen = set()
+        funds = {}
+        for code, item in items.items():
+            if not isinstance(item, dict) or set(item) != {"prediction_id", "status", "intent"}:
+                raise ValueError("逐基金申请缺少完整冻结建议")
+            prediction_id, state = item["prediction_id"], item["status"]
+            if not isinstance(prediction_id, str) or prediction_id in seen:
+                raise ValueError("逐基金申请预测身份无效")
+            seen.add(prediction_id)
+            if state not in ("planned", "applied", "expired"):
+                raise ValueError("逐基金申请状态无效")
+            p = predictions[prediction_id]
+            if (
+                p.fund_code != code
+                or p.method_id != app["method_id"]
+                or p.mode != "forward"
+                or str(p.target_nav_date) != cycle["target_nav_date"]
+                or str(p.base_nav_date) != cycle["base_nav_date"]
+                or p.deadline != datetime.fromisoformat(cycle["deadline"])
+                or p.data_snapshot_sha256 != digest
+                or p.late
+                or not p.evidence_ids
+            ):
+                raise ValueError("逐基金申请与预测身份不一致")
+            expected = self._partial_intent(p, cycle, thresholds)
+            if item["intent"] != expected:
+                raise ValueError("逐基金申请与冻结建议不一致")
+            if (
+                state in ("applied", "expired")
+                and self._partial_advice_outcome(expected, missing_expired=state == "expired")
+                != state
+            ):
+                raise ValueError("逐基金申请与建议结果不一致")
+            funds[code] = {"prediction_id": prediction_id, "status": state}
+        for code in self.funds:
+            funds.setdefault(code, {"prediction_id": None, "status": "missing"})
+        complete = all(item["status"] == "applied" for item in funds.values())
+        return {
+            "sentiment_status": "applied" if complete else "partial",
+            "application": {"method_id": app["method_id"], "funds": funds},
+        }
+
+    def _cycle_strategy_thresholds(self, cycle):
+        """使用周期及账户已保存策略；旧周期使用账户最初冻结的政策。"""
+        from .paired_action_rules import nav_intent
+
+        with closing(self.paper._connect()) as db:
+            policy = self.paper._load(db, "sentiment")["policy"]
+        frozen = {key: policy[key] for key in ("buy_threshold", "sell_threshold")}
+        nav_intent(0.5, **frozen)
+        if "strategy_thresholds" in cycle and cycle["strategy_thresholds"] != frozen:
+            raise ValueError("周期门限与账户冻结政策不一致")
+        return frozen
+
+    @staticmethod
+    def _partial_intent(prediction, cycle, thresholds):
+        """根据冻结预测、周期和阈值构造唯一的标准化建议。"""
+        from .paired_action_rules import nav_intent
+        from .paper import AdviceIntent
+
+        return AdviceIntent.model_validate(
+            dict(
+                request_id=f"sentiment:{prediction.fund_code}:{cycle['target_nav_date']}",
+                fund_code=prediction.fund_code,
+                prediction_id=prediction.prediction_id,
+                execution_date=cycle["target_nav_date"],
+                deadline=cycle["deadline"],
+                probability=float(prediction.p_up),
+                action=nav_intent(prediction.p_up, **thresholds),
+            )
+        ).model_dump(mode="json")
 
     def cycle(self, *, fetch=True, bootstrap=False):
         """晚间基线预测与模拟指令；舆情判断由Codex另行登记后apply。"""
@@ -695,6 +800,10 @@ class LiveSession:
                             code: fund.rules.model_dump(mode="json")
                             for code, fund in self.funds.items()
                         },
+                        "strategy_thresholds": {
+                            "buy_threshold": self.settings.buy_threshold,
+                            "sell_threshold": self.settings.sell_threshold,
+                        },
                         "deadline": deadline.isoformat(),
                         "bootstrap": bootstrap,
                         "information_cutoff": cutoff.isoformat(),
@@ -772,7 +881,9 @@ class LiveSession:
                     pass
                 raise
 
-    def _record_strategy_intents(self, account_id, predictions, target, deadline):
+    def _record_strategy_intents(
+        self, account_id, predictions, target, deadline, *, reject_expired=False, thresholds=None
+    ):
         """先持久化所有已形成的策略意图；事务内按真实时钟处理已过截止。"""
         from .paired_action_rules import nav_intent
 
@@ -780,12 +891,12 @@ class LiveSession:
         if len(known) != len(predictions) or set(known) - set(self.funds):
             raise ValueError("策略预测基金重复或不在配置中")
         intents = []
+        thresholds = thresholds or {
+            "buy_threshold": self.settings.buy_threshold,
+            "sell_threshold": self.settings.sell_threshold,
+        }
         for code, prediction in known.items():
-            action = nav_intent(
-                prediction.p_up,
-                buy_threshold=self.settings.buy_threshold,
-                sell_threshold=self.settings.sell_threshold,
-            )
+            action = nav_intent(prediction.p_up, **thresholds)
             intents.append(
                 {
                     "request_id": f"{account_id}:{code}:{target}",
@@ -797,18 +908,39 @@ class LiveSession:
                     "action": action,
                 }
             )
+        if reject_expired:
+            return self.paper.record_advice_batch(account_id, intents, reject_expired=True)
         return self.paper.record_advice_batch(account_id, intents)
 
-    def _orders(self, account_id, predictions, history, target, deadline):
+    def _orders(
+        self,
+        account_id,
+        predictions,
+        history,
+        target,
+        deadline,
+        *,
+        only_selected=False,
+        thresholds=None,
+    ):
         report = self.paper.report(account_id, self._paper_history(history))
         known = {p.fund_code: p for p in predictions}
         budget = Decimal(str(self.settings.initial_cash)) / len(self.funds)
-        advices = (
-            self._record_strategy_intents(account_id, predictions, target, deadline)
-            if account_id != "buy_hold"
-            else {}
-        )
+        if account_id == "buy_hold":
+            advices = {}
+        elif thresholds is None:
+            advices = self._record_strategy_intents(account_id, predictions, target, deadline)
+        else:
+            advices = self._record_strategy_intents(
+                account_id, predictions, target, deadline, thresholds=thresholds
+            )
+        thresholds = thresholds or {
+            "buy_threshold": self.settings.buy_threshold,
+            "sell_threshold": self.settings.sell_threshold,
+        }
         for code, fund in self.funds.items():
+            if only_selected and code not in known:
+                continue
             if self.clock() > deadline:
                 raise ValueError("已超过本轮固定截止时间，不能生成新订单")
             report = self.paper.report(account_id, self._paper_history(history))
@@ -881,7 +1013,7 @@ class LiveSession:
                         order_id=order["order_id"],
                     )
 
-            if p >= self.settings.buy_threshold and units == 0:
+            if p >= thresholds["buy_threshold"] and units == 0:
                 cash = min(budget, Decimal(str(report["cash"]))).quantize(Decimal("0.01"))
                 if cash >= 1:
                     if self.clock() > deadline:
@@ -889,7 +1021,7 @@ class LiveSession:
                     submit(side="buy", amount=str(cash))
                 else:
                     blocked("insufficient_cash")
-            elif p <= self.settings.sell_threshold and available > 0:
+            elif p <= thresholds["sell_threshold"] and available > 0:
                 if self.clock() > deadline:
                     raise ValueError("已超过本轮固定截止时间，不能生成新订单")
                 submit(side="sell", units=str(available))
@@ -902,7 +1034,7 @@ class LiveSession:
                 else:
                     blocked("already_holding" if action == "buy" else "no_available_units")
 
-    def apply_sentiment(self, method_id):
+    def apply_sentiment(self, method_id, fund_code=None):
         """只消费已存的完整、准时前向预测，不用基线冒充缺失的舆情判断。"""
         if not self.settings.enabled:
             raise ValueError("前向配置尚未启用")
@@ -910,6 +1042,8 @@ class LiveSession:
             self._shadow_error = None
             self._daily_errors = []
             try:
+                if fund_code is not None:
+                    return self._apply_sentiment_one(method_id, fund_code)
                 return self._apply_sentiment(method_id)
             except Exception as exc:
                 try:
@@ -917,6 +1051,150 @@ class LiveSession:
                 except Exception:
                     pass
                 raise
+
+    def _partial_advice_outcome(self, expected_intent, *, missing_expired=False):
+        """按持久化建议和订单核验申请结果，迟到拦截保留为 expired。"""
+        request = expected_intent["request_id"]
+        with closing(self.paper._connect()) as db:
+            state = self.paper._load(db, "sentiment")
+        matches = [a for a in state.get("advices", []) if a["intent"]["request_id"] == request]
+        if len(matches) != 1:
+            if not matches and missing_expired:
+                return "expired"
+            raise ValueError("申请建议缺失或身份不唯一")
+        advice = matches[0]
+        intent = advice["intent"]
+        if intent != expected_intent:
+            raise ValueError("申请与建议冻结身份不一致")
+        status, result = advice.get("status"), advice.get("result")
+        if (
+            status not in ("submitted", "hold", "blocked")
+            or not isinstance(result, dict)
+            or result.get("status") != status
+            or not isinstance(result.get("reason"), str)
+            or not result["reason"]
+        ):
+            raise ValueError("建议结果尚未完成或无法核验")
+        if status == "submitted":
+            order = self.paper.find_order_by_request("sentiment", request)
+            if (
+                order is None
+                or order["order_id"] != result.get("order_id")
+                or order["fund_code"] != expected_intent["fund_code"]
+                or order["prediction_id"] != expected_intent["prediction_id"]
+                or order["execution_date"] != expected_intent["execution_date"]
+                or order["side"] != intent["action"]
+            ):
+                raise ValueError("建议与已提交订单不一致")
+        elif result.get("order_id") is not None:
+            raise ValueError("未提交建议不能关联订单")
+        return (
+            "expired"
+            if status == "blocked" and result["reason"] == "deadline_expired"
+            else "applied"
+        )
+
+    def _apply_sentiment_one(self, method_id, fund_code):
+        """逐基金处理已冻结预测；跨文件重试使用原身份，截止后只恢复已有结果。"""
+        from .context_adjustment import validate_adjustment
+        from .models import Forecast, Method
+
+        if fund_code not in self.funds:
+            raise ValueError("基金不在配置中")
+        self.initialize()
+        cycle = json.loads((self.root / "cycle-latest.json").read_bytes())
+        if cycle.get("baseline_status", "ready") != "ready":
+            raise ValueError("周期基线尚未准备完成")
+        deadline = datetime.fromisoformat(cycle["deadline"])
+        target = date.fromisoformat(cycle["target_nav_date"])
+        snapshot, history = self._cycle_history(cycle)
+        digest = sha256(snapshot.read_bytes()).hexdigest()
+        baselines = self._baseline_predictions(cycle, digest)
+        methods = {m["method_id"]: Method.model_validate(m) for m in self.ledger.records("methods")}
+        if method_id not in methods or methods[method_id].name == "pooled_recent_up_frequency":
+            raise ValueError("需要明确的Codex舆情预测方法")
+        path = self.root / "applications" / f"{target}.json"
+        app = json.loads(path.read_bytes()) if path.exists() else None
+        if app is not None:
+            if app.get("schema_version") != 2:
+                raise ValueError("该目标日已有全量舆情申请，不能改用逐基金申请")
+            self._partial_application_status(cycle, digest, app)
+            if app["method_id"] != method_id:
+                raise ValueError("该目标日已有其它舆情方法应用")
+        predictions = [
+            Forecast.model_validate(p)
+            for p in self.ledger.records("predictions")
+            if p["mode"] == "forward"
+            and p["method_id"] == method_id
+            and p["target_nav_date"] == str(target)
+            and p["fund_code"] == fund_code
+        ]
+        if len(predictions) != 1:
+            raise ValueError("该基金舆情预测缺失或不唯一")
+        p = predictions[0]
+        if (
+            str(p.base_nav_date) != cycle["base_nav_date"]
+            or p.deadline != deadline
+            or p.late
+            or not p.evidence_ids
+            or p.data_snapshot_sha256 != digest
+        ):
+            raise ValueError("该基金预测与周期或证据不一致")
+        self.ledger.validate_forecast_dependencies([p])
+        validate_adjustment(p, methods=methods, baselines=baselines)
+        thresholds = self._cycle_strategy_thresholds(cycle)
+        expected_intent = self._partial_intent(p, cycle, thresholds)
+        item = app["funds"].get(fund_code) if app else None
+        if item and (item["prediction_id"] != p.prediction_id or item["intent"] != expected_intent):
+            raise ValueError("该基金已有不同预测申请")
+        if self.clock() > deadline:
+            if item is None:
+                raise ValueError("已超过本轮固定截止时间，不能生成新申请")
+            if item["status"] == "planned":
+                self.paper.reconcile_advice("sentiment", expected_intent)
+                item["status"] = self._partial_advice_outcome(expected_intent, missing_expired=True)
+                atomic_json(path, app)
+            return self.write_report(history)
+        if app is None:
+            app = dict(
+                schema_version=2,
+                target_nav_date=str(target),
+                base_nav_date=cycle["base_nav_date"],
+                deadline=cycle["deadline"],
+                snapshot_sha256=digest,
+                method_id=method_id,
+                thresholds=thresholds,
+                funds={},
+            )
+        if item is None:
+            item = {
+                "prediction_id": p.prediction_id,
+                "status": "planned",
+                "intent": expected_intent,
+            }
+            app["funds"][fund_code] = item
+            atomic_json(path, app)
+        if item["status"] == "expired":
+            raise ValueError("该基金申请已经过期")
+        if item["status"] == "planned":
+            self._record_strategy_intents(
+                "sentiment", [p], target, deadline, reject_expired=True, thresholds=thresholds
+            )
+            if self.clock() > deadline:
+                raise ValueError("已超过本轮固定截止时间，不能生成新订单")
+            self._orders(
+                "sentiment",
+                [p],
+                history,
+                target,
+                deadline,
+                only_selected=True,
+                thresholds=thresholds,
+            )
+            item["status"] = self._partial_advice_outcome(expected_intent)
+            atomic_json(path, app)
+        self._run_shadow(cycle, "sentiment", method_id, fund_code=fund_code)
+        return self.write_report(history)
 
     def _apply_sentiment(self, method_id):
         from .context_adjustment import validate_adjustment
@@ -1106,7 +1384,7 @@ class LiveSession:
             except sqlite3.Error:
                 pass
 
-    def _run_shadow(self, cycle, account_id, method_id):
+    def _run_shadow(self, cycle, account_id, method_id, *, fund_code=None):
         """仅在冻结周期及有效截止内尝试各建议，逐项持久化异常。"""
         config = cycle.get("shadow_config", {})
         if not config.get("enabled") or self.clock() > datetime.fromisoformat(cycle["deadline"]):
@@ -1125,6 +1403,7 @@ class LiveSession:
             a["intent"]
             for a in state.get("advices", [])
             if a["intent"]["execution_date"] == cycle["target_nav_date"]
+            and (fund_code is None or a["intent"]["fund_code"] == fund_code)
         ]
         for intent in selected:
             code = intent["fund_code"]

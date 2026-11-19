@@ -22,9 +22,11 @@ CashDividend 仅接受调用者已核验的公告身份、精确金额和显式�
 收益记录在权益或已取得的共同净值日期变化时追加，现金策略的零收益也保留日期。
 AdviceIntent 与 record_advice_batch 将策略意图保存在对应账户状态中；resolve_advice
 记录执行结果并在 SQLite 同一事务中核对订单请求身份。已记录意图及结果幂等重试，
+record_advice_batch 可启用严格截止，在取得 SQLite 写锁后拒绝过期的新增批次。
 find_order_by_request 支持提交订单后、记录结果前中断的恢复；旧账户缺字段按空列表读取。
 reconcile_advices 不依赖行情，在本地事务中恢复订单关联和已过截止的意图；advance
 同样执行该校验，重复调用不生成订单或改写已完成结果。
+reconcile_advice 在同一写事务内核对完整冻结意图，仅恢复指定请求。
 新确认买入批次保存来源订单和含申购费的剩余成本；卖出按已有FIFO逐批保存份额、
 成本、赎回费和净额，使用固定28位半偶Decimal计算。旧批次缺成本时分配成本为空。
 订单分别留存净值获取和状态推进的实际时间；这些字段为模拟记录，不自动归因分红。
@@ -254,13 +256,17 @@ class PaperStore:
         with closing(self._connect()) as db:
             return [row[0] for row in db.execute("SELECT id FROM accounts ORDER BY id")]
 
-    def record_advice_batch(self, account_id, intents):
+    def record_advice_batch(self, account_id, intents, *, reject_expired=False):
         """在一个事务内冻结本轮全部意图；请求身份冲突会整批回滚。"""
         parsed = [AdviceIntent.model_validate(item) for item in intents]
         if len({item.request_id for item in parsed}) != len(parsed):
             raise ValueError("duplicate advice request identity")
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
+            if reject_expired and any(
+                _instant(self.clock()) > _instant(item.deadline) for item in parsed
+            ):
+                raise ValueError("advice deadline has passed")
             result = self._record_advice_batch_tx(db, account_id, parsed)
             db.commit()
             return result
@@ -395,10 +401,12 @@ class PaperStore:
         return advice
 
     @staticmethod
-    def _reconcile_advice_state(db, state, now):
+    def _reconcile_advice_state(db, state, now, *, only_request=None):
         """同事务恢复已提交订单；截止后的未提交意图标记过期，不生成订单。"""
         changed = False
         for advice in state.get("advices", []):
+            if only_request is not None and advice["intent"]["request_id"] != only_request:
+                continue
             if advice["status"] != "pending":
                 continue
             intent = AdviceIntent.model_validate(advice["intent"])
@@ -452,6 +460,25 @@ class PaperStore:
                     changed.append(account_id)
             db.commit()
             return changed
+
+    def reconcile_advice(self, account_id, expected_intent):
+        """先核验完整意图，再在同一事务内恢复该请求的已有结果。"""
+        expected = AdviceIntent.model_validate(expected_intent).model_dump(mode="json")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = self._load(db, account_id)
+            matches = [
+                advice
+                for advice in state.get("advices", [])
+                if advice["intent"]["request_id"] == expected["request_id"]
+            ]
+            if len(matches) > 1 or (matches and matches[0]["intent"] != expected):
+                raise ValueError("申请与建议冻结身份不一致")
+            if matches and self._reconcile_advice_state(
+                db, state, _instant(self.clock()), only_request=expected["request_id"]
+            ):
+                self._save(db, state)
+            db.commit()
 
     @staticmethod
     def _distribution_policy(state):

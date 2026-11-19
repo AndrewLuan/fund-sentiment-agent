@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 import pandas as pd
+import pytest
 
 from fund_research.ledger import Ledger
 from fund_research.versioned_nav_handoff import handoff_snapshots
@@ -92,11 +93,11 @@ def test_missing_receipt_stays_unknown(tmp_path, monkeypatch):
     monkeypatch.setattr(ledger, "_append", fail)
     first = handoff_snapshots(ledger, [item], allowed_funds=["000001"], cutoff=now)
     assert first["results"][0]["status"] == "unknown"
+    assert first["results"][0]["recovery"]["status"] == "tail_aborted"
     monkeypatch.setattr(ledger, "_append", original)
     retry = handoff_snapshots(ledger, [item], allowed_funds=["000001"], cutoff=now)
-    assert retry["results"][0]["status"] == "unknown"
-    assert "incomplete" in retry["results"][0]["reason"]
-    assert retry["results"][0]["reason_code"] == "blocked_by_incomplete_or_invalid_chain"
+    assert retry["results"][0]["status"] == "recorded"
+    assert retry["results"][0]["created"] is True
 
 
 def test_failed_source_preserves_details_and_other_source_continues(tmp_path):
@@ -145,7 +146,7 @@ def test_failed_source_preserves_details_and_other_source_continues(tmp_path):
     assert failed["failure"]["parameters"]["fund"] == "000001"
 
 
-def test_interrupted_receipt_blocks_subsequent_source(tmp_path, monkeypatch):
+def test_interrupted_receipt_is_aborted_and_subsequent_source_continues(tmp_path, monkeypatch):
     now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
     ledger = Ledger(tmp_path / "ledger", clock=lambda: now)
     sources = []
@@ -172,9 +173,11 @@ def test_interrupted_receipt_blocks_subsequent_source(tmp_path, monkeypatch):
             )
         )
     append = ledger._append
+    failed = []
 
     def fail_receipt(name, item):
-        if name == "versioned_nav_receipts":
+        if name == "versioned_nav_receipts" and not failed:
+            failed.append(True)
             raise OSError("interrupted")
         return append(name, item)
 
@@ -182,10 +185,16 @@ def test_interrupted_receipt_blocks_subsequent_source(tmp_path, monkeypatch):
     result = handoff_snapshots(ledger, sources, allowed_funds=["000001", "000002"], cutoff=now)
     first, second = result["results"]
     assert first["status"] == "unknown" and "interrupted" in first["reason"]
-    assert second["status"] == "unknown"
-    assert second["reason_code"] == "blocked_by_incomplete_or_invalid_chain"
-    assert len(ledger._read("versioned_nav_observations")) == 1
-    assert ledger._read("versioned_nav_receipts") == []
+    assert first["recovery"]["status"] == "tail_aborted"
+    assert first["recovery"]["created"] is True
+    assert first["recovery"]["event_fund_codes"] == ["000001"]
+    assert second["status"] == "recorded" and second["cutoff_status"] == "on_time"
+    events = ledger._read("versioned_nav_observations")
+    assert len(events) == 2
+    assert first["recovery"]["abort"]["event_id"] == events[0]["event_id"]
+    assert [r["event_id"] for r in ledger._read("versioned_nav_receipts")] == [
+        events[1]["event_id"]
+    ]
 
 
 def test_idempotent_retry_rejects_clock_rollback(tmp_path):
@@ -259,5 +268,237 @@ def test_event_completed_after_cutoff_is_not_backdated(tmp_path, monkeypatch):
     result = handoff_snapshots(ledger, [item], allowed_funds=["000001"], cutoff=now)
     assert result["results"][0]["status"] == "unknown"
     assert result["results"][0]["cutoff_status"] == "late"
+    assert result["results"][0]["recovery"]["abort"]["recovery_observed_at"] == clock[0].isoformat()
     assert ledger._read("versioned_nav_receipts") == []
     assert len(ledger._read("versioned_nav_observations")) == 1
+
+
+def _source_items(tmp_path, now):
+    items = []
+    for fund in ("000001", "000002"):
+        path = tmp_path / f"{fund}.csv"
+        path.write_text(
+            "fund_code,nav_date,unit_nav,observed_at,source\n"
+            f"{fund},2026-01-01,1,{now.isoformat()},fixture\n"
+        )
+        items.append(
+            dict(
+                fund_code=fund,
+                path=str(path),
+                sha256=sha256(path.read_bytes()).hexdigest(),
+                observed_at=now.isoformat(),
+                source="fixture",
+            )
+        )
+    return items
+
+
+@pytest.mark.parametrize("failure", ["partial_receipt", "abort_write"])
+def test_unverifiable_recovery_blocks_remaining_funds(tmp_path, monkeypatch, failure):
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: now)
+    sources = _source_items(tmp_path, now)
+    append = ledger._append
+
+    def fail(name, item):
+        if name == "versioned_nav_receipts":
+            if failure == "partial_receipt":
+                (ledger.root / f"{name}.jsonl").write_bytes(b'{"receipt_id":')
+            raise OSError("receipt interrupted")
+        if name == "versioned_nav_aborts" and failure == "abort_write":
+            raise OSError("abort unavailable")
+        return append(name, item)
+
+    monkeypatch.setattr(ledger, "_append", fail)
+    result = handoff_snapshots(ledger, sources, allowed_funds=["000001", "000002"], cutoff=now)
+    first, second = result["results"]
+    assert first["status"] == "unknown" and first["recovery"]["status"] == "blocked"
+    assert second["status"] == "unknown"
+    assert second["reason_code"] == "blocked_by_recovery_failure"
+    assert len(ledger._read("versioned_nav_observations")) == 1
+    assert ledger._read("versioned_nav_aborts") == []
+    if failure == "partial_receipt":
+        assert (ledger.root / "versioned_nav_receipts.jsonl").read_bytes() == b'{"receipt_id":'
+
+
+def test_receipt_present_after_write_error_preserves_original_and_continues(tmp_path, monkeypatch):
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: now)
+    sources = _source_items(tmp_path, now)
+    append = ledger._append
+    raised = []
+
+    def uncertain(name, item):
+        result = append(name, item)
+        if name == "versioned_nav_receipts" and not raised:
+            raised.append(True)
+            raise OSError("receipt result uncertain")
+        return result
+
+    monkeypatch.setattr(ledger, "_append", uncertain)
+    result = handoff_snapshots(ledger, sources, allowed_funds=["000001", "000002"], cutoff=now)
+    first, second = result["results"]
+    assert first["status"] == "unknown" and first["recovery"]["status"] == "no_pending"
+    assert second["status"] == "recorded"
+    assert len(ledger._read("versioned_nav_receipts")) == 2
+    assert ledger._read("versioned_nav_aborts") == []
+    retry = handoff_snapshots(ledger, sources[:1], allowed_funds=["000001"], cutoff=now)
+    assert retry["results"][0]["status"] == "recorded"
+    assert retry["results"][0]["created"] is False
+
+
+def test_recovery_never_backdates_later_fund(tmp_path, monkeypatch):
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    clock = [now]
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: clock[0])
+    sources = _source_items(tmp_path, now)
+    append = ledger._append
+
+    def cross_deadline(name, item):
+        result = append(name, item)
+        if name == "versioned_nav_observations":
+            clock[0] = now + timedelta(seconds=1)
+        return result
+
+    monkeypatch.setattr(ledger, "_append", cross_deadline)
+    result = handoff_snapshots(ledger, sources, allowed_funds=["000001", "000002"], cutoff=now)
+    first, second = result["results"]
+    assert first["cutoff_status"] == "late"
+    assert first["recovery"]["abort"]["recovery_observed_at"] == clock[0].isoformat()
+    assert second["status"] == "unknown" and second["cutoff_status"] == "late"
+    assert len(ledger._read("versioned_nav_observations")) == 1
+    assert ledger._read("versioned_nav_receipts") == []
+
+
+def test_existing_aborted_tail_reported_without_claiming_new_abort(tmp_path, monkeypatch):
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: now)
+    sources = _source_items(tmp_path, now)
+    append = ledger._append
+
+    def fail_receipt(name, item):
+        if name == "versioned_nav_receipts":
+            raise OSError("receipt interrupted")
+        return append(name, item)
+
+    monkeypatch.setattr(ledger, "_append", fail_receipt)
+    first = handoff_snapshots(ledger, sources[:1], allowed_funds=["000001"], cutoff=now)
+    original_abort = first["results"][0]["recovery"]["abort"]
+    monkeypatch.setattr(ledger, "_append", append)
+    bad = dict(sources[1], sha256="0" * 64)
+    result = handoff_snapshots(ledger, [bad], allowed_funds=["000002"], cutoff=now)
+    row = result["results"][0]
+    assert "sha256 mismatch" in row["reason"]
+    assert row["recovery"] == {
+        "status": "tail_aborted",
+        "abort": original_abort,
+        "created": False,
+        "event_id": original_abort["event_id"],
+        "event_fund_codes": ["000001"],
+        "event_fund_codes_authentication": "unknown",
+    }
+    assert len(ledger._read("versioned_nav_aborts")) == 1
+
+
+def test_corrupt_existing_event_blocks_handoff(tmp_path):
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: now)
+    sources = _source_items(tmp_path, now)
+    corrupt = {"event_id": "bad-event", "event_sha256": "incorrect"}
+    ledger._append("versioned_nav_observations", corrupt)
+    result = handoff_snapshots(ledger, sources, allowed_funds=["000001", "000002"], cutoff=now)
+    first, second = result["results"]
+    assert first["recovery"]["status"] == "blocked"
+    assert second["reason_code"] == "blocked_by_recovery_failure"
+    assert ledger._read("versioned_nav_observations") == [corrupt]
+    assert ledger._read("versioned_nav_aborts") == []
+
+
+@pytest.mark.parametrize("observed_at", [None, 123, [], {}])
+def test_invalid_observation_timestamp_isolated_per_fund(tmp_path, observed_at):
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: now)
+    sources = _source_items(tmp_path, now)
+    sources[0]["observed_at"] = observed_at
+    result = handoff_snapshots(ledger, sources, allowed_funds=["000001", "000002"], cutoff=now)
+    first, second = result["results"]
+    assert first["status"] == "unknown" and "invalid observation timestamp" in first["reason"]
+    assert second["status"] == "recorded"
+    assert len(ledger._read("versioned_nav_observations")) == 1
+
+
+@pytest.mark.parametrize(
+    "name", ["versioned_nav_observations", "versioned_nav_receipts", "versioned_nav_aborts"]
+)
+@pytest.mark.parametrize("payload", [b"null\n", b"[]\n", b"0\n", b'"x"\n', b"true\n"])
+def test_invalid_ledger_record_types_block_handoff(tmp_path, name, payload):
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: now)
+    sources = _source_items(tmp_path, now)
+    ledger_file = ledger.root / f"{name}.jsonl"
+    ledger_file.write_bytes(payload)
+    result = handoff_snapshots(ledger, sources, allowed_funds=["000001", "000002"], cutoff=now)
+    first, second = result["results"]
+    assert first["status"] == "unknown" and first["recovery"]["status"] == "blocked"
+    assert second["status"] == "unknown"
+    assert second["reason_code"] == "blocked_by_recovery_failure"
+    assert ledger_file.read_bytes() == payload
+    if name != "versioned_nav_aborts":
+        assert ledger._read("versioned_nav_aborts") == []
+
+
+@pytest.mark.parametrize("bad_field", ["timestamp", "rows"])
+def test_invalid_nested_event_data_blocks_recovery(tmp_path, bad_field):
+    from fund_research import versioned_nav_store as module
+
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: now)
+    sources = _source_items(tmp_path, now)
+    event = dict(
+        event_id="bad-event",
+        snapshot_completed_at=now.isoformat(),
+        rows=[],
+    )
+    event["snapshot_completed_at" if bad_field == "timestamp" else "rows"] = None
+    event["event_sha256"] = module._hash(event)
+    ledger._append("versioned_nav_observations", event)
+    result = handoff_snapshots(ledger, sources, allowed_funds=["000001", "000002"], cutoff=now)
+    first, second = result["results"]
+    assert first["recovery"]["status"] == "blocked"
+    assert second["reason_code"] == "blocked_by_recovery_failure"
+    assert ledger._read("versioned_nav_observations") == [event]
+    assert ledger._read("versioned_nav_aborts") == []
+
+
+@pytest.mark.parametrize("terminal", ["receipt", "abort"])
+def test_invalid_terminal_timestamp_blocks_recovery(tmp_path, monkeypatch, terminal):
+    import json
+
+    from fund_research import versioned_nav_store as module
+
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: now)
+    sources = _source_items(tmp_path, now)
+    append = ledger._append
+    if terminal == "abort":
+
+        def fail(name, item):
+            if name == module._RECEIPTS:
+                raise OSError("receipt interrupted")
+            return append(name, item)
+
+        monkeypatch.setattr(ledger, "_append", fail)
+    handoff_snapshots(ledger, sources[:1], allowed_funds=["000001"], cutoff=now)
+    monkeypatch.setattr(ledger, "_append", append)
+    name = module._RECEIPTS if terminal == "receipt" else module._ABORTS
+    timestamp_key = "observed_at" if terminal == "receipt" else "recovery_observed_at"
+    hash_key = "receipt_sha256" if terminal == "receipt" else "abort_sha256"
+    record = ledger._read(name)[0]
+    record[timestamp_key] = None
+    record[hash_key] = module._hash(
+        {key: value for key, value in record.items() if key != hash_key}
+    )
+    (ledger.root / f"{name}.jsonl").write_text(json.dumps(record) + "\n")
+    result = handoff_snapshots(ledger, sources[1:], allowed_funds=["000002"], cutoff=now)
+    assert result["results"][0]["status"] == "unknown"
+    assert result["results"][0]["recovery"]["status"] == "blocked"

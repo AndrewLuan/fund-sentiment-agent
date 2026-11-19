@@ -5,6 +5,7 @@
 # 每条预测展示报告内保存的理由与信息截止；旧报告缺字段时显示未记录。
 # 收益对照前逐基金展示最新净值所属日；获取时刻在行情时效表中单独显示。
 # 最近预测周期显示目标日、截止及报告生成时的应用状态；旧报告保留未知或无记录，
+# v2 周期按基金显示申请状态，校验错误时逐基金显示未知；v1 沿用整体状态。
 # 逐建议反馈展示各估值日价格观察、影子假设及未知原因，最终净收益以证据核验为准。
 # 数据错误优先显示未能核验，不推断计划任务状态或将净值刷新解释成新预测。
 # 不从页面预测明细重算分数；旧报告未附评分与没有预测分别提示，金额和方向成绩不混合。
@@ -237,10 +238,22 @@ def render(path):
             "awaiting_codex_forecasts": "等待舆情预测",
             "planned": "模拟申请已计划",
             "applied": "模拟申请已应用",
+            "partial": "逐基金申请未全部应用",
             "unknown": "状态未知",
         }
         raw_state = cycle.get("sentiment_status")
         state = states.get(raw_state, "状态未知") if isinstance(raw_state, str) else "状态未知"
+        application = cycle.get("application")
+        fund_states = application.get("funds") if isinstance(application, dict) else None
+        if (
+            raw_state == "partial"
+            and isinstance(fund_states, dict)
+            and any(
+                isinstance(item, dict) and item.get("status") == "applied"
+                for item in fund_states.values()
+            )
+        ):
+            state = "部分基金申请已处理"
         if cycle.get("error"):
             state = "状态未能核验"
         target = cycle.get("target_nav_date") or "未知"
@@ -248,6 +261,25 @@ def render(path):
             f"最近预测周期（截至报告时间）：目标净值日 {target} · {state}"
             f" · 提交截止 {beijing(cycle.get('deadline'))}"
         )
+        if isinstance(application, dict) and "funds" in application:
+            labels = {
+                "planned": "已计划",
+                "applied": "已应用",
+                "expired": "已过期",
+                "missing": "未登记",
+                "unknown": "未知",
+            }
+            if isinstance(fund_states, dict) and fund_states:
+                items = []
+                for code, item in fund_states.items():
+                    status = item.get("status") if isinstance(item, dict) else None
+                    label = labels.get(status, "未知") if isinstance(status, str) else "未知"
+                    if cycle.get("error"):
+                        label = "未知"
+                    items.append(f"{code}：{label}")
+                st.caption("逐基金申请：" + " · ".join(items))
+            else:
+                st.caption("逐基金申请状态：未知")
     try:
         generated = datetime.fromisoformat(report["generated_at"].replace("Z", "+00:00"))
         age = (datetime.now(timezone.utc) - generated).total_seconds() / 3600

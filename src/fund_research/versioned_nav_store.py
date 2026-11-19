@@ -1,11 +1,14 @@
 # 功能概述：为已取得的净值快照追加版本与本地持久化观察。
-# 主要职责：固定快照文件与账本目录，登记每次观察及净值修订链。
-# 代码库关系：复用 Ledger、行情校验与目录同步能力，不调用行情接口。
-# 来源真实性和原始 HTTP 内容未知；时钟和受控目录是本地观察前提。
+# 主要职责：record_snapshot 固定快照并登记版本；recover_incomplete_snapshot
+# 在持锁同步后，为唯一无回执的尾部事件追加弃用终态，不回写原事件。
+# 代码库关系：复用 Ledger、行情校验与目录同步能力；由逐基金交接调用，不调用行情接口。
+# 账本完整行、时钟和受控目录是本地观察前提；来源真实性与原始 HTTP 内容未知。
 
 import hashlib
 import os
+import stat
 import uuid
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from pathlib import Path
@@ -19,14 +22,55 @@ from .paper import _instant
 
 _EVENTS = "versioned_nav_observations"
 _RECEIPTS = "versioned_nav_receipts"
+_ABORTS = "versioned_nav_aborts"
 
 
 def _hash(value):
     return directories._digest(value)
 
 
-def _replay(ledger):
-    events, receipts = ledger._read(_EVENTS), ledger._read(_RECEIPTS)
+def _sync_ledgers(ledger, check_ledger):
+    """同步所有文件和目录，拒绝半截行或文件身份变化。调用者持锁。"""
+    for name in (_EVENTS, _RECEIPTS, _ABORTS):
+        path = ledger.root / f"{name}.jsonl"
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            continue
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+        try:
+            original = os.fstat(fd)
+            if not stat.S_ISREG(original.st_mode):
+                raise ValueError("regular ledger file required")
+            os.fsync(fd)
+            if original.st_size:
+                os.lseek(fd, -1, os.SEEK_END)
+                if os.read(fd, 1) != b"\n":
+                    raise ValueError("incomplete ledger line")
+            current, after = os.lstat(path), os.fstat(fd)
+
+            def identity(s):
+                return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns
+
+            if identity(original) != identity(after) or identity(after) != identity(current):
+                raise ValueError("ledger file changed")
+        finally:
+            os.close(fd)
+    directories._sync_ledger_directory(ledger)
+    check_ledger()
+
+
+def _validate_chain(ledger, *, allow_pending=False):
+    events, receipts, aborts = (ledger._read(name) for name in (_EVENTS, _RECEIPTS, _ABORTS))
+    for name, records in ((_EVENTS, events), (_RECEIPTS, receipts), (_ABORTS, aborts)):
+        if any(not isinstance(record, dict) for record in records):
+            raise ValueError(f"invalid {name} record type")
+
+    def timestamp(value):
+        if not isinstance(value, str):
+            raise ValueError("invalid ledger timestamp")
+        return _instant(value)
+
     by_event, receipt_ids = {}, set()
     for receipt in receipts:
         if (
@@ -39,28 +83,67 @@ def _replay(ledger):
             raise ValueError("duplicate receipt identity")
         receipt_ids.add(receipt["receipt_id"])
         by_event[receipt["event_id"]] = receipt
-    latest, seen_events, seen_versions = {}, set(), set()
-    for event in events:
+    by_abort, abort_ids = {}, set()
+    for abort in aborts:
+        if (
+            abort.get("abort_sha256")
+            != _hash({k: v for k, v in abort.items() if k != "abort_sha256"})
+            or abort.get("event_id") in by_abort
+            or not abort.get("abort_id")
+            or abort["abort_id"] in abort_ids
+            or abort.get("reason") != "receipt_missing_at_recovery"
+        ):
+            raise ValueError("invalid or duplicate abort")
+        abort_ids.add(abort["abort_id"])
+        by_abort[abort["event_id"]] = abort
+    latest, seen_events, seen_versions, committed = {}, set(), set(), []
+    pending, last_terminal = None, None
+    for index, event in enumerate(events):
         event_id = event.get("event_id")
         receipt = by_event.get(event_id)
+        abort = by_abort.get(event_id)
         if (
             not event_id
             or event_id in seen_events
             or event.get("event_sha256")
             != _hash({k: v for k, v in event.items() if k != "event_sha256"})
-            or not receipt
-            or receipt.get("event_sha256") != event["event_sha256"]
-            or _instant(receipt["observed_at"]) < _instant(event["snapshot_completed_at"])
+            or (receipt and abort)
         ):
             raise ValueError("observation incomplete or invalid")
-        if (
-            hashlib.sha256(Path(event["snapshot_path"]).read_bytes()).hexdigest()
-            != event["snapshot_sha256"]
-        ):
-            raise ValueError("snapshot content changed")
+        completed = timestamp(event["snapshot_completed_at"])
+        if last_terminal is not None and completed < last_terminal:
+            raise ValueError("clock moved backwards across batches")
+        terminal = receipt or abort
+        if terminal:
+            terminal_time = terminal["observed_at"] if receipt else terminal["recovery_observed_at"]
+            terminal_time = timestamp(terminal_time)
+            if terminal.get("event_sha256") != event["event_sha256"] or terminal_time < completed:
+                raise ValueError("observation incomplete or invalid")
+            last_terminal = terminal_time
+        elif not allow_pending or index != len(events) - 1 or pending is not None:
+            raise ValueError("observation incomplete or invalid")
+        else:
+            pending = event
+        if receipt:
+            if (
+                hashlib.sha256(Path(event["snapshot_path"]).read_bytes()).hexdigest()
+                != event["snapshot_sha256"]
+            ):
+                raise ValueError("snapshot content changed")
+            committed.append(event)
         seen_events.add(event_id)
+        if not isinstance(event["rows"], list) or any(
+            not isinstance(row, dict) for row in event["rows"]
+        ):
+            raise ValueError("invalid observation rows")
+        row_keys = set()
         for row in event["rows"]:
             key = (row["fund_code"], row["nav_date"])
+            if not all(isinstance(value, str) and value for value in key):
+                raise ValueError("invalid observation key")
+            if key in row_keys:
+                raise ValueError("duplicate observation row")
+            row_keys.add(key)
             previous = latest.get(key)
             if row["previous_version_id"] != (previous["version_id"] if previous else None):
                 raise ValueError("invalid version chain")
@@ -77,12 +160,74 @@ def _replay(ledger):
                 ):
                     raise ValueError("invalid new version")
                 seen_versions.add(row["version_id"])
-                latest[key] = row
+                if receipt:
+                    latest[key] = row
             else:
                 raise ValueError("invalid observation kind")
-    if set(by_event) != seen_events:
-        raise ValueError("orphan receipt")
-    return events, latest
+    if not set(by_event).issubset(seen_events) or not set(by_abort).issubset(seen_events):
+        raise ValueError("orphan terminal record")
+    return committed, latest, pending
+
+
+def _replay(ledger):
+    committed, latest, _ = _validate_chain(ledger)
+    return committed, latest
+
+
+def recover_incomplete_snapshot(ledger, *, with_status=False):
+    """弃用无终态尾事件；详细模式返回本次写入状态及尾事件所涉基金。"""
+    with ledger.lock, directories._pinned_root(ledger) as check_ledger:
+        if not hasattr(os, "O_NOFOLLOW"):
+            raise ValueError("safe file opening unavailable")
+        _sync_ledgers(ledger, check_ledger)
+        _, _, pending = _validate_chain(ledger, allow_pending=True)
+
+        def result(abort, created, event):
+            if not with_status:
+                return abort
+            return dict(
+                abort=abort,
+                created=created,
+                event_id=event["event_id"] if event else None,
+                event_fund_codes=(
+                    sorted({row["fund_code"] for row in event["rows"]})
+                    if event and event["rows"]
+                    else None
+                ),
+                event_fund_codes_authentication="unknown",
+            )
+
+        if pending is None:
+            events = ledger._read(_EVENTS)
+            if events:
+                abort = next(
+                    (a for a in ledger._read(_ABORTS) if a["event_id"] == events[-1]["event_id"]),
+                    None,
+                )
+                if abort is not None:
+                    return result(abort, False, events[-1])
+            return result(None, False, None)
+        observed = _instant(ledger.clock())
+        terminal_times = [_instant(r["observed_at"]) for r in ledger._read(_RECEIPTS)] + [
+            _instant(a["recovery_observed_at"]) for a in ledger._read(_ABORTS)
+        ]
+        if observed < _instant(pending["snapshot_completed_at"]) or any(
+            observed < time for time in terminal_times
+        ):
+            raise ValueError("clock moved backwards across batches")
+        abort = dict(
+            abort_id=uuid.uuid4().hex,
+            event_id=pending["event_id"],
+            event_sha256=pending["event_sha256"],
+            recovery_observed_at=observed.isoformat(),
+            reason="receipt_missing_at_recovery",
+        )
+        abort["abort_sha256"] = _hash(abort)
+        ledger._append(_ABORTS, abort)
+        directories._sync_ledger_directory(ledger)
+        check_ledger()
+        _replay(ledger)
+        return result(abort, True, pending)
 
 
 def record_snapshot(
@@ -92,6 +237,10 @@ def record_snapshot(
     path = Path(path).absolute()
     if not isinstance(source, str) or not source.strip():
         raise ValueError("source declaration required")
+    if not isinstance(observed_at, (str, datetime)):
+        raise ValueError("invalid observation timestamp")
+    if deadline is not None and not isinstance(deadline, (str, datetime)):
+        raise ValueError("invalid deadline timestamp")
     observed = _instant(observed_at)
     deadline = _instant(deadline) if deadline is not None else None
     parent = SimpleNamespace(root=path.parent)
@@ -107,8 +256,6 @@ def record_snapshot(
             raise ValueError("safe file opening unavailable")
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
         try:
-            import stat
-
             before = os.fstat(fd)
             if not stat.S_ISREG(before.st_mode):
                 raise ValueError("regular snapshot required")
@@ -174,29 +321,17 @@ def record_snapshot(
                 check_parent()
 
             # 在受控恢复中先同步可见账本文件，再检查完整链；缺回执不会被补造。
-            for name in (_EVENTS, _RECEIPTS):
-                ledger_path = ledger.root / f"{name}.jsonl"
-                if ledger_path.exists():
-                    ledger_fd = os.open(ledger_path, os.O_RDONLY | os.O_NOFOLLOW)
-                    try:
-                        original = os.fstat(ledger_fd)
-                        os.fsync(ledger_fd)
-                        current_ledger_file = os.lstat(ledger_path)
-                        if (original.st_dev, original.st_ino) != (
-                            current_ledger_file.st_dev,
-                            current_ledger_file.st_ino,
-                        ):
-                            raise ValueError("ledger file changed")
-                    finally:
-                        os.close(ledger_fd)
-            directories._sync_ledger_directory(ledger)
+            _sync_ledgers(ledger, check_ledger)
             check_ledger()
             check_parent()
             if identity(after) != identity(os.lstat(path)):
                 raise ValueError("snapshot changed")
             events, latest = _replay(ledger)
             existing_receipts = ledger._read(_RECEIPTS)
-            if any(_instant(r["observed_at"]) > start for r in existing_receipts):
+            aborts = ledger._read(_ABORTS)
+            if any(_instant(r["observed_at"]) > start for r in existing_receipts) or any(
+                _instant(a["recovery_observed_at"]) > start for a in aborts
+            ):
                 raise ValueError("clock moved backwards across batches")
             matches = [
                 e

@@ -1,18 +1,22 @@
 # 功能概述：将已有逐基金归一净值文件交接至版本存储。
-# 主要职责：handoff_snapshots 逐基金核对文件声明、哈希和范围，报告成功、失败和阻塞。
-# 代码库关系：复用 versioned_nav_store 的锁、持久化同步和版本链。
+# 主要职责：handoff_snapshots 逐基金核对声明、哈希和范围；登记失败后尝试受控恢复，
+# 汇报原始失败、恢复终态和后续基金结果，校验失败时阻塞本轮余下的登记。
+# 代码库关系：复用 versioned_nav_store 的锁、持久化同步、版本链和弃用恢复。
 # 成功文件写入共享版本账本；失败声明只随返回值交接，调用方需保存。
 # 文件为归一 CSV；原始 HTTP 和来源真实性未知，不生成预测或订单。
 
 import json
 import re
+from datetime import datetime
 
 from .paper import _instant
-from .versioned_nav_store import record_snapshot
+from .versioned_nav_store import record_snapshot, recover_incomplete_snapshot
 
 
 def handoff_snapshots(ledger, sources, *, allowed_funds, cutoff):
     """记录显式提供的各基金文件，保留独立结果及真实完成上界。"""
+    if not isinstance(cutoff, (str, datetime)):
+        raise ValueError("invalid cutoff timestamp")
     cutoff = _instant(cutoff)
     if not isinstance(allowed_funds, (list, tuple)) or not allowed_funds:
         raise ValueError("unique allowed funds required")
@@ -30,6 +34,7 @@ def handoff_snapshots(ledger, sources, *, allowed_funds, cutoff):
     ):
         raise ValueError("sources must have unique allowed fund identities")
     results = []
+    recovery_blocked = None
     for item in sources:
         fund = item["fund_code"]
         row = dict(
@@ -40,6 +45,7 @@ def handoff_snapshots(ledger, sources, *, allowed_funds, cutoff):
             raw_http="unknown",
             source_authentication="unknown",
         )
+        record_attempted = False
         try:
             if "failure" in item:
                 if set(item) != {"fund_code", "failure"} or not isinstance(item["failure"], dict):
@@ -81,6 +87,17 @@ def handoff_snapshots(ledger, sources, *, allowed_funds, cutoff):
                 r"[a-f0-9]{64}", item["sha256"]
             ):
                 raise ValueError("invalid snapshot sha256")
+            if not isinstance(item["observed_at"], (str, datetime)):
+                raise ValueError("invalid observation timestamp")
+            if recovery_blocked is not None:
+                row.update(
+                    reason="versioned nav recovery blocked this handoff",
+                    reason_code="blocked_by_recovery_failure",
+                    recovery_error=recovery_blocked,
+                )
+                results.append(row)
+                continue
+            record_attempted = True
             result = record_snapshot(
                 ledger,
                 item["path"],
@@ -114,6 +131,16 @@ def handoff_snapshots(ledger, sources, *, allowed_funds, cutoff):
                 "event completed late",
             }:
                 row["cutoff_status"] = "late"
+            if record_attempted:
+                try:
+                    recovery = recover_incomplete_snapshot(ledger, with_status=True)
+                    if recovery["abort"] is None:
+                        row["recovery"] = {"status": "no_pending"}
+                    else:
+                        row["recovery"] = {"status": "tail_aborted", **recovery}
+                except (ValueError, OSError, KeyError, TypeError) as recovery_exc:
+                    recovery_blocked = f"{type(recovery_exc).__name__}: {recovery_exc}"
+                    row["recovery"] = {"status": "blocked", "reason": recovery_blocked}
         results.append(row)
     for fund in allowed_funds:
         if fund not in ids:

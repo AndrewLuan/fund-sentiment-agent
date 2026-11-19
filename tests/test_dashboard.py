@@ -4,6 +4,7 @@
 # 预测表保留原理由和信息截止；旧报告缺字段明确显示未记录。
 # 收益对照前按基金展示已取得净值所属日，日期缺失保持未知。
 # 最近周期信息按报告生成时的状态与目标日展示，旧报告、未记录及异常分别提示。
+# 逐基金 v2 申请显示处理、过期、缺失和未知状态；校验错误时保持未知。
 # 代码库关系：对应 src/fund_research/dashboard.py，不启动网络或交易流程。
 # 输入输出与副作用：在临时目录创建报告，测试结束后由 pytest 清理。
 import json
@@ -64,6 +65,112 @@ def test_legacy_report_does_not_invent_cycle(monkeypatch, tmp_path):
     app = run_app(monkeypatch, path)
     assert not app.exception
     assert any("报告未提供周期信息" in item.value for item in app.caption)
+
+
+def test_partial_cycle_displays_each_fund_state(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    content = json.dumps(
+        {
+            "cycle_status": {
+                "target_nav_date": "2026-11-20",
+                "sentiment_status": "partial",
+                "application": {
+                    "method_id": "method",
+                    "funds": {
+                        "003096": {"status": "applied", "prediction_id": "1"},
+                        "022653": {"status": "planned", "prediction_id": "2"},
+                        "023520": {"status": "expired", "prediction_id": "3"},
+                        "000001": {"status": "missing", "prediction_id": None},
+                        "000002": {"status": "unknown", "prediction_id": None},
+                        "000003": {"status": [], "prediction_id": None},
+                    },
+                },
+            }
+        }
+    )
+    path.write_text(content)
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("部分基金申请已处理" in x.value for x in app.caption)
+    states = next(x.value for x in app.caption if x.value.startswith("逐基金申请："))
+    for expected in (
+        "003096：已应用",
+        "022653：已计划",
+        "023520：已过期",
+        "000001：未登记",
+        "000002：未知",
+        "000003：未知",
+    ):
+        assert expected in states
+    assert path.read_text() == content
+
+
+def test_partial_cycle_without_applied_funds_and_invalid_funds(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps({"cycle_status": {"sentiment_status": "partial", "application": {"funds": []}}})
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("逐基金申请未全部应用" in x.value for x in app.caption)
+    assert any("逐基金申请状态：未知" in x.value for x in app.caption)
+    assert not any("部分基金申请已处理" in x.value for x in app.caption)
+
+
+def test_cycle_error_masks_per_fund_status(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps(
+            {
+                "cycle_status": {
+                    "sentiment_status": "partial",
+                    "error": "bad",
+                    "application": {"funds": {"003096": {"status": "applied"}}},
+                }
+            }
+        )
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("状态未能核验" in x.value for x in app.caption)
+    assert any("003096：未知" in x.value for x in app.caption)
+    assert not any("003096：已应用" in x.value for x in app.caption)
+
+
+def test_v1_applied_cycle_keeps_existing_status(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps(
+            {
+                "cycle_status": {
+                    "sentiment_status": "applied",
+                    "application": {"method_id": "old", "prediction_ids": ["1"]},
+                }
+            }
+        )
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("模拟申请已应用" in x.value for x in app.caption)
+    assert not any(x.value.startswith("逐基金申请") for x in app.caption)
+
+
+def test_v2_complete_cycle_keeps_fund_details(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps(
+            {
+                "cycle_status": {
+                    "sentiment_status": "applied",
+                    "application": {"funds": {"003096": {"status": "applied"}}},
+                }
+            }
+        )
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("模拟申请已应用" in x.value for x in app.caption)
+    assert any("003096：已应用" in x.value for x in app.caption)
 
 
 def test_advice_daily_feedback_distinguishes_lot_and_shadow(monkeypatch, tmp_path):

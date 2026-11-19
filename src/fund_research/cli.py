@@ -4,6 +4,7 @@ callback 读取 config/project.toml；status/schema 展示状态与 Pydantic 输
 fund-risk-coverage只读逐消息基金关系，复用fund_risk检查引用与范围，不写特征或账本。
 forward-cycle/refresh/apply 通过 LiveSession 读显式前向配置，分别登记基线与模拟申请、
 更新真实净值和结算、应用当前Codex已登记舆情预测；独立前向账本不混入历史研究。
+forward-apply 可显式选择单只基金，同轮清单保留方法及行情身份并支持幂等恢复。
 forward-trade-research 在现有前向账本中冻结可信交易案例并运行离线开发折，
 该入口注入只读账户访问器，禁止在预检后创建或改写账户库。
 只写案例和研究归档，不取数或提交订单；数据不足保留状态。
@@ -225,11 +226,14 @@ def forward_refresh(ctx: typer.Context, live_config: Path = Path("config/forward
 @app.command("forward-apply")
 @friendly_errors
 def forward_apply(
-    ctx: typer.Context, method_id: str, live_config: Path = Path("config/forward.json")
+    ctx: typer.Context,
+    method_id: str,
+    live_config: Path = Path("config/forward.json"),
+    fund_code: str | None = None,
 ):
-    """将已登记的完整舆情前向预测交给模拟账户。"""
+    """将完整预测或显式选定的单基金预测交给模拟账户。"""
     session = _live_session(ctx, live_config)
-    report = session.apply_sentiment(method_id)
+    report = session.apply_sentiment(method_id, fund_code=fund_code)
     output({"status": report["status"], "report": str(session.root / "report.json")})
 
 
