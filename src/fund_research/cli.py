@@ -1202,6 +1202,21 @@ def forward_paired_cases(
     output(result)
 
 
+@app.command("forward-paired-terminal")
+@friendly_errors
+def forward_paired_terminal(
+    ctx: typer.Context, protocol_id: str, live_config: Path = Path("config/forward.json")
+):
+    """核验两臂清算到账后的本金、费用和最终净收益。"""
+    from .provisional_paired_terminal_evaluation import evaluate_paired_terminal
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = evaluate_paired_terminal(session, _paired_path(session, protocol_id))
+    output(result)
+
+
 @app.command("forward-paired-liquidation-terms")
 @friendly_errors
 def forward_paired_liquidation_terms(
@@ -1595,6 +1610,139 @@ def forward_counterfactual_signals(
     output(result)
 
 
+@app.command("forward-counterfactual-evaluation-prepare")
+@friendly_errors
+def forward_counterfactual_evaluation_prepare(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """按配置和可用模型准备未来评价协议。"""
+    from .shadow_counterfactual_evaluation_defaults import (
+        load_defaults,
+        prepare_default_future_evaluation,
+    )
+
+    defaults = load_defaults(ctx.obj["root"])
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = prepare_default_future_evaluation(session, defaults=defaults)
+    output(result)
+
+
+@app.command("forward-counterfactual-evaluation-list")
+@friendly_errors
+def forward_counterfactual_evaluation_list(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """发现已登记的固定期限未来评价协议。"""
+    from .shadow_counterfactual_evaluation_defaults import discover_future_evaluation_plans
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = discover_future_evaluation_plans(session)
+    output(result)
+
+
+@app.command("forward-counterfactual-evaluation-register")
+@friendly_errors
+def forward_counterfactual_evaluation_register(
+    ctx: typer.Context, policy_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """在未来窗口开始前登记固定期限模型评价协议。"""
+    from .shadow_counterfactual_evaluation_plan import register_future_evaluation
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = register_future_evaluation(session, read_json(policy_file))
+    output(result)
+
+
+@app.command("forward-counterfactual-evaluation-plan")
+@friendly_errors
+def forward_counterfactual_evaluation_plan(
+    ctx: typer.Context, evaluation_plan_id: str, live_config: Path = Path("config/forward.json")
+):
+    """读取固定期限模型的未来评价协议。"""
+    from .shadow_counterfactual_evaluation_plan import read_future_evaluation
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = read_future_evaluation(session, evaluation_plan_id)
+    output(result)
+
+
+@app.command("forward-counterfactual-coverage")
+@friendly_errors
+def forward_counterfactual_coverage(
+    ctx: typer.Context, evaluation_plan_id: str, live_config: Path = Path("config/forward.json")
+):
+    """按预期基金开放日读取未来评价覆盖与缺失状态。"""
+    from .shadow_counterfactual_future_coverage import evaluate_expected_coverage
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = evaluate_expected_coverage(session, evaluation_plan_id=evaluation_plan_id)
+    output(result)
+
+
+@app.command("forward-counterfactual-score")
+@friendly_errors
+def forward_counterfactual_score(
+    ctx: typer.Context, evaluation_plan_id: str, live_config: Path = Path("config/forward.json")
+):
+    """按共同已结算案例比较固定期限概率与冻结基线。"""
+    from .shadow_counterfactual_future_score import evaluate_paired_future_scores
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = evaluate_paired_future_scores(session, evaluation_plan_id=evaluation_plan_id)
+    output(result)
+
+
+@app.command("forward-counterfactual-evaluation-signal")
+@friendly_errors
+def forward_counterfactual_evaluation_signal(
+    ctx: typer.Context,
+    evaluation_plan_id: str,
+    intent_id: Annotated[str, typer.Option("--intent-id")] = ...,
+    prediction_id: Annotated[str, typer.Option("--prediction-id")] = ...,
+    live_config: Path = Path("config/forward.json"),
+):
+    """按事前评价协议固定模型并记录未来信号。"""
+    from .shadow_counterfactual_evaluation_signal import record_evaluation_signal
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = record_evaluation_signal(
+            session,
+            evaluation_plan_id=evaluation_plan_id,
+            intent_id=intent_id,
+            prediction_id=prediction_id,
+        )
+    output(result)
+
+
+@app.command("forward-counterfactual-evaluation-signals")
+@friendly_errors
+def forward_counterfactual_evaluation_signals(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """读取事前评价协议绑定的未来信号。"""
+    from .shadow_counterfactual_evaluation_signal import read_evaluation_signals
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = read_evaluation_signals(session)
+    output(result)
+
+
 @app.command("forward-daily-observation")
 @friendly_errors
 def forward_daily_observation(
@@ -1801,6 +1949,7 @@ def schema(kind: str):
     from .fund_risk import FundRiskRequest
     from .paper import CashDistributionElection, CashDividend
     from .provisional_comparison_policy import ProvisionalComparisonPolicy
+    from .shadow_counterfactual_evaluation_plan import FutureEvaluationProtocol
     from .shadow_counterfactual_protocol import CounterfactualColdProtocol, CounterfactualProtocol
 
     models = {
@@ -1821,6 +1970,7 @@ def schema(kind: str):
         "provisional-comparison": ProvisionalComparisonPolicy,
         "counterfactual-protocol": CounterfactualProtocol,
         "counterfactual-cold-protocol": CounterfactualColdProtocol,
+        "counterfactual-evaluation": FutureEvaluationProtocol,
     }
     if kind not in models:
         raise ValueError(f"kind 必须是 {', '.join(models)}")

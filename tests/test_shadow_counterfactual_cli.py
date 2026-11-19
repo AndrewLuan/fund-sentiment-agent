@@ -14,7 +14,12 @@ def test_counterfactual_commands_handoff_existing_data(tmp_path, monkeypatch):
         shadow_counterfactual_audit,
         shadow_counterfactual_defaults,
         shadow_counterfactual_discovery,
+        shadow_counterfactual_evaluation_defaults,
+        shadow_counterfactual_evaluation_plan,
+        shadow_counterfactual_evaluation_signal,
         shadow_counterfactual_exit,
+        shadow_counterfactual_future_coverage,
+        shadow_counterfactual_future_score,
         shadow_counterfactual_future_signal,
         shadow_counterfactual_model_load,
         shadow_counterfactual_model_registry,
@@ -95,6 +100,39 @@ def test_counterfactual_commands_handoff_existing_data(tmp_path, monkeypatch):
         calls.append(("signals", None))
         return []
 
+    def register_evaluation(session, request):
+        calls.append(("register_evaluation", request))
+        return {"status": "registered"}
+
+    def prepare_evaluation(session, *, defaults):
+        assert defaults == "evaluation_defaults"
+        calls.append(("prepare_evaluation", defaults))
+        return {"status": "waiting"}
+
+    def list_evaluations(session):
+        calls.append(("list_evaluations", None))
+        return {"plans": []}
+
+    def read_evaluation(session, evaluation_plan_id):
+        calls.append(("evaluation_plan", evaluation_plan_id))
+        return {"status": "unknown"}
+
+    def coverage(session, **request):
+        calls.append(("coverage", request))
+        return {"status": "waiting"}
+
+    def score(session, **request):
+        calls.append(("score", request))
+        return {"status": "waiting"}
+
+    def evaluation_signal(session, **request):
+        calls.append(("evaluation_signal", request))
+        return {"status": "unknown"}
+
+    def evaluation_signals(session):
+        calls.append(("evaluation_signals", None))
+        return []
+
     monkeypatch.setattr(shadow_counterfactual_protocol, "register_plan", register)
     monkeypatch.setattr(shadow_counterfactual_defaults, "load_defaults", lambda _: "defaults")
     monkeypatch.setattr(
@@ -120,6 +158,35 @@ def test_counterfactual_commands_handoff_existing_data(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(shadow_counterfactual_future_signal, "record_future_signal", signal)
     monkeypatch.setattr(shadow_counterfactual_future_signal, "read_future_signals", signals)
+    monkeypatch.setattr(
+        shadow_counterfactual_evaluation_plan, "register_future_evaluation", register_evaluation
+    )
+    monkeypatch.setattr(
+        shadow_counterfactual_evaluation_defaults, "load_defaults", lambda _: "evaluation_defaults"
+    )
+    monkeypatch.setattr(
+        shadow_counterfactual_evaluation_defaults,
+        "prepare_default_future_evaluation",
+        prepare_evaluation,
+    )
+    monkeypatch.setattr(
+        shadow_counterfactual_evaluation_defaults,
+        "discover_future_evaluation_plans",
+        list_evaluations,
+    )
+    monkeypatch.setattr(
+        shadow_counterfactual_evaluation_plan, "read_future_evaluation", read_evaluation
+    )
+    monkeypatch.setattr(
+        shadow_counterfactual_future_coverage, "evaluate_expected_coverage", coverage
+    )
+    monkeypatch.setattr(shadow_counterfactual_future_score, "evaluate_paired_future_scores", score)
+    monkeypatch.setattr(
+        shadow_counterfactual_evaluation_signal, "record_evaluation_signal", evaluation_signal
+    )
+    monkeypatch.setattr(
+        shadow_counterfactual_evaluation_signal, "read_evaluation_signals", evaluation_signals
+    )
     commands = [
         ["forward-counterfactual-prepare"],
         ["forward-counterfactual-register", str(policy)],
@@ -167,6 +234,21 @@ def test_counterfactual_commands_handoff_existing_data(tmp_path, monkeypatch):
             "prediction",
         ],
         ["forward-counterfactual-signals"],
+        ["forward-counterfactual-evaluation-prepare"],
+        ["forward-counterfactual-evaluation-list"],
+        ["forward-counterfactual-evaluation-register", str(policy)],
+        ["forward-counterfactual-evaluation-plan", "evaluation"],
+        ["forward-counterfactual-coverage", "evaluation"],
+        ["forward-counterfactual-score", "evaluation"],
+        [
+            "forward-counterfactual-evaluation-signal",
+            "evaluation",
+            "--intent-id",
+            "intent",
+            "--prediction-id",
+            "prediction",
+        ],
+        ["forward-counterfactual-evaluation-signals"],
     ]
     for command in commands:
         result = CliRunner().invoke(app, [*command, "--live-config", str(config)])
@@ -186,6 +268,14 @@ def test_counterfactual_commands_handoff_existing_data(tmp_path, monkeypatch):
         "model_status",
         "signal",
         "signals",
+        "prepare_evaluation",
+        "list_evaluations",
+        "register_evaluation",
+        "evaluation_plan",
+        "coverage",
+        "score",
+        "evaluation_signal",
+        "evaluation_signals",
     ]
     assert calls[4][1] == {
         "plan_id": "plan",
@@ -215,6 +305,15 @@ def test_counterfactual_commands_handoff_existing_data(tmp_path, monkeypatch):
         "intent_id": "intent",
         "prediction_id": "prediction",
         "model_id": None,
+    }
+    assert calls[16][1] == {"name": "synthetic"}
+    assert calls[17][1] == "evaluation"
+    assert calls[18][1] == {"evaluation_plan_id": "evaluation"}
+    assert calls[19][1] == {"evaluation_plan_id": "evaluation"}
+    assert calls[20][1] == {
+        "evaluation_plan_id": "evaluation",
+        "intent_id": "intent",
+        "prediction_id": "prediction",
     }
 
 

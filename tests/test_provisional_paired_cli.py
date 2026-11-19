@@ -20,6 +20,7 @@ def test_paired_commands_use_controlled_path_and_existing_batch(tmp_path, monkey
         provisional_paired_live_evaluation,
         provisional_paired_lot_liquidation,
         provisional_paired_refresh,
+        provisional_paired_terminal_evaluation,
     )
 
     live, _, _ = test_live.rig.__wrapped__(tmp_path)
@@ -83,6 +84,11 @@ def test_paired_commands_use_controlled_path_and_existing_batch(tmp_path, monkey
         calls.append(("cases", paired_path))
         return {"arms": {}}
 
+    def terminal(session, paired_path):
+        assert session.root == live.root and paired_path == path
+        calls.append(("terminal", paired_path))
+        return {"status": "pending"}
+
     def read_terms(session, selected):
         assert session.root == live.root and selected == protocol_id
         calls.append(("terms", selected))
@@ -129,6 +135,9 @@ def test_paired_commands_use_controlled_path_and_existing_batch(tmp_path, monkey
     monkeypatch.setattr(provisional_paired_refresh, "refresh_paired", refresh)
     monkeypatch.setattr(provisional_paired_live_evaluation, "evaluate_saved_paired", evaluation)
     monkeypatch.setattr(provisional_paired_cases, "audit_paired_cases", cases)
+    monkeypatch.setattr(
+        provisional_paired_terminal_evaluation, "evaluate_paired_terminal", terminal
+    )
     monkeypatch.setattr(provisional_liquidation_terms, "read_liquidation_terms", read_terms)
     monkeypatch.setattr(provisional_liquidation_terms, "register_liquidation_terms", register_terms)
     monkeypatch.setattr(provisional_paired_liquidation, "liquidate_paired", liquidate)
@@ -155,6 +164,7 @@ def test_paired_commands_use_controlled_path_and_existing_batch(tmp_path, monkey
         ["forward-paired-refresh", protocol_id],
         ["forward-paired-evaluation", protocol_id],
         ["forward-paired-cases", protocol_id],
+        ["forward-paired-terminal", protocol_id],
         ["forward-paired-liquidation-terms", protocol_id],
         ["forward-paired-register-liquidation", protocol_id],
         ["forward-paired-liquidate", protocol_id],
@@ -176,6 +186,7 @@ def test_paired_commands_use_controlled_path_and_existing_batch(tmp_path, monkey
         "refresh",
         "evaluation",
         "cases",
+        "terminal",
         "terms",
         "register_terms",
         "liquidate",
@@ -183,7 +194,7 @@ def test_paired_commands_use_controlled_path_and_existing_batch(tmp_path, monkey
         "register_lots",
         "liquidate_lots",
     ]
-    assert calls[-9][1] == {"batch_id": "batch"}
+    assert calls[-10][1] == {"batch_id": "batch"}
 
 
 def test_paired_commands_reject_invalid_protocol_path(tmp_path):

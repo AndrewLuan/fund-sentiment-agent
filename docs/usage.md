@@ -1122,6 +1122,8 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 
 `forward-paired-cases` 审计两臂逐笔买入、FIFO 卖出、费用和到账，并核验订单与每日决策的关联。已结清、持有、待到账与关联未知分别显示；结果用于配对模拟研究。
 
+`forward-paired-terminal PROTOCOL_ID` 在两臂持仓、订单和已登记分红均完成后，核对现金与费用并计算清算后的各臂净收益和差额；待到账或证据不足分别保持 pending 或 unknown。该结果与窗口内权益曲线、主账户胜率分别统计。
+
 ### 固定期限共同影子场景
 
 `forward-counterfactual-prepare` 按 `config/shadow-counterfactual-defaults.json` 准备未来无模型计划；默认窗口为 180 个自然日，持有 10 个基金开放日，基金及每次模拟金额来自前向配置。使用 `schema counterfactual-protocol` 查看绑定模型的固定期限观察协议，使用 `schema counterfactual-cold-protocol` 查看无模型冷启动协议；自定义计划可在窗口开始前以 `forward-counterfactual-register policy.json` 登记，再用 `forward-counterfactual-plan PLAN_ID` 读取事前证明。`forward-counterfactual-list` 展示协议窗口、场景和待推进状态。对符合协议的准时 NAV 买入预测，使用 `forward-counterfactual-create PLAN_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID` 建立独立场景；绑定模型的协议可通过 `--signal-id` 记录已有收益信号，信号缺失的预测也可纳入。每次净值刷新后，`forward-counterfactual-refresh SCENARIO_KEY --redemption-status 状态` 使用最近的已保存批次推进买入、固定期限退出、确认及到账；状态可为 `open`、`closed` 或 `unknown`，需依据实际公告记录。
@@ -1129,6 +1131,8 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 `forward-counterfactual-audit SCENARIO_KEY` 检查影子场景的净值来源、成交、费用、剩余份额和资金，并将按期到账后的暂定净利作为固定期限观察结果。`forward-counterfactual-archive SCENARIO_KEY` 保存审计版本及实际写后确认；中断留下未确认版本时，可用 `--fresh-review` 重新审计并记录新的实际确认时间。`forward-counterfactual-cases --training-cutoff 带时区的时间` 读取严格早于该截止时间确认、当前仍可核对的正负案例；`forward-counterfactual-research PLAN_ID --training-cutoff 时间` 进行本地候选开发评价。将评价保存后，可通过 `forward-counterfactual-publish 评价文件 --plan-id PLAN_ID --training-cutoff 时间` 复核并登记符合冻结门槛的候选，以 `forward-counterfactual-model-status MODEL_ID` 检查其状态。场景的固定期限净盈利与现有模型预测的主账户最终净盈利是两个不同目标；独立未来验证和自动晋升仍在开发。
 
 `forward-counterfactual-signal PLAN_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID` 记录独立未来观察机会；可选 `--model-id MODEL_ID` 生成固定期限收益概率。`forward-counterfactual-signals` 列出机会、准时状态及失败原因。当前信号的模型选择时间尚未认证，结果用于研究；未来评价需另行固定模型选择和评价窗口。
+
+`forward-counterfactual-evaluation-prepare` 按 `config/shadow-counterfactual-evaluation-defaults.json` 为可用固定期限模型准备未来评价，`forward-counterfactual-evaluation-list` 列出已有窗口。也可用 `schema counterfactual-evaluation` 查看协议，按需通过 `forward-counterfactual-evaluation-register policy.json` 在开始前固定模型、计划和基线。`forward-counterfactual-evaluation-plan ID` 读取协议，`forward-counterfactual-coverage ID` 展示基金和开放日的预期窗口及逐层覆盖；`forward-counterfactual-evaluation-signal ID --intent-id INTENT_ID --prediction-id PREDICTION_ID` 记录事前协议绑定的信号。`forward-counterfactual-score ID` 对可核验的相同信号和到账案例计算日期等权评分；事前绑定信号结果位于 `signal_versions.v2`，覆盖缺口及来源状态单列。当前评价属于暂定研究结果，策略推广仍在开发。
 
 ```bash
 uv run fund-research forward-signal-supervision --account frequency --account sentiment

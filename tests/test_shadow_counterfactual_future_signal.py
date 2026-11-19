@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import numpy as np
 import pytest
+import test_context_adjustment
 from test_provisional_candidate_selection import completed_run as completed_run
 from test_shadow_counterfactual_scenario import cold_setup as cold_setup
 from test_shadow_counterfactual_training import POLICY, samples
@@ -15,6 +16,7 @@ from fund_research import sentiment_forecast_intent as forecasts
 from fund_research import shadow_counterfactual_future_signal as future
 from fund_research import shadow_counterfactual_model_registry as models
 from fund_research import shadow_counterfactual_training as training
+from fund_research.models import EvidenceInput, ForecastInput
 
 
 def _args(cold_setup, model_id=None):
@@ -137,6 +139,83 @@ def test_fixed_target_signal_has_timely_observation_and_date_weighted_baseline(
     assert future.read_future_signals(live)[0]["status"] == "predicted"
 
 
+@pytest.fixture
+def baseline_sources(tmp_path):
+    from types import SimpleNamespace
+
+    ledger, snapshot, original_base, _, base_method, candidate, clock = (
+        test_context_adjustment.setup.__wrapped__(tmp_path)
+    )
+    base_method = ledger.add_method(
+        name=base_method.name,
+        hypothesis="synthetic evidence-bearing baseline",
+        files=base_method.files,
+    )
+    baseline_evidence = [
+        ledger.add_evidence(
+            EvidenceInput(
+                url="https://example.org/shared-baseline",
+                content=f"independent original {index}",
+                query="synthetic",
+                observed_at=clock[0],
+            )
+        )
+        for index in range(2)
+    ]
+    request = original_base.model_dump(include=set(ForecastInput.model_fields))
+    request.update(
+        method_id=base_method.method_id,
+        evidence_ids=[item.evidence_id for item in baseline_evidence],
+    )
+    baseline = ledger.add_forecast(ForecastInput.model_validate(request), snapshot=snapshot)
+    request = candidate(
+        context_adjustment={
+            "baseline_prediction_id": baseline.prediction_id,
+            "delta": 0.05,
+            "support": "directional",
+        }
+    )
+    prediction = ledger.add_forecast(request, snapshot=snapshot)
+    evidence = ledger.records("evidence")
+    direct = [row for row in evidence if row["evidence_id"] in prediction.evidence_ids]
+    bundle = {"material": {"evidence": direct}}
+    training_rows = [{"source_urls": ["https://example.org/shared-baseline"]}]
+    return SimpleNamespace(ledger=ledger), prediction, bundle, training_rows, baseline, evidence
+
+
+def test_baseline_evidence_overlap_is_reported_without_changing_model_input(baseline_sources):
+    session, prediction, bundle, rows, baseline, original_evidence = baseline_sources
+    result = future._source_dependencies(session, prediction.model_dump(mode="json"), bundle, rows)
+    assert result["source_status"] == "verified_local_dependencies"
+    assert result["overlap_source_urls"] == ["https://example.org/shared-baseline"]
+    assert len(baseline.evidence_ids) == 2
+    assert session.ledger.records("evidence") == original_evidence
+    features = future.trade_learning.project_prediction_features(
+        prediction.model_dump(mode="json"), bundle["material"]["evidence"]
+    )
+    assert [item["evidence_id"] for item in features["evidence"]] == prediction.evidence_ids
+
+
+@pytest.mark.parametrize("damage", ["missing_baseline", "invalid_baseline_url"])
+def test_missing_baseline_proof_or_url_keeps_source_unknown(baseline_sources, monkeypatch, damage):
+    session, prediction, bundle, rows, baseline, _ = baseline_sources
+    original = session.ledger._read
+
+    def altered(name):
+        result = deepcopy(original(name))
+        if name == "predictions" and damage == "missing_baseline":
+            result = [row for row in result if row["prediction_id"] != baseline.prediction_id]
+        if name == "evidence" and damage == "invalid_baseline_url":
+            next(row for row in result if row["evidence_id"] == baseline.evidence_ids[0])["url"] = (
+                "invalid-url"
+            )
+        return result
+
+    monkeypatch.setattr(session.ledger, "_read", altered)
+    result = future._source_dependencies(session, prediction.model_dump(mode="json"), bundle, rows)
+    assert result == {"source_status": "unknown", "source_urls": None, "overlap_source_urls": None}
+
+
 def test_late_attempt_is_recorded_without_prediction(cold_setup, available):
     live, clock, _, _, _, prediction = cold_setup
     clock[0] = prediction.deadline + timedelta(minutes=1)
@@ -157,6 +236,59 @@ def test_interrupted_completion_never_becomes_predicted(cold_setup, available, m
     monkeypatch.setattr(live.ledger, "_append", interrupt)
     with pytest.raises(OSError, match="synthetic interruption"):
         future.record_future_signal(live, **_args(cold_setup, available[0]))
+    result = future.read_future_signals(live)[0]
+    assert result["status"] == "unknown" and result["result"] is None
+
+
+def test_completion_sync_failure_preserves_unknown(cold_setup, available, monkeypatch):
+    live, *_ = cold_setup
+    original = future.registry._sync
+
+    def interrupted(ledger, name, check):
+        if name == future._COMPLETIONS:
+            raise OSError("synthetic completion sync failure")
+        return original(ledger, name, check)
+
+    monkeypatch.setattr(future.registry, "_sync", interrupted)
+    with pytest.raises(OSError, match="synthetic completion sync failure"):
+        future.record_future_signal(live, **_args(cold_setup, available[0]))
+    assert live.ledger._read(future._COMPLETIONS)
+    assert live.ledger._read(future._COMPLETION_OBSERVATIONS) == []
+    monkeypatch.setattr(future.registry, "_sync", original)
+    result = future.read_future_signals(live)[0]
+    assert result["status"] == "unknown" and result["result"] is None
+    assert (
+        future.record_future_signal(live, **_args(cold_setup, available[0]))["status"] == "unknown"
+    )
+
+
+def test_completion_sync_crosses_deadline_preserves_unknown(cold_setup, available, monkeypatch):
+    live, clock, _, _, _, prediction = cold_setup
+    original = future.registry._sync
+
+    def cross(ledger, name, check):
+        original(ledger, name, check)
+        if name == future._COMPLETIONS:
+            clock[0] = prediction.deadline + timedelta(microseconds=1)
+
+    monkeypatch.setattr(future.registry, "_sync", cross)
+    result = future.record_future_signal(live, **_args(cold_setup, available[0]))
+    assert result["status"] == "unknown" and result["result"] is None
+    assert live.ledger._read(future._COMPLETION_OBSERVATIONS) == []
+    monkeypatch.setattr(future.registry, "_sync", original)
+    assert future.read_future_signals(live)[0]["status"] == "unknown"
+    assert (
+        future.record_future_signal(live, **_args(cold_setup, available[0]))["status"] == "unknown"
+    )
+
+
+def test_old_signal_without_completion_observation_is_unknown(cold_setup, available):
+    live, *_ = cold_setup
+    assert (
+        future.record_future_signal(live, **_args(cold_setup, available[0]))["status"]
+        == "predicted"
+    )
+    (live.ledger.root / f"{future._COMPLETION_OBSERVATIONS}.jsonl").unlink()
     result = future.read_future_signals(live)[0]
     assert result["status"] == "unknown" and result["result"] is None
 
