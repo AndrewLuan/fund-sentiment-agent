@@ -1,6 +1,8 @@
 # 功能概述：在事前清算条款生效后，为受控配对账户提交到期赎回订单。
 # 主要职责：liquidate_paired 检查协议、条款回执和账户绑定，按基金及臂等待既有
 # 订单和可赎回份额，在同一事务内保存清算证明与模拟卖单；_proofs 核验历史证明。
+# 多批份额按足够精度合计，并预演现有 28 位 FIFO 份额运算；存在舍入则保留待处理，
+# 已到账订单仍有份额时报告残余持仓。旧订单及其 FIFO 金额和费用口径保持不变。
 # 代码库关系：复用 provisional_liquidation_terms、受控绑定、配对数据库事务、
 # PaperStore 订单及基金日历；后续成交、确认、到账由 provisional_paired_refresh 推进。
 # 输入输出与副作用：接收 LiveSession 和已有配对库；仅在条款窗口结束后创建模拟
@@ -9,7 +11,7 @@
 
 import json
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -20,7 +22,7 @@ from . import provisional_paired_refresh as refresh
 from . import provisional_paired_store as paired
 from . import provisional_trade_cases as cases
 from .paired_portfolio_protocol import _digest
-from .paper import FundRules, PaperStore, _instant, _offset
+from .paper import ALLOCATION_CONTEXT, FundRules, PaperStore, _instant, _offset
 
 _TABLE = "paired_liquidation_orders"
 _SCHEMA = "provisional_paired_liquidation_order_v1"
@@ -131,7 +133,7 @@ def _proofs(db, view, protocol_id, event, receipt, now):
 
 
 def _units(state, code, now):
-    units, available = Decimal(0), Decimal(0)
+    lots, available_lots = [], []
     for lot in state["lots"]:
         if lot["fund_code"] != code:
             continue
@@ -141,10 +143,30 @@ def _units(state, code, now):
                 raise ValueError("invalid liquidation lot units")
         except (InvalidOperation, TypeError) as exc:
             raise ValueError("invalid liquidation lot units") from exc
-        units += value
+        lots.append(value)
         if date.fromisoformat(lot.get("available_date", lot["confirm_date"])) <= now:
-            available += value
-    return units, available
+            available_lots.append(value)
+    precision = max(
+        28, sum(len(value.as_tuple().digits) + abs(value.as_tuple().exponent) for value in lots) + 5
+    )
+    with localcontext() as exact:
+        exact.prec = precision
+        units = sum(lots, Decimal(0))
+        available = sum(available_lots, Decimal(0))
+        with localcontext(ALLOCATION_CONTEXT):
+            engine_available = sum(available_lots, Decimal(0))
+        safe = engine_available == available
+        remaining = units
+        for value in lots:
+            take = min(value, remaining)
+            expected = remaining - take
+            with localcontext(ALLOCATION_CONTEXT):
+                actual = remaining - take
+                lot_remaining = value - take
+            if actual != expected or lot_remaining != value - take:
+                safe = False
+            remaining = expected
+    return units, available, safe
 
 
 def liquidate_paired(session, path, *, protocol_id, redemption_status=None):
@@ -196,18 +218,34 @@ def liquidate_paired(session, path, *, protocol_id, redemption_status=None):
                     state = states[arm]
                     old = existing.get((code, arm))
                     if old:
-                        results[code][arm] = {"status": old["order"]["status"], **old}
+                        units, _, _ = _units(state, code, local_day)
+                        if old["order"]["status"] == "paid" and units > 0:
+                            results[code][arm] = {
+                                "status": "pending",
+                                "reason": "residual_position",
+                                "remaining_units": str(units),
+                                **old,
+                            }
+                        else:
+                            results[code][arm] = {"status": old["order"]["status"], **old}
                         continue
                     orders = [o for o in state["orders"] if o["fund_code"] == code]
                     if any(o["status"] not in ("confirmed", "paid") for o in orders):
                         results[code][arm] = {"status": "pending", "reason": "existing_order"}
                         continue
-                    units, available = _units(state, code, local_day)
+                    units, available, precise = _units(state, code, local_day)
                     if units == 0:
                         results[code][arm] = {"status": "no_position"}
                         continue
                     if available != units:
                         results[code][arm] = {"status": "pending", "reason": "units_unavailable"}
+                        continue
+                    if not precise:
+                        results[code][arm] = {
+                            "status": "pending",
+                            "reason": "precision_unavailable",
+                            "remaining_units": str(units),
+                        }
                         continue
                     declared = statuses.get(code)
                     if not rules.redemption_allowed or declared in ("closed", "unknown"):

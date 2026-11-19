@@ -25,6 +25,8 @@
 
 每次刷新后立即用 `forward-paired-list` 查找已建立的协议，对活动窗口及仍有待处理订单、持仓或分红的到期协议执行 `forward-paired-refresh PROTOCOL_ID`，复用本轮 `report.json` 保存的相同净值批次，再运行 `forward-paired-evaluation PROTOCOL_ID` 和 `forward-paired-cases PROTOCOL_ID` 并保存输出。逐基金净值未发布时对应观察保持待定；协议到期后的已有订单继续结算，评价窗口按冻结协议固定。配置停用时仍可推进已有配对订单。配对比较收益与主账户胜率分别统计。
 
+对到期且仍有持仓的协议，先用 `forward-paired-liquidation-terms PROTOCOL_ID` 核对已冻结清算条款，并依据实际取得的基金公告逐基金准备赎回状态 JSON：可核验开放记为 `open`，暂停记为 `closed`，尚无法核验记为 `unknown`。对条款状态为 `ready` 的协议执行 `forward-paired-liquidate PROTOCOL_ID --redemption-status-file 状态文件`；保留实际调用时刻、公告来源和输出。成交、确认及到账由后续净值刷新推进。基金状态未知、可用份额不足或精度不支持时保持待处理；历史 `legacy` 协议保留原有持仓及订单记录。
+
 刷新后由一个运行子会话执行 `.venv/bin/fund-research forward-provisional-alert-refresh --live-config config/forward.json` 并读取 `pending_events`。首次达到至少 20 笔已完成买卖且到账、扣模拟费用后盈利笔数超过一半时，运行子会话向开发协调者返回暂定胜率及样本数；历史交易结果修订时关联原事件返回更正。协调者向用户输出结果，并说明模拟账本口径及返回的来源、公司行为等未核验状态。协调者输出后，由运行子会话执行 `.venv/bin/fund-research forward-provisional-alert-ack EVENT_ID --live-config config/forward.json`，记录调用方已处理；用户实际送达状态以投递渠道回执为准。没有待处理事件时保持安静。审计失败时报告错误并保留待处理事件。
 
 官方日频净值更新后，分别看次日方向与 Brier 分数、相同日期的候选/频率对照、扣模拟费用后的账户收益。晚间申请使用未来开放日未知净值成交，买入之前的那一段涨跌不能算收益。少量正负案例只提出改进假设；新提示词/特征/非 LLM 模型另存方法，不能回写历史或直接宣称有效。只用已结算且早于当前预测的资料研究改进。
@@ -37,7 +39,7 @@
 
 选择结果为非基线候选时，运行 `.venv/bin/fund-research forward-provisional-publish --run-id RUN_ID --live-config config/forward.json` 登记暂定模型，并保存返回的模型身份。使用 `.venv/bin/fund-research forward-provisional-model-status MODEL_ID --live-config config/forward.json` 检查训练案例和模型状态。模型预测目标是模拟买入最终净盈利，未来观察和买卖规则分别评估。
 
-随后运行 `forward-paired-prepare --live-config config/forward.json`：它按当前工程配置、可用模型和已登记的唯一方法准备未来配对协议。返回 `waiting` 时记录原因并在后续刷新后重试；已创建的窗口沿用原模型。比较准备只初始化独立模拟账户，逐日动作从协议窗口开始后执行。
+随后运行 `forward-paired-prepare --live-config config/forward.json`：它按当前工程配置、可用模型和已登记的唯一方法准备未来配对协议，并为新协议事前固定清算计划和条款。返回 `waiting` 时记录原因并在后续刷新后重试；已创建的窗口沿用原模型。读取 `liquidation` 状态：历史 `legacy` 协议按原记录维护，自动清算使用具有事前回执的条款。比较准备初始化独立模拟账户，逐日动作从协议窗口开始后执行。
 
 配置中的申购/赎回费和确认/到账周期是有来源与假设的模拟口径；非销售渠道回执。初始本金、名单和交易规则随账户初始化冻结，已有账户改变这些设置会报错。变更需要有记录的迁移或新账户实验，不能删除数据库以隐藏旧收益。已选择并登记的现金分红由刷新推进；再投资、份额拆分及渠道舍入仍未处理，收益始终标为暂定。
 

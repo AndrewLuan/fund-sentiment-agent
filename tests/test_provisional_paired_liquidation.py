@@ -6,6 +6,7 @@
 import socket
 import sqlite3
 from datetime import datetime
+from decimal import localcontext
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -20,7 +21,7 @@ from fund_research import provisional_liquidation_terms as terms
 from fund_research import provisional_paired_liquidation as liquidation
 from fund_research import provisional_paired_refresh as refresh
 from fund_research import provisional_paired_store as paired
-from fund_research.paper import PaperStore
+from fund_research.paper import ALLOCATION_CONTEXT, PaperStore
 
 
 @pytest.fixture(autouse=True)
@@ -164,3 +165,55 @@ def test_missing_proof_cannot_be_recreated(configured):
     with pytest.raises(ValueError, match="proof missing"):
         liquidation.liquidate_paired(live, path, protocol_id=protocol_id)
     assert paired.inspect(path, clock=live.clock)["accounts"] == before
+
+
+def test_multiple_lots_with_unrepresentable_total_wait_safely(configured, monkeypatch):
+    live, clock, path, protocol_id = configured
+    code = _buy(configured)
+    refresh.refresh_paired(live, path, _capture(configured, "2026-05-19"))
+    refresh.refresh_paired(live, path, _capture(configured, "2026-05-20"))
+    for state in paired.inspect(path, clock=live.clock)["accounts"].values():
+        PaperStore(path, clock=live.clock).submit_order(
+            state["account_id"],
+            "second-" + state["policy"]["arm"],
+            code,
+            "buy",
+            "2026-05-21",
+            live.funds[code].rules,
+            amount="1000",
+        )
+    refresh.refresh_paired(live, path, _capture(configured, "2026-05-21"))
+    refresh.refresh_paired(live, path, _capture(configured, "2026-05-22"))
+    _time(clock, "2026-05-25")
+    before = paired.inspect(path, clock=live.clock)["accounts"]
+    result = liquidation.liquidate_paired(live, path, protocol_id=protocol_id)
+    assert result["created_orders"] == 0
+    assert all(item["reason"] == "precision_unavailable" for item in result["funds"][code].values())
+    assert all(
+        item["remaining_units"] == "1612.9032258064516129032258064"
+        for item in result["funds"][code].values()
+    )
+    assert paired.inspect(path, clock=live.clock)["accounts"] == before
+
+    # Reproduce an order created by the earlier 28-digit implementation.
+    original = liquidation._units
+
+    def legacy_units(*args):
+        units, available, _ = original(*args)
+        with localcontext(ALLOCATION_CONTEXT):
+            return +units, +available, True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(liquidation, "_units", legacy_units)
+        assert (
+            liquidation.liquidate_paired(live, path, protocol_id=protocol_id)["created_orders"] == 2
+        )
+    refresh.refresh_paired(live, path, _capture(configured, "2026-05-26"))
+    refresh.refresh_paired(live, path, _capture(configured, "2026-05-27"))
+    refresh.refresh_paired(live, path, _capture(configured, "2026-05-28"))
+    result = liquidation.liquidate_paired(live, path, protocol_id=protocol_id)
+    assert result["created_orders"] == 0
+    for item in result["funds"][code].values():
+        assert item["status"] == "pending" and item["reason"] == "residual_position"
+        assert item["remaining_units"] == "4E-25"
+        assert item["order"]["status"] == "paid"

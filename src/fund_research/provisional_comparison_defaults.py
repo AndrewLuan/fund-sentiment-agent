@@ -4,6 +4,9 @@ ComparisonDefaults 定义可调整的窗口、方法文件及风险参数；
 prepare_default_comparison 读取已登记的方法和开发候选模型，复用现有协议登记、
 账户初始化和写后凭证。基金规则、资金及买卖阈值来自 LiveSession；样本阈值来自
 开发选择策略，预算按分和基金代码确定性分配。方法文件与登记快照须逐字一致。
+新协议在账户初始化前登记独立清算交接计划及观察，再固定清算条款；旧协议仅
+读取已有条款。缺少计划且尚未绑定账户时等待，避免将中断的新协议当作旧协议。
+中断恢复使用真实时钟，计划或条款未及时固定时保留失败状态。
 周期锁和账本锁覆盖查找与初始化，同基金范围已有自动窗口时保留其协议；
 配置变化须等待该窗口结束后再建立新的协议。
 没有合格模型或唯一方法时返回 waiting；持久化或账本损坏等异常继续向调用者报告。
@@ -18,7 +21,9 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, model_validator
 
+from . import provisional_auto_liquidation_plan as auto_liquidation
 from . import provisional_comparison_registry as registry
+from . import provisional_liquidation_terms as liquidation
 from . import provisional_model_registry as models
 from . import provisional_paired_control as control
 from . import trade_candidate_selection as selection
@@ -153,6 +158,64 @@ def _start(session, now, defaults):
     raise ValueError("no common future fund session available")
 
 
+def _complete(session, event, *, reused, handoff):
+    """只按已保存的事前计划完成账户与条款交接。"""
+    protocol_id = event["protocol_id"]
+    policy = event["identity"]["policy"]
+    now = _instant(session.clock())
+    if handoff is not None and handoff["receipt"] is None:
+        if now >= _instant(policy["start_at"]):
+            return {
+                "status": "waiting",
+                "reason": "liquidation_plan_observation_expired",
+                "protocol_id": protocol_id,
+            }
+        handoff = auto_liquidation.observe_plan(session, protocol_id)
+    control_plans, _, bindings = control._records(session.ledger, _instant(session.clock()))
+    related = [p for p in control_plans.values() if p["identity"]["protocol_id"] == protocol_id]
+    bound = any(p["plan_id"] in bindings for p in related)
+    if handoff is None and not bound:
+        return {
+            "status": "waiting",
+            "reason": "liquidation_plan_unavailable",
+            "protocol_id": protocol_id,
+        }
+    if not bound and _instant(session.clock()) >= _instant(policy["start_at"]):
+        return {
+            "status": "waiting",
+            "reason": "comparison_initialization_expired",
+            "protocol_id": protocol_id,
+        }
+    result = control.initialize_comparison(session, policy)
+    if handoff is not None:
+        if _instant(handoff["receipt"]["observed_at"]) >= _instant(result["plan"]["recorded_at"]):
+            raise ValueError(
+                "automatic liquidation plan observation must precede account control plan"
+            )
+        current = liquidation.read_liquidation_terms(session, protocol_id)
+        if current["status"] != "ready" and _instant(session.clock()) >= _instant(
+            policy["start_at"]
+        ):
+            return {
+                "status": "waiting",
+                "reason": "liquidation_terms_expired",
+                "protocol_id": protocol_id,
+                "comparison": result,
+                "liquidation": current,
+            }
+        current = liquidation.register_liquidation_terms(
+            session, protocol_id, handoff["plan"]["identity"]["terms"]
+        )
+    else:
+        current = liquidation.read_liquidation_terms(session, protocol_id)
+    return {
+        "status": result["status"],
+        "reused": reused,
+        "comparison": result,
+        "liquidation": current,
+    }
+
+
 def prepare_default_comparison(session, *, project_root, defaults, selection_policy):
     """准备或重用本机暂定配对账户；返回 ready、waiting 及其依据。"""
     defaults = ComparisonDefaults.model_validate(defaults)
@@ -181,7 +244,8 @@ def prepare_default_comparison(session, *, project_root, defaults, selection_pol
         }
         name = _PREFIX + _digest(spec)
         events, _ = registry._records(session.ledger, now)
-        plans, _, bindings = control._records(session.ledger, now)
+        auto_liquidation._records(session, now)
+        control._records(session.ledger, now)
         active, conflicts = [], []
         for event in events.values():
             policy = event["identity"]["policy"]
@@ -191,14 +255,7 @@ def prepare_default_comparison(session, *, project_root, defaults, selection_pol
                 or now.astimezone(_ZONE).date() > datetime.fromisoformat(policy["end_date"]).date()
             ):
                 continue
-            related = [
-                plan
-                for plan in plans.values()
-                if plan["identity"]["protocol_id"] == event["protocol_id"]
-            ]
-            bound = any(plan["plan_id"] in bindings for plan in related)
-            if now < _instant(policy["start_at"]) or bound:
-                (active if policy["policy_name"] == name else conflicts).append(event)
+            (active if policy["policy_name"] == name else conflicts).append(event)
         if conflicts:
             return {
                 "status": "waiting",
@@ -222,8 +279,8 @@ def prepare_default_comparison(session, *, project_root, defaults, selection_pol
                         "detail": current[key],
                         "protocol_id": active[0]["protocol_id"],
                     }
-            result = control.initialize_comparison(session, active[0]["identity"]["policy"])
-            return {"status": result["status"], "reused": True, "comparison": result}
+            handoff = auto_liquidation.read_plan(session, active[0]["protocol_id"])
+            return _complete(session, active[0], reused=True, handoff=handoff)
         model = _model(session, selection_policy, now)
         if model is None:
             return {"status": "waiting", "reason": "eligible_provisional_model_unavailable"}
@@ -255,8 +312,12 @@ def prepare_default_comparison(session, *, project_root, defaults, selection_pol
             min_brier_improvement=float(selection_policy["min_brier_improvement"]),
             max_single_loss=defaults.max_single_loss,
         )
-        result = control.initialize_comparison(session, protocol.model_dump(mode="json"))
-        return {"status": result["status"], "reused": False, "comparison": result}
+        registered = registry.register(session, protocol.model_dump(mode="json"))
+        handoff = (
+            auto_liquidation.create_plan(session, registered) if registered["created"] else None
+        )
+        events, _ = registry._records(session.ledger, _instant(session.clock()))
+        return _complete(session, events[registered["protocol_id"]], reused=False, handoff=handoff)
 
 
 def load_defaults(project_root):

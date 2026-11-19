@@ -1116,7 +1116,7 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 
 `forward-paired-list` 展示已登记协议、窗口、账户绑定和待结算状态；自定义协议可通过 `forward-paired-initialize` 在窗口开始前登记。逐基金按协议中的代码顺序申请；汇合后资料缺失的基金可用 `forward-paired-skip PROTOCOL_ID FUND_CODE TARGET_DATE REASON` 固定跳过原因。收益信号缺失或模型不可用时省略 `--signal-id`，比较臂回退 NAV 动作。已冻结的动作在申请前因依赖失效或截止而无法执行时，`forward-paired-abandon PROTOCOL_ID DECISION_ID` 保留原动作和原因，并让后续基金继续处理。刷新命令使用最近一次 `forward-refresh` 报告保存的已有净值批次；两臂和共同批次在同一事务推进。评价命令读取已保存批次，计算两臂权益、收益和回撤；缺少有效观察时保留未知状态。双臂属于独立模拟账户，主账户交易胜率保持独立。
 
-到期清算条款可在协议开始前通过 `forward-paired-register-liquidation PROTOCOL_ID` 固定；`forward-paired-liquidation-terms PROTOCOL_ID` 显示条款状态。到期后 `forward-paired-liquidate PROTOCOL_ID` 按条款提交独立模拟赎回，后续刷新推进成交和到账。可用 `--redemption-status-file` 提供逐基金 `open`、`closed` 或 `unknown` 状态；未提供时按协议冻结的模拟规则处理，须在运行记录中说明公告核验情况。无条款的历史协议保留 `legacy`。自动协调和清算后的最终比较仍在开发，准备和发现命令用于离线验证及已登记协议的维护。
+新自动协议会在窗口开始前登记清算计划和条款；自定义协议可通过 `forward-paired-register-liquidation PROTOCOL_ID` 固定条款，`forward-paired-liquidation-terms PROTOCOL_ID` 显示状态。到期后 `forward-paired-liquidate PROTOCOL_ID` 按条款提交独立模拟赎回，后续刷新推进成交和到账。可用 `--redemption-status-file` 提供逐基金 `open`、`closed` 或 `unknown` 状态；未提供时按协议冻结的模拟规则处理，须在运行记录中说明公告核验情况。无条款的历史协议保留 `legacy`。清算后的最终比较仍在开发，准备和发现命令用于离线验证及已登记协议的维护。
 
 `forward-paired-cases` 审计两臂逐笔买入、FIFO 卖出、费用和到账，并核验订单与每日决策的关联。已结清、持有、待到账与关联未知分别显示；结果用于配对模拟研究。
 
