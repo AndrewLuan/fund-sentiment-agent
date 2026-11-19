@@ -16,10 +16,14 @@
 6. 依据已冻结的舆情方法逐基金判断。当前 `codex_context_bounded_adjustment` 方法同时登记 `config/forward-sentiment-method.md`、`config/context-adjustment-policy.json` 和 `src/fund_research/context_adjustment.py` 全文；旧方法记录继续留存，新预测引用这次完整登记的身份。每条填写 `context_adjustment.baseline_prediction_id/delta/support`，基线 ID 取第 4 步周期的同基金频率预测。方向支持不足时填 `support="insufficient"`、`delta=0`；最终概率复用 `adjusted_probability` 的策略截断，理由说明原文与调整依据。登记方法及证据后，准备输入请求，先执行 `.venv/bin/fund-research forward-collection-preflight DISPATCH_ID input.json --live-config config/forward.json`，检查逐条来源与截止；直接资料显式声明。再按[逐基金登记说明](../../../../docs/usage.md#逐基金登记舆情预测)依次执行 `forward-sentiment-input`、`forward-sentiment-intent` 和 `forward-sentiment-predict`。先选定带时区的信息截止时间，留足完成输入与意图冻结的时间；实际时钟到达该时间后登记预测，并留足申请时间。请求引用本轮周期 ID、行情快照 SHA256、目标及基础日期、deadline 和实际证据，mode=forward。材料或时间不足时记录缺失；已登记预测及同轮成功部分保留。
    对已完成的输入包执行 `.venv/bin/fund-research forward-collection-input-audit DISPATCH_ID BUNDLE_ID --live-config config/forward.json`，记录逐条证据与采集的关联；直接资料使用显式 `--direct-evidence`。如果已有暂定模型，运行 `.venv/bin/fund-research forward-provisional-models --live-config config/forward.json`，选取在本轮信息截止前已登记且状态为 `available` 的最新模型；用本基金的模型 ID、意图 ID 和预测 ID 调用 `.venv/bin/fund-research forward-provisional-profit-signal` 保存独立收益信号。信号不改变当轮净值涨跌预测；模型缺失、时序不符或时间不足时记录状态并继续处理已完成的其他基金。
 7. 每只基金的舆情预测登记完成后，在截止前执行 `.venv/bin/fund-research forward-apply METHOD_ID --fund-code 003096`，基金代码按实际预测替换。单基金申请固定预测、概率、动作及账户门限；其他基金可在同一方法下分别申请。也可在三只预测齐备后沿用不带 `--fund-code` 的全量入口；同一目标日采用一种申请方式和一个方法。重复执行复用已核验的建议与订单；截止后只恢复既有申请的结果。账户在无交易信号时持有现金或原持仓，这是正常决策。核对 `applications/目标日.json`、`report.json` 和订单状态后才报告成功。
+8. 用 `forward-paired-list` 查找账户绑定有效且窗口为 `active` 的协议，确认当轮目标净值日不晚于协议 `end_date`，并核对协议绑定的 NAV 方法和模型；当模型可用且有时间时，为该模型生成对应收益信号。按协议冻结的基金代码顺序执行 `forward-paired-action PROTOCOL_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID`，取得决策 ID 后执行 `forward-paired-apply PROTOCOL_ID DECISION_ID`。有该协议绑定模型的可用收益信号时传入 `--signal-id`；缺失信号时比较臂沿用净值预测动作。采集汇合后资料缺失的基金按顺序使用 `forward-paired-skip PROTOCOL_ID FUND_CODE TARGET_DATE REASON` 固定原因，再执行其决策；截止后保留已有结果和缺失记录。比较账户的交易与主账户分别保存。
+   已冻结动作因依赖失效或过期而无法申请时，执行 `forward-paired-abandon PROTOCOL_ID DECISION_ID` 固定终态，再处理顺序中的下一只基金。已执行动作继续按原结果恢复，错误和未完成状态均保留。
 
 ## 净值更新与复盘
 
 08:30 / 22:30 执行 `.venv/bin/fund-research forward-refresh`。它只取得真实数据并推进已存在的订单、结算和报告，不产生新订单。逐基金核对本轮采集状态、净值日期、版本交接和错误：成功基金可继续结算，失败基金保持未知，受影响持仓不计算总权益，本批暂停权益曲线。全部取数失败时，已有成交的确认、到账及已登记分红仍按模拟规则推进，命令保留错误。原完整行情快照继续留存；已保存批次及其观察时间可供审阅，账户推进中断后的新一轮刷新重新采集。刷新不代表所有订单已成交。
+
+每次刷新后立即用 `forward-paired-list` 查找已建立的协议，对活动窗口及仍有待处理订单、持仓或分红的到期协议执行 `forward-paired-refresh PROTOCOL_ID`，复用本轮 `report.json` 保存的相同净值批次，再运行 `forward-paired-evaluation PROTOCOL_ID` 和 `forward-paired-cases PROTOCOL_ID` 并保存输出。逐基金净值未发布时对应观察保持待定；协议到期后的已有订单继续结算，评价窗口按冻结协议固定。配置停用时仍可推进已有配对订单。配对比较收益与主账户胜率分别统计。
 
 刷新后由一个运行子会话执行 `.venv/bin/fund-research forward-provisional-alert-refresh --live-config config/forward.json` 并读取 `pending_events`。首次达到至少 20 笔已完成买卖且到账、扣模拟费用后盈利笔数超过一半时，运行子会话向开发协调者返回暂定胜率及样本数；历史交易结果修订时关联原事件返回更正。协调者向用户输出结果，并说明模拟账本口径及返回的来源、公司行为等未核验状态。协调者输出后，由运行子会话执行 `.venv/bin/fund-research forward-provisional-alert-ack EVENT_ID --live-config config/forward.json`，记录调用方已处理；用户实际送达状态以投递渠道回执为准。没有待处理事件时保持安静。审计失败时报告错误并保留待处理事件。
 
@@ -32,6 +36,8 @@
 运行 `.venv/bin/fund-research forward-provisional-future-evaluation --live-config config/forward.json`，将已结清模拟交易上的未来收益信号与冻结频率基线按相同案例比较，并保存输出。持有、待到账和未知案例继续保留，评价结果与主账户 20 笔提醒分别统计。
 
 选择结果为非基线候选时，运行 `.venv/bin/fund-research forward-provisional-publish --run-id RUN_ID --live-config config/forward.json` 登记暂定模型，并保存返回的模型身份。使用 `.venv/bin/fund-research forward-provisional-model-status MODEL_ID --live-config config/forward.json` 检查训练案例和模型状态。模型预测目标是模拟买入最终净盈利，未来观察和买卖规则分别评估。
+
+随后运行 `forward-paired-prepare --live-config config/forward.json`：它按当前工程配置、可用模型和已登记的唯一方法准备未来配对协议。返回 `waiting` 时记录原因并在后续刷新后重试；已创建的窗口沿用原模型。比较准备只初始化独立模拟账户，逐日动作从协议窗口开始后执行。
 
 配置中的申购/赎回费和确认/到账周期是有来源与假设的模拟口径；非销售渠道回执。初始本金、名单和交易规则随账户初始化冻结，已有账户改变这些设置会报错。变更需要有记录的迁移或新账户实验，不能删除数据库以隐藏旧收益。已选择并登记的现金分红由刷新推进；再投资、份额拆分及渠道舍入仍未处理，收益始终标为暂定。
 

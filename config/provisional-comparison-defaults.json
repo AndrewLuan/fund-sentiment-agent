@@ -1,0 +1,15 @@
+{
+  "window_days": 180,
+  "minimum_lead_minutes": 30,
+  "nav_method_name": "codex_context_bounded_adjustment",
+  "nav_method_files": [
+    "config/forward-sentiment-method.md",
+    "config/context-adjustment-policy.json",
+    "src/fund_research/context_adjustment.py"
+  ],
+  "min_net_profit_probability": 0.5,
+  "min_excess_return": "0",
+  "max_drawdown": "0.20",
+  "max_unknown_fraction": "0.20",
+  "max_single_loss": "0.10"
+}

@@ -25,6 +25,8 @@ forward-collection-preflight/input-audit 在冻结前后逐条检查采集证据
 forward-provisional-profit-signal 固定已登记模型的未来模拟收益信号，
 forward-provisional-future-evaluation 按已结清模拟买卖评价该信号及其冻结基线。
 forward-shadow-learning/research 准备并评价指定方向和开放日期限的影子样本与隔离折。
+forward-paired-* 管理独立的双臂模拟比较：固定协议、逐基金动作和共享净值批次，
+配对账户和主 sentiment 账户的订单及胜率分别保存。
 forward-trade-research 在现有前向账本中冻结可信交易案例并运行离线开发折，
 该入口注入只读账户访问器，禁止在预检后创建或改写账户库。
 只写案例和研究归档，不取数或提交订单；数据不足保留状态。
@@ -1002,6 +1004,258 @@ def forward_shadow_research(
         raise typer.Exit(code=1)
 
 
+def _paired_path(session, protocol_id):
+    """使用固定协议身份定位受控配对库。"""
+    if len(protocol_id) != 64 or any(char not in "0123456789abcdef" for char in protocol_id):
+        raise ValueError("invalid comparison protocol identity")
+    return session.root / "provisional-paired" / f"{protocol_id}.sqlite3"
+
+
+@app.command("forward-paired-prepare")
+@friendly_errors
+def forward_paired_prepare(ctx: typer.Context, live_config: Path = Path("config/forward.json")):
+    """按工程配置准备未来的独立双臂模拟协议。"""
+    from .provisional_comparison_defaults import load_defaults, prepare_default_comparison
+
+    defaults, selection_policy = load_defaults(ctx.obj["root"])
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = prepare_default_comparison(
+            session,
+            project_root=ctx.obj["root"],
+            defaults=defaults,
+            selection_policy=selection_policy,
+        )
+    output(result)
+
+
+@app.command("forward-paired-list")
+@friendly_errors
+def forward_paired_list(ctx: typer.Context, live_config: Path = Path("config/forward.json")):
+    """发现已登记的配对协议及待结算账户。"""
+    from .provisional_paired_discovery import discover_paired_comparisons
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = discover_paired_comparisons(session)
+    output(result)
+
+
+@app.command("forward-paired-initialize")
+@friendly_errors
+def forward_paired_initialize(
+    ctx: typer.Context, policy_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """登记未来比较协议并初始化独立双账户。"""
+    from .provisional_paired_control import initialize_comparison
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = initialize_comparison(session, read_json(policy_file))
+    output(result)
+
+
+@app.command("forward-paired-action")
+@friendly_errors
+def forward_paired_action(
+    ctx: typer.Context,
+    protocol_id: str,
+    intent_id: Annotated[str, typer.Option("--intent-id")] = ...,
+    prediction_id: Annotated[str, typer.Option("--prediction-id")] = ...,
+    signal_id: Annotated[str | None, typer.Option("--signal-id")] = None,
+    live_config: Path = Path("config/forward.json"),
+):
+    """冻结一只基金的两臂模拟动作。"""
+    from .provisional_paired_daily import freeze_action
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = freeze_action(
+            session,
+            _paired_path(session, protocol_id),
+            protocol_id=protocol_id,
+            intent_id=intent_id,
+            prediction_id=prediction_id,
+            signal_id=signal_id,
+        )
+    output(result)
+
+
+@app.command("forward-paired-skip")
+@friendly_errors
+def forward_paired_skip(
+    ctx: typer.Context,
+    protocol_id: str,
+    fund_code: str,
+    target_date: str,
+    reason: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """为本轮缺失基金固定明确的跳过原因。"""
+    from .provisional_paired_daily import freeze_skip
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = freeze_skip(
+            session,
+            _paired_path(session, protocol_id),
+            protocol_id=protocol_id,
+            fund_code=fund_code,
+            target_date=target_date,
+            reason=reason,
+        )
+    output(result)
+
+
+@app.command("forward-paired-apply")
+@friendly_errors
+def forward_paired_apply(
+    ctx: typer.Context,
+    protocol_id: str,
+    decision_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """原子提交或恢复一只基金的两臂模拟结果。"""
+    from .provisional_paired_daily import apply_decision
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = apply_decision(
+            session, _paired_path(session, protocol_id), decision_id=decision_id
+        )
+    output(result)
+
+
+@app.command("forward-paired-abandon")
+@friendly_errors
+def forward_paired_abandon(
+    ctx: typer.Context,
+    protocol_id: str,
+    decision_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """记录无法执行的已冻结决策，保留原决策和失败原因。"""
+    from .provisional_paired_daily import abandon_decision
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = abandon_decision(
+            session, _paired_path(session, protocol_id), decision_id=decision_id
+        )
+    output(result)
+
+
+@app.command("forward-paired-refresh")
+@friendly_errors
+def forward_paired_refresh(
+    ctx: typer.Context, protocol_id: str, live_config: Path = Path("config/forward.json")
+):
+    """用最近一次已有净值批次推进独立双账户。"""
+    from .provisional_paired_refresh import refresh_paired
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        report = read_json(session.root / "report.json")
+        if not isinstance(report, dict) or not isinstance(report.get("refresh_batch"), dict):
+            raise ValueError("latest forward refresh batch unavailable")
+        result = refresh_paired(
+            session, _paired_path(session, protocol_id), report["refresh_batch"]
+        )
+    output(result)
+
+
+@app.command("forward-paired-evaluation")
+@friendly_errors
+def forward_paired_evaluation(
+    ctx: typer.Context, protocol_id: str, live_config: Path = Path("config/forward.json")
+):
+    """读取已保存的共同净值批次并比较两臂模拟表现。"""
+    from .provisional_paired_live_evaluation import evaluate_saved_paired
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = evaluate_saved_paired(session, _paired_path(session, protocol_id))
+    output(result)
+
+
+@app.command("forward-paired-cases")
+@friendly_errors
+def forward_paired_cases(
+    ctx: typer.Context, protocol_id: str, live_config: Path = Path("config/forward.json")
+):
+    """审计配对账户的逐批成交、费用和到账状态。"""
+    from .provisional_paired_cases import audit_paired_cases
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = audit_paired_cases(session, _paired_path(session, protocol_id))
+    output(result)
+
+
+@app.command("forward-paired-liquidation-terms")
+@friendly_errors
+def forward_paired_liquidation_terms(
+    ctx: typer.Context, protocol_id: str, live_config: Path = Path("config/forward.json")
+):
+    """读取配对协议的事前清算条款。"""
+    from .provisional_liquidation_terms import read_liquidation_terms
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = read_liquidation_terms(session, protocol_id)
+    output(result)
+
+
+@app.command("forward-paired-register-liquidation")
+@friendly_errors
+def forward_paired_register_liquidation(
+    ctx: typer.Context, protocol_id: str, live_config: Path = Path("config/forward.json")
+):
+    """为尚未开始的比较协议固定到期清算条款。"""
+    from .provisional_liquidation_terms import LiquidationTerms, register_liquidation_terms
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = register_liquidation_terms(session, protocol_id, LiquidationTerms())
+    output(result)
+
+
+@app.command("forward-paired-liquidate")
+@friendly_errors
+def forward_paired_liquidate(
+    ctx: typer.Context,
+    protocol_id: str,
+    redemption_status_file: Annotated[Path | None, typer.Option("--redemption-status-file")] = None,
+    live_config: Path = Path("config/forward.json"),
+):
+    """按已冻结条款申请到期模拟赎回。"""
+    from .provisional_paired_liquidation import liquidate_paired
+
+    statuses = read_json(redemption_status_file) if redemption_status_file else None
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = liquidate_paired(
+            session,
+            _paired_path(session, protocol_id),
+            protocol_id=protocol_id,
+            redemption_status=statuses,
+        )
+    output(result)
+
+
 @app.command("forward-daily-observation")
 @friendly_errors
 def forward_daily_observation(
@@ -1207,6 +1461,7 @@ def schema(kind: str):
     from .collection_review import CollectionPlanInput, CollectionReviewInput
     from .fund_risk import FundRiskRequest
     from .paper import CashDistributionElection, CashDividend
+    from .provisional_comparison_policy import ProvisionalComparisonPolicy
 
     models = {
         "cash-election": CashDistributionElection,
@@ -1223,6 +1478,7 @@ def schema(kind: str):
         "evaluation-plan": EvaluationPlanInput,
         "collection-plan": CollectionPlanInput,
         "collection-review": CollectionReviewInput,
+        "provisional-comparison": ProvisionalComparisonPolicy,
     }
     if kind not in models:
         raise ValueError(f"kind 必须是 {', '.join(models)}")

@@ -7,6 +7,9 @@ ledger_profit_exact。持有、待到账及无法核对的批次单列，均不�
 输出仅描述本地已登记模拟事件，公司行为覆盖及行情来源认证均为 unknown；不读写账户、
 账户总现金和累计费用的守恒未核验；不构造覆盖声明、不改变已有 final_profit
 认证口径，也不发送提醒。
+
+_audit_paired_ledger 为已由配对适配器核验身份的专库账户复用相同审计核心；
+公开的 audit_ledger 继续只接受普通策略账户，不改变账户胜率的统计范围。
 """
 
 from datetime import datetime, timedelta, timezone
@@ -333,6 +336,16 @@ def _dividends(state, fund, buy_id, now):
 
 def audit_ledger(account_id, state, as_of):
     """返回单账户逐批次状态和仅基于可核对已结清样本的暂定统计。"""
+    return _audit_ledger(account_id, state, as_of, paired=False)
+
+
+def _audit_paired_ledger(account_id, state, as_of):
+    """对调用方已验证专库身份的配对账户复用逐批审计。"""
+    return _audit_ledger(account_id, state, as_of, paired=True)
+
+
+def _audit_ledger(account_id, state, as_of, *, paired):
+    """按要求的账户种类运行共享 FIFO、费用及到账核验。"""
     if not isinstance(as_of, (str, datetime)):
         raise ValueError("invalid audit timestamp")
     now = _instant(as_of)
@@ -343,9 +356,9 @@ def audit_ledger(account_id, state, as_of):
         or state.get("account_id") != account_id
     ):
         raise ValueError("account identity mismatch")
-    if not isinstance(state.get("policy"), dict) or state["policy"].get("kind") in (
-        "shadow",
-        "paired",
+    policy = state.get("policy")
+    if not isinstance(policy, dict) or (
+        policy.get("kind") != "paired" if paired else policy.get("kind") in ("shadow", "paired")
     ):
         raise ValueError("strategy account required")
     try:

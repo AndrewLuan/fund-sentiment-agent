@@ -110,6 +110,7 @@ def test_fund_calendars_may_have_different_nav_dates_under_one_shared_snapshot()
     config = deepcopy(policy())
     config["funds"]["000002"] = deepcopy(config["funds"]["003096"])
     config["funds"]["000002"]["initial_budget"] = "500"
+    config["funds"]["000002"]["rules"]["closed_dates"] = ["2026-01-07"]
     ident = identity(config)
     states = accounts(ident)
     row = observation("2026-01-07", states)
@@ -119,6 +120,20 @@ def test_fund_calendars_may_have_different_nav_dates_under_one_shared_snapshot()
     assert result["latest"]["status"] == "comparable"
     assert result["latest"]["nav_versions"]["000002"]["nav_date"] == "2026-01-06"
     assert Decimal(result["latest"]["accounts"]["candidate"]["equity"]) == 1500
+
+
+def test_open_day_stale_nav_is_pending_and_intraday_previous_close_is_valid():
+    ident = identity()
+    states = accounts(ident)
+    after_close = observation("2026-01-07", states, nav_date="2026-01-06")
+    result = evaluate(ident, ["2026-01-07"], [after_close])
+    assert result["points"][0]["status"] == "unknown"
+    assert result["points"][0]["fund_reasons"] == {"003096": "fund_nav_pending"}
+    assert result["max_drawdown"] is None
+    before_close = deepcopy(after_close)
+    before_close["observed_at"] = "2026-01-07T14:00:00+08:00"
+    before_close["coverage"]["003096"]["observed_at"] = "2026-01-07T13:00:00+08:00"
+    assert evaluate(ident, ["2026-01-07"], [before_close])["latest"]["status"] == "comparable"
 
 
 @pytest.mark.parametrize(

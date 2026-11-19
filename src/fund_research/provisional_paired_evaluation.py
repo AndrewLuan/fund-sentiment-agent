@@ -4,7 +4,8 @@ evaluate_paired_snapshots 验证暂定比较协议、两臂静态身份和逐基
 复用 paired_store 的账户布局及 PaperStore._report_state 的现金、待结算、份额、
 模拟费用与已登记分红估值，并核对买入批次身份、订单预留资金、待到账款项及分红金额；
 待成交赎回按提交与观察时的份额可用时间核对预留数量。
-每个观察日使用同一份逐基金净值；缺价、超额预留或账户状态未知时该日不可比。
+每个观察日使用同一份逐基金净值；按冻结日历核对最近已收盘开放日，
+缺价、净值延迟、超额预留或账户状态未知时该日不可比。
 由可比权益计算累计收益、超额收益和含初始本金的观察回撤；存在
 缺失日期时最大回撤标为未知，另给已观察点的回撤下界。
 
@@ -17,13 +18,13 @@ evaluate_paired_snapshots 验证暂定比较协议、两臂静态身份和逐基
 
 import math
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
 from zoneinfo import ZoneInfo
 
 from . import paired_store
-from .paired_portfolio_protocol import _digest
-from .paper import PaperStore, _close, _instant
+from .paired_portfolio_protocol import FundProtocol, _digest
+from .paper import PaperStore, _close, _instant, _session
 from .provisional_comparison_policy import ProvisionalComparisonPolicy
 
 _ZONE = ZoneInfo("Asia/Shanghai")
@@ -81,7 +82,7 @@ def _identity(identity):
     return ProvisionalComparisonPolicy.model_validate(content), paired_store._states(identity)
 
 
-def _history(coverage, funds, day, observed):
+def _history(coverage, funds, day, observed, *, require_current_nav=True):
     """构建一份供两臂共同使用的行情；未齐全时返回逐基金原因。"""
     if not isinstance(coverage, dict) or set(coverage) - set(funds):
         raise ValueError("coverage fund scope invalid")
@@ -107,6 +108,21 @@ def _history(coverage, funds, day, observed):
                 or not _HEX.fullmatch(source)
             ):
                 raise ValueError("fund NAV identity or time invalid")
+            if require_current_nav:
+                fund_config = funds[fund]
+                rules = (
+                    fund_config.rules
+                    if isinstance(fund_config, FundProtocol)
+                    else FundProtocol.model_validate(fund_config).rules
+                )
+                check_day = day
+                while check_day > nav_date:
+                    if _close(check_day) <= observed and _session(check_day, rules):
+                        reasons[fund] = "fund_nav_pending"
+                        break
+                    check_day -= timedelta(days=1)
+                if fund in reasons:
+                    continue
             rows.append(
                 {
                     "fund_code": fund,

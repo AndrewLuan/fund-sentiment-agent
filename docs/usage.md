@@ -1099,6 +1099,27 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 
 `.venv/bin/fund-research forward-provisional-future-evaluation --live-config config/forward.json` 对已结清模拟买卖关联的未来信号进行日期等权配对评价，比较模型与同案例的冻结频率基线。持有、未成交、待到账、零收益及关联未知分别展示；这项评价和主账户 20 笔交易提醒分别统计。
 
+### 双臂模拟比较
+
+使用 `.venv/bin/fund-research schema provisional-comparison` 查看协议字段。`forward-paired-prepare` 按 `config/provisional-comparison-defaults.json` 和现有开发筛选策略准备下一份协议；符合条件的模型或唯一方法尚未登记时返回 `waiting`。默认比较窗口为 180 个自然日，每臂本金总计 100,000 元，按基金代码分配到分。窗口中的协议沿用已绑定模型。协议固定配置中的基金和规则、各基金预算、NAV 方法、已登记模型、未来窗口、动作门槛及评价范围。命令如下：
+
+```bash
+.venv/bin/fund-research forward-paired-prepare --live-config config/forward.json
+.venv/bin/fund-research forward-paired-list --live-config config/forward.json
+.venv/bin/fund-research forward-paired-initialize policy.json --live-config config/forward.json
+.venv/bin/fund-research forward-paired-action PROTOCOL_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID --signal-id SIGNAL_ID --live-config config/forward.json
+.venv/bin/fund-research forward-paired-apply PROTOCOL_ID DECISION_ID --live-config config/forward.json
+.venv/bin/fund-research forward-paired-refresh PROTOCOL_ID --live-config config/forward.json
+.venv/bin/fund-research forward-paired-evaluation PROTOCOL_ID --live-config config/forward.json
+.venv/bin/fund-research forward-paired-cases PROTOCOL_ID --live-config config/forward.json
+```
+
+`forward-paired-list` 展示已登记协议、窗口、账户绑定和待结算状态；自定义协议可通过 `forward-paired-initialize` 在窗口开始前登记。逐基金按协议中的代码顺序申请；汇合后资料缺失的基金可用 `forward-paired-skip PROTOCOL_ID FUND_CODE TARGET_DATE REASON` 固定跳过原因。收益信号缺失或模型不可用时省略 `--signal-id`，比较臂回退 NAV 动作。已冻结的动作在申请前因依赖失效或截止而无法执行时，`forward-paired-abandon PROTOCOL_ID DECISION_ID` 保留原动作和原因，并让后续基金继续处理。刷新命令使用最近一次 `forward-refresh` 报告保存的已有净值批次；两臂和共同批次在同一事务推进。评价命令读取已保存批次，计算两臂权益、收益和回撤；缺少有效观察时保留未知状态。双臂属于独立模拟账户，主账户交易胜率保持独立。
+
+到期清算条款可在协议开始前通过 `forward-paired-register-liquidation PROTOCOL_ID` 固定；`forward-paired-liquidation-terms PROTOCOL_ID` 显示条款状态。到期后 `forward-paired-liquidate PROTOCOL_ID` 按条款提交独立模拟赎回，后续刷新推进成交和到账。可用 `--redemption-status-file` 提供逐基金 `open`、`closed` 或 `unknown` 状态；未提供时按协议冻结的模拟规则处理，须在运行记录中说明公告核验情况。无条款的历史协议保留 `legacy`。自动协调和清算后的最终比较仍在开发，准备和发现命令用于离线验证及已登记协议的维护。
+
+`forward-paired-cases` 审计两臂逐笔买入、FIFO 卖出、费用和到账，并核验订单与每日决策的关联。已结清、持有、待到账与关联未知分别显示；结果用于配对模拟研究。
+
 ```bash
 uv run fund-research forward-signal-supervision --account frequency --account sentiment
 ```
