@@ -1219,9 +1219,81 @@ Python 函数 `versioned_nav_handoff.handoff_snapshots(ledger, sources, allowed_
 
 结算观察的独立锚用于发现单侧丢失、截断及不一致。旧无锚观察标为待核验；观察与锚同时回滚的情况保持未知。存在未解决的净值差异时，报告继续展示旧结果和候选差异，直到有可核验的处理依据。
 
-`sentiment_input_registry.freeze_sentiment_inputs` 可在舆情预测前固定逐基金方法、证据及其检索依赖；`read_sentiment_inputs` 重验内容。重复表达继续保留，来源真实性和推理实际采用情况分别标为未知及调用方声明。该入口尚未接入舆情预测流程。
+`sentiment_input_registry.freeze_sentiment_inputs` 可在舆情预测前固定逐基金方法、证据及其检索依赖；`read_sentiment_inputs` 重验内容。重复表达继续保留，来源真实性和推理实际采用情况分别标为未知及调用方声明。逐基金 CLI 使用这条冻结链登记新预测；现有舆情应用流程继续使用原有记录。
 
 `sentiment_forecast_intent` 提供事前预测意图及预测写后观察；跨截止写入标为迟到，缺少写后观察或时序无法判定时标为未知。该时序资格尚未接入 `Ledger.score`，旧有原始评分仍采用既有口径。
+
+#### 逐基金登记舆情预测
+
+Codex 原生子会话可用三个命令操作已有前向周期、账本和 sentiment 模拟账户。三个请求均是显式 JSON；先用 `schema` 查看完整字段与约束：
+
+```bash
+.venv/bin/fund-research schema forward-sentiment-input
+.venv/bin/fund-research schema forward-sentiment-intent
+.venv/bin/fund-research schema forward-sentiment-predict
+```
+
+第一步准备输入包请求，例如 `input.json`：
+
+```json
+{
+  "cycle_id": "已登记周期的64位哈希",
+  "fund_code": "003096",
+  "method_id": "已登记舆情方法ID",
+  "evidence_ids": ["证据ID1", "证据ID2"],
+  "sentiment_snapshot_ids": [],
+  "information_cutoff": "2026-11-19T20:38:00+08:00",
+  "raw_artifacts": [
+    {"evidence_id": "证据ID1", "kind": "tool_response", "path": "source.txt", "sha256": "附件实际字节的64位哈希"}
+  ]
+}
+```
+
+把示例中的身份、基金、时间和哈希替换为本轮实际值。`raw_artifacts` 可为空；提供附件时，`path` 相对请求 JSON 所在目录解析，或填写绝对路径。程序读取原字节并先核对 SHA256，再交给输入包保存。`evidence_ids` 指向已在前向账本登记的证据；不同 ID 的重复表达都可保留。信息截止必须带时区，并应留出足够时间完成输入包的实际持久化。
+
+```bash
+.venv/bin/fund-research forward-sentiment-input input.json --live-config config/forward.json
+```
+
+输出包含 `bundle_id`、事件、回执、证明、完成观察及来源和推理认证状态。根据该输出准备 `intent.json`，其中 `request` 是完整的 `ForecastInput`；可通过 `schema forecast` 查看字段。请求中的基金、方法、证据、舆情快照和信息截止须与输入包一致，行情快照哈希及日期须与周期一致。
+
+```json
+{
+  "bundle_id": "上一步输出的bundle_id",
+  "request": {
+    "fund_code": "003096",
+    "base_nav_date": "2026-11-19",
+    "target_nav_date": "2026-11-20",
+    "information_cutoff": "2026-11-19T20:38:00+08:00",
+    "deadline": "2026-11-19T20:45:00+08:00",
+    "p_up": 0.55,
+    "method_id": "已登记舆情方法ID",
+    "evidence_ids": ["证据ID1", "证据ID2"],
+    "sentiment_snapshot_ids": [],
+    "data_snapshot_sha256": "周期行情快照的64位哈希",
+    "rationale": "本轮实际判断和依据",
+    "mode": "forward"
+  }
+}
+```
+
+```bash
+.venv/bin/fund-research forward-sentiment-intent intent.json --live-config config/forward.json
+```
+
+输出包含 `intent_id`、完整冻结事件及完成观察。输入包完成时间与意图事件时间相等时，`input_order_authentication` 为 `unknown`。完整请求已冻结后，按实际时钟到达信息截止时间，再以 `predict.json` 调用预测登记；命令本身不会等待。
+
+```json
+{"intent_id": "上一步输出的intent_id"}
+```
+
+```bash
+.venv/bin/fund-research forward-sentiment-predict predict.json --live-config config/forward.json
+```
+
+输出包含预测 ID、写后观察、`prediction_persistence_status` 和 `timing_score_eligibility`。未到实际信息截止、基金不在所选配置、请求冲突、附件哈希不符或截止后新增预测均以非零退出码返回。相同请求可重试并复用已保存记录；缺少写后观察的旧预测保持未知，重试不会补造观察时间。
+
+这三个命令使用 `--live-config` 指定的已有前向目录，`--data-dir` 不改变该目录。它们持有周期锁及账本锁，并在需要时取得模拟账户 SQLite 写事务来核验既有动作。预测登记沿用周期保存的真实行情文件路径；用户需保留该文件。三个入口不创建建议或订单，也不接入 `forward-apply`、`Ledger.score` 或提醒。来源真实性保持 `unknown`，推理是否实际采用材料为 `caller_declared`。
 
 `sentiment_timing_score` 可单独核对舆情预测的时序并计算可验证子集评分，原始评分仍单列。它在 SQLite 只读快照内记录观察时点，账户在复核期间变化时将结果标为未知；来源真实性、实际推理采用情况及旧账户历史政策保持各自的未知或声明状态。该入口尚未接入前向日程。
 

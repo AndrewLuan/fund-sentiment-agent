@@ -4,6 +4,8 @@ freeze_sentiment_inputs 复用已登记周期、Ledger、PaperStore 写事务和
 它保存方法、指定证据、关联检索记录、可选舆情快照及其标注/方法原文；不同证据 ID
 即使文本相同也分别保存。可选原始附件由调用方声明种类及字节；来源真实性未知。
 事件、回执、证明及证明持久化观察分开追加；completion.observed_at 是证明同步上界。
+completion 写后单独记录同步观察，未留该观察的历史包保留原身份并标记未知；
+已存在 completion 但缺写后观察时不补造证明，保留预测时序未知。
 同一 ledger 文件锁与 paper 写事务限制参与者并发。
 未完成登记仅在截止前且对应预测、sentiment 建议和订单均不存在时恢复；已有完整证明
 可幂等读取，历史预测无法事后取得证明。read_sentiment_inputs 复核文件、账本依赖、
@@ -35,6 +37,7 @@ _EVENTS = "sentiment_input_events"
 _RECEIPTS = "sentiment_input_receipts"
 _PROOFS = "sentiment_input_proofs"
 _COMPLETIONS = "sentiment_input_completions"
+_COMPLETION_OBSERVATIONS = "sentiment_input_completion_observations"
 _ARTIFACTS = "sentiment-input-artifacts"
 _HEX = re.compile(r"[a-f0-9]{64}\Z")
 
@@ -46,8 +49,8 @@ def _json(value):
 
 
 def _sync(ledger, check):
-    """持锁同步四类完整行和祖先目录。"""
-    for name in (_EVENTS, _RECEIPTS, _PROOFS, _COMPLETIONS):
+    """持锁同步完整行和祖先目录。"""
+    for name in (_EVENTS, _RECEIPTS, _PROOFS, _COMPLETIONS, _COMPLETION_OBSERVATIONS):
         path = ledger.root / f"{name}.jsonl"
         try:
             original = os.lstat(path)
@@ -93,6 +96,7 @@ def _registry(ledger, now):
     receipts = _records(ledger, _RECEIPTS, "event_id")
     proofs = _records(ledger, _PROOFS, "event_id")
     completions = _records(ledger, _COMPLETIONS, "event_id")
+    observations = _records(ledger, _COMPLETION_OBSERVATIONS, "event_id")
     keys, bundles = set(), set()
     for event_id, event in events.items():
         if set(event) != {
@@ -160,9 +164,26 @@ def _registry(ledger, now):
                 <= min(now, _instant(event["information_cutoff"]))
             ):
                 raise ValueError("invalid input completion")
+        observation = observations.get(event_id)
+        if observation is not None and (
+            completion is None
+            or set(observation)
+            != {"event_id", "completion_sha256", "observed_at", "observation_sha256"}
+            or observation["completion_sha256"] != completion["completion_sha256"]
+            or observation["observation_sha256"]
+            != directories._digest(
+                {k: v for k, v in observation.items() if k != "observation_sha256"}
+            )
+            or not _instant(completion["observed_at"])
+            <= _instant(observation["observed_at"])
+            <= min(now, _instant(event["information_cutoff"]))
+        ):
+            raise ValueError("invalid input completion observation")
     if set(receipts) - set(events) or set(proofs) - set(events) or set(completions) - set(events):
         raise ValueError("orphan input proof or receipt")
-    return events, receipts, proofs, completions
+    if set(observations) - set(completions):
+        raise ValueError("orphan input completion observation")
+    return events, receipts, proofs, completions, observations
 
 
 def _guard(paper, cycle):
@@ -386,7 +407,7 @@ def read_sentiment_inputs(ledger, paper, bundle_id):
     with ledger.lock, directories._pinned_root(ledger) as check:
         _sync(ledger, check)
         now = _instant(ledger.clock())
-        events, receipts, proofs, completions = _registry(ledger, now)
+        events, receipts, proofs, completions, observations = _registry(ledger, now)
         matches = [x for x in events.values() if x["bundle_id"] == bundle_id]
         if len(matches) != 1 or matches[0]["event_id"] not in completions:
             raise ValueError("input proof unavailable")
@@ -434,6 +455,10 @@ def read_sentiment_inputs(ledger, paper, bundle_id):
                 receipt=receipts[event["event_id"]],
                 proof=proofs[event["event_id"]],
                 completion=completions[event["event_id"]],
+                completion_observation=observations.get(event["event_id"]),
+                completion_persistence_status=(
+                    "within_cutoff" if event["event_id"] in observations else "unknown"
+                ),
                 bundle=bundle,
                 raw_artifacts=raw_artifacts,
                 source_authentication="unknown",
@@ -490,7 +515,7 @@ def freeze_sentiment_inputs(
     with ledger.lock, directories._pinned_root(ledger) as check:
         _sync(ledger, check)
         started = _instant(ledger.clock())
-        events, receipts, proofs, completions = _registry(ledger, started)
+        events, receipts, proofs, completions, observations = _registry(ledger, started)
         cycle = cycles.read_cycle(ledger, cycle_id)
         guard = _guard(paper, cycle)
         ctx = cycle["context"]
@@ -551,6 +576,8 @@ def freeze_sentiment_inputs(
             prior = same[0] if same else None
             if prior and prior["event_id"] in completions:
                 verified = read_sentiment_inputs(ledger, paper, bundle_id)
+                if verified["completion_persistence_status"] != "within_cutoff":
+                    raise ValueError("input completion persistence unknown")
                 return dict(verified, created=False)
             if started > cutoff:
                 raise ValueError("sentiment input cutoff expired")
@@ -627,9 +654,19 @@ def freeze_sentiment_inputs(
                 ledger._append(_COMPLETIONS, completion)
                 _sync(ledger, check)
                 _before(ledger, paper, db, fund_code, ctx["target_nav_date"], ctx["method_id"])
+                completion_observed = _instant(ledger.clock())
+                if completion_observed > cutoff:
+                    raise ValueError("input completion persistence unknown after cutoff")
+                observation = dict(
+                    event_id=event["event_id"],
+                    completion_sha256=completion["completion_sha256"],
+                    observed_at=completion_observed.isoformat(),
+                )
+                observation["observation_sha256"] = directories._digest(observation)
+                ledger._append(_COMPLETION_OBSERVATIONS, observation)
+                _sync(ledger, check)
+                _before(ledger, paper, db, fund_code, ctx["target_nav_date"], ctx["method_id"])
                 verified = read_sentiment_inputs(ledger, paper, bundle_id)
-                if _instant(ledger.clock()) > cutoff:
-                    raise ValueError("sentiment input cutoff expired")
                 if _guard(paper, cycle) != guard:
                     raise ValueError("cycle guard changed")
                 check_artifacts()

@@ -540,3 +540,119 @@ def test_concurrent_freeze_reuses_one_proof(setup):
     assert sorted(x["created"] for x in results) == [False, True]
     assert results[0]["event"]["bundle_id"] == results[1]["event"]["bundle_id"]
     assert len(ledger._read(registry._EVENTS)) == len(ledger._read(registry._PROOFS)) == 1
+
+
+def test_completion_sync_after_cutoff_never_retroactively_gains_observation(setup, monkeypatch):
+    ledger, paper, _, now, _, _, _ = setup
+    cutoff = now[0] + timedelta(seconds=5)
+    original = ledger._append
+
+    def cross_cutoff(name, item):
+        result = original(name, item)
+        if name == registry._COMPLETIONS:
+            now[0] = cutoff + timedelta(seconds=1)
+        return result
+
+    monkeypatch.setattr(ledger, "_append", cross_cutoff)
+    with pytest.raises(ValueError, match="completion persistence unknown"):
+        freeze(setup, information_cutoff=cutoff)
+    monkeypatch.setattr(ledger, "_append", original)
+    event = ledger._read(registry._EVENTS)[0]
+    assert ledger._read(registry._COMPLETION_OBSERVATIONS) == []
+    read = registry.read_sentiment_inputs(ledger, paper, event["bundle_id"])
+    assert read["completion_persistence_status"] == "unknown"
+    assert read["completion_observation"] is None
+    for instant in (cutoff + timedelta(seconds=1), cutoff - timedelta(seconds=1)):
+        now[0] = instant
+        with pytest.raises(ValueError, match="completion persistence unknown"):
+            freeze(setup, information_cutoff=cutoff)
+    assert ledger._read(registry._COMPLETION_OBSERVATIONS) == []
+
+
+def test_completion_write_error_before_observation_stays_unknown(setup, monkeypatch):
+    ledger, paper, _, now, _, _, _ = setup
+    cutoff = now[0] + timedelta(seconds=10)
+    original = ledger._append
+
+    def interrupted(name, item):
+        result = original(name, item)
+        if name == registry._COMPLETIONS:
+            raise OSError("postwrite interruption")
+        return result
+
+    monkeypatch.setattr(ledger, "_append", interrupted)
+    with pytest.raises(OSError, match="postwrite"):
+        freeze(setup, information_cutoff=cutoff)
+    monkeypatch.setattr(ledger, "_append", original)
+    event = ledger._read(registry._EVENTS)[0]
+    assert (
+        registry.read_sentiment_inputs(ledger, paper, event["bundle_id"])[
+            "completion_persistence_status"
+        ]
+        == "unknown"
+    )
+    with pytest.raises(ValueError, match="completion persistence unknown"):
+        freeze(setup, information_cutoff=cutoff)
+    assert ledger._read(registry._COMPLETION_OBSERVATIONS) == []
+
+
+def test_existing_legacy_observation_absent_preserves_identity_as_unknown(setup):
+    ledger, paper, _, _, _, evidence, _ = setup
+    original = freeze(setup)
+    path = ledger.root / f"{registry._COMPLETION_OBSERVATIONS}.jsonl"
+    path.unlink()
+    read = registry.read_sentiment_inputs(ledger, paper, original["event"]["bundle_id"])
+    assert read["completion_persistence_status"] == "unknown"
+    assert read["event"]["event_id"] == original["event"]["event_id"]
+    assert [item["evidence_id"] for item in read["bundle"]["material"]["evidence"]] == [
+        item.evidence_id for item in evidence
+    ]
+    with pytest.raises(ValueError, match="completion persistence unknown"):
+        freeze(setup)
+
+
+def test_missing_completion_observation_with_existing_forecast_cannot_be_backfilled(
+    setup, monkeypatch
+):
+    ledger, paper, context, now, method, evidence, _ = setup
+    cutoff = now[0] + timedelta(seconds=5)
+    original = ledger._append
+
+    def interrupted(name, item):
+        result = original(name, item)
+        if name == registry._COMPLETIONS:
+            raise OSError("completion written without observation")
+        return result
+
+    monkeypatch.setattr(ledger, "_append", interrupted)
+    with pytest.raises(OSError, match="completion written"):
+        freeze(setup, information_cutoff=cutoff)
+    monkeypatch.setattr(ledger, "_append", original)
+    now[0] = cutoff + timedelta(seconds=1)
+    request = ForecastInput(
+        fund_code="000001",
+        base_nav_date=context["base_nav_date"],
+        target_nav_date=context["target_nav_date"],
+        information_cutoff=cutoff,
+        deadline=context["deadline"],
+        p_up=0.7,
+        method_id=method.method_id,
+        evidence_ids=[item.evidence_id for item in evidence],
+        data_snapshot_sha256=context["snapshot_sha256"],
+        rationale="synthetic historical forecast",
+    )
+    prediction = ledger.add_forecast(request, snapshot=Path(context["snapshot_path"]))
+    prediction_path = ledger.root / "predictions.jsonl"
+    before = prediction_path.read_bytes()
+    event = ledger._read(registry._EVENTS)[0]
+    assert (
+        registry.read_sentiment_inputs(ledger, paper, event["bundle_id"])[
+            "completion_persistence_status"
+        ]
+        == "unknown"
+    )
+    with pytest.raises(ValueError, match="completion persistence unknown"):
+        freeze(setup, information_cutoff=cutoff)
+    assert ledger._read(registry._COMPLETION_OBSERVATIONS) == []
+    assert prediction_path.read_bytes() == before
+    assert ledger.records("predictions")[0]["prediction_id"] == prediction.prediction_id

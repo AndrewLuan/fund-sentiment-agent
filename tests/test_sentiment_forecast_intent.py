@@ -46,6 +46,10 @@ def test_full_request_frozen_and_prediction_rechecked(setup):
     frozen = intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
     assert frozen["request"] == request
     assert frozen["input_order_authentication"] == "recorded_before"
+    assert frozen["clock_authentication"] == "caller_declared"
+    assert frozen["independent_time_authentication"] == "unknown"
+    assert frozen["final_commit_persistence_time_authentication"] == "unknown"
+    assert frozen["execution_eligibility"] == "provisional_under_controlled_clock"
     now[0] += timedelta(seconds=1)
     linked = intents.add_sentiment_forecast(ledger, paper, intent_id=frozen["event"]["intent_id"])
     assert linked["prediction_order_authentication"] == "recorded_before"
@@ -474,6 +478,305 @@ def test_persistence_observation_tampering_is_rejected(setup):
             intent_id=intent["event"]["intent_id"],
             prediction_id=result["prediction"].prediction_id,
         )
+
+
+def test_completion_write_crossing_deadline_never_gains_observation(setup, monkeypatch):
+    ledger, paper, _, now, _, _, _ = setup
+    bundle, request = prepare(setup)
+    append = ledger._append
+
+    def cross_deadline(name, item):
+        saved = append(name, item)
+        if name == intents._COMPLETIONS:
+            now[0] = request.deadline + timedelta(seconds=1)
+        return saved
+
+    monkeypatch.setattr(ledger, "_append", cross_deadline)
+    with pytest.raises(ValueError, match="completion observation unavailable after deadline"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    assert len(ledger._read(intents._COMPLETIONS)) == 1
+    assert ledger._read(intents._OBSERVATIONS) == []
+    identity = ledger._read(intents._EVENTS)[0]["intent_id"]
+    monkeypatch.setattr(ledger, "_append", append)
+    with pytest.raises(ValueError, match="deadline expired"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    now[0] = request.deadline - timedelta(seconds=1)
+    with pytest.raises(ValueError, match="deadline expired"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    with pytest.raises(ValueError, match="completion unavailable"):
+        intents.read_forecast_intent(ledger, paper, identity)
+    assert ledger._read(intents._OBSERVATIONS) == []
+
+
+def test_intent_observation_late_then_clock_rollback_stays_expired(setup, monkeypatch):
+    ledger, paper, _, now, _, _, _ = setup
+    bundle, request = prepare(setup)
+    append = ledger._append
+
+    def cross_deadline(name, item):
+        saved = append(name, item)
+        if name == intents._OBSERVATIONS:
+            now[0] = request.deadline + timedelta(seconds=1)
+        return saved
+
+    monkeypatch.setattr(ledger, "_append", cross_deadline)
+    with pytest.raises(ValueError, match="deadline expired"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    assert len(ledger._read(intents._EXPIRIES)) == len(ledger._read(intents._EXPIRY_ANCHORS)) == 1
+    identity = ledger._read(intents._EVENTS)[0]["intent_id"]
+    monkeypatch.setattr(ledger, "_append", append)
+    now[0] = request.deadline - timedelta(seconds=1)
+    with pytest.raises(ValueError, match="deadline expired"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    with pytest.raises(ValueError, match="completion unavailable"):
+        intents.add_sentiment_forecast(ledger, paper, intent_id=identity)
+    with pytest.raises(ValueError, match="completion unavailable"):
+        intents.read_forecast_intent(ledger, paper, identity)
+    assert ledger._read(intents._OBSERVATION_ACKS) == []
+    assert ledger._read("predictions") == []
+
+
+@pytest.mark.parametrize("name", [intents._EXPIRIES, intents._EXPIRY_ANCHORS])
+@pytest.mark.parametrize("damage", ["delete", "truncate"])
+def test_one_sided_intent_expiry_damage_fails_closed(setup, name, damage):
+    ledger, paper, _, now, _, _, _ = setup
+    bundle, request = prepare(setup)
+    event = intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    now[0] = request.deadline + timedelta(seconds=1)
+    with pytest.raises(ValueError, match="deadline expired"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    path = ledger.root / f"{name}.jsonl"
+    if damage == "delete":
+        path.unlink()
+    else:
+        path.write_bytes(path.read_bytes().rstrip(b"\n"))
+    now[0] = request.deadline - timedelta(seconds=1)
+    with pytest.raises(ValueError, match="expiry observation and anchor mismatch|incomplete"):
+        intents.add_sentiment_forecast(ledger, paper, intent_id=event["event"]["intent_id"])
+
+
+@pytest.mark.parametrize("stage", [intents._EXPIRY_ANCHORS, intents._EXPIRIES])
+def test_intent_expiry_write_interruption_is_fail_closed(setup, monkeypatch, stage):
+    ledger, paper, _, now, _, _, _ = setup
+    bundle, request = prepare(setup)
+    event = intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    now[0] = request.deadline + timedelta(seconds=1)
+    append = ledger._append
+
+    def interrupted(name, item):
+        saved = append(name, item)
+        if name == stage:
+            raise OSError("expiry interrupted")
+        return saved
+
+    monkeypatch.setattr(ledger, "_append", interrupted)
+    with pytest.raises(OSError, match="expiry interrupted"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    monkeypatch.setattr(ledger, "_append", append)
+    now[0] = request.deadline - timedelta(seconds=1)
+    with pytest.raises(ValueError, match="expiry observation and anchor mismatch|deadline expired"):
+        intents.add_sentiment_forecast(ledger, paper, intent_id=event["event"]["intent_id"])
+    assert ledger._read("predictions") == []
+
+
+@pytest.mark.parametrize("written", [False, True])
+def test_intent_observation_interruption_never_fabricates_time(setup, monkeypatch, written):
+    ledger, paper, _, now, _, _, _ = setup
+    bundle, request = prepare(setup)
+    append = ledger._append
+
+    def interrupted(name, item):
+        if name == intents._OBSERVATIONS:
+            if written:
+                append(name, item)
+            raise OSError("observation interrupted")
+        return append(name, item)
+
+    monkeypatch.setattr(ledger, "_append", interrupted)
+    with pytest.raises(OSError, match="observation interrupted"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    monkeypatch.setattr(ledger, "_append", append)
+    now[0] += timedelta(seconds=1)
+    if written:
+        with pytest.raises(ValueError, match="finalization unavailable"):
+            intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    else:
+        with pytest.raises(ValueError, match="finalization unavailable"):
+            intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    assert len(ledger._read(intents._OBSERVATIONS)) == int(written)
+    assert ledger._read(intents._OBSERVATION_ACKS) == []
+
+
+@pytest.mark.parametrize(
+    "failure", ["normal_clock", "clock_unavailable", "watermark_unavailable", "watermark_partial"]
+)
+def test_observation_write_then_error_after_deadline_fails_closed(setup, monkeypatch, failure):
+    ledger, paper, _, now, _, _, _ = setup
+    bundle, request = prepare(setup)
+    append, clock = ledger._append, ledger.clock
+
+    def interrupted(name, item):
+        if name == intents._OBSERVATIONS:
+            append(name, item)
+            now[0] = request.deadline + timedelta(seconds=1)
+            if failure == "clock_unavailable":
+                monkeypatch.setattr(
+                    ledger, "clock", lambda: (_ for _ in ()).throw(OSError("clock"))
+                )
+            raise OSError("observation write interrupted")
+        if name == intents._EXPIRY_ANCHORS and failure == "watermark_unavailable":
+            raise OSError("watermark")
+        if name == intents._EXPIRIES and failure == "watermark_partial":
+            raise OSError("watermark")
+        return append(name, item)
+
+    monkeypatch.setattr(ledger, "_append", interrupted)
+    with pytest.raises(OSError, match="observation write interrupted"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    assert len(ledger._read(intents._OBSERVATIONS)) == 1
+    assert ledger._read(intents._OBSERVATION_ACKS) == []
+    monkeypatch.setattr(ledger, "_append", append)
+    monkeypatch.setattr(ledger, "clock", clock)
+    now[0] = request.deadline - timedelta(seconds=1)
+    with pytest.raises(
+        ValueError,
+        match="deadline expired|finalization unavailable|expiry observation and anchor mismatch",
+    ):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    identity = ledger._read(intents._EVENTS)[0]["intent_id"]
+    with pytest.raises(
+        ValueError, match="completion unavailable|expiry observation and anchor mismatch"
+    ):
+        intents.add_sentiment_forecast(ledger, paper, intent_id=identity)
+    assert ledger._read("predictions") == []
+    assert len(ledger._read(intents._EXPIRIES)) == int(failure == "normal_clock")
+
+
+@pytest.mark.parametrize("stage", [intents._OBSERVATION_ACKS, intents._COMMITS])
+def test_ack_or_commit_written_then_clock_fails_cannot_be_reused(setup, monkeypatch, stage):
+    ledger, paper, _, now, _, _, _ = setup
+    bundle, request = prepare(setup)
+    append, clock = ledger._append, ledger.clock
+
+    def interrupted(name, item):
+        saved = append(name, item)
+        if name == stage:
+            now[0] = request.deadline + timedelta(seconds=1)
+            monkeypatch.setattr(ledger, "clock", lambda: (_ for _ in ()).throw(OSError("clock")))
+            raise OSError("postwrite failure")
+        return saved
+
+    monkeypatch.setattr(ledger, "_append", interrupted)
+    with pytest.raises(OSError, match="postwrite failure"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    assert len(ledger._read(intents._ATTEMPTS)) == 1
+    assert len(ledger._read(intents._UNCERTAINTIES)) == 1
+    assert ledger._read(intents._UNCERTAINTIES) == ledger._read(intents._UNCERTAINTY_ANCHORS)
+    monkeypatch.setattr(ledger, "_append", append)
+    monkeypatch.setattr(ledger, "clock", clock)
+    now[0] = request.deadline - timedelta(seconds=1)
+    with pytest.raises(ValueError, match="finalization unavailable"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    identity = ledger._read(intents._EVENTS)[0]["intent_id"]
+    with pytest.raises(ValueError, match="completion unavailable"):
+        intents.add_sentiment_forecast(ledger, paper, intent_id=identity)
+    assert ledger._read("predictions") == []
+
+
+def test_pending_finalization_without_commit_cannot_be_recovered(setup, monkeypatch):
+    ledger, paper, _, _, _, _, _ = setup
+    bundle, request = prepare(setup)
+    append = ledger._append
+
+    def interrupted(name, item):
+        saved = append(name, item)
+        if name == intents._ATTEMPTS:
+            raise OSError("attempt interrupted")
+        return saved
+
+    monkeypatch.setattr(ledger, "_append", interrupted)
+    with pytest.raises(OSError, match="attempt interrupted"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    monkeypatch.setattr(ledger, "_append", append)
+    with pytest.raises(ValueError, match="finalization unavailable"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    assert ledger._read(intents._COMMITS) == []
+
+
+def test_missing_input_observation_cannot_freeze_intent(setup):
+    ledger, paper, _, _, _, _, _ = setup
+    bundle, request = prepare(setup)
+    (ledger.root / "sentiment_input_completion_observations.jsonl").unlink()
+    with pytest.raises(ValueError, match="input completion observation unavailable"):
+        intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    assert ledger._read(intents._EVENTS) == []
+
+
+def test_prediction_order_uses_intent_write_after_observation(setup, monkeypatch):
+    ledger, paper, _, now, _, _, _ = setup
+    bundle, request = prepare(setup)
+    now[0] += timedelta(seconds=1)
+    append = ledger._append
+
+    def advance_on_completion(name, item):
+        saved = append(name, item)
+        if name == intents._COMPLETIONS:
+            now[0] += timedelta(seconds=1)
+        return saved
+
+    monkeypatch.setattr(ledger, "_append", advance_on_completion)
+    intent = intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    assert datetime.fromisoformat(intent["completion"]["observed_at"]) < now[0]
+    assert datetime.fromisoformat(intent["completion_observation"]["observed_at"]) == now[0]
+    result = intents.add_sentiment_forecast(ledger, paper, intent_id=intent["event"]["intent_id"])
+    assert result["prediction_order_authentication"] == "unknown"
+    assert result["timing_score_eligibility"] == "unknown"
+
+
+def test_prediction_order_uses_observation_ack_time(setup, monkeypatch):
+    ledger, paper, _, now, _, _, _ = setup
+    bundle, request = prepare(setup)
+    now[0] += timedelta(seconds=1)
+    append = ledger._append
+
+    def advance_on_observation(name, item):
+        saved = append(name, item)
+        if name == intents._OBSERVATIONS:
+            now[0] += timedelta(seconds=1)
+        return saved
+
+    monkeypatch.setattr(ledger, "_append", advance_on_observation)
+    intent = intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    assert datetime.fromisoformat(intent["completion_observation"]["observed_at"]) < now[0]
+    assert datetime.fromisoformat(intent["completion_observation_ack"]["observed_at"]) == now[0]
+    result = intents.add_sentiment_forecast(ledger, paper, intent_id=intent["event"]["intent_id"])
+    assert result["prediction_order_authentication"] == "unknown"
+    assert result["timing_score_eligibility"] == "unknown"
+
+
+def test_observation_ack_tampering_is_rejected(setup):
+    ledger, paper, _, _, _, _, _ = setup
+    bundle, request = prepare(setup)
+    intent = intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    rows = ledger._read(intents._OBSERVATION_ACKS)
+    rows[0]["observation_sha256"] = "0" * 64
+    (ledger.root / f"{intents._OBSERVATION_ACKS}.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows)
+    )
+    with pytest.raises(ValueError, match="invalid forecast intent observation acknowledgement"):
+        intents.read_forecast_intent(ledger, paper, intent["event"]["intent_id"])
+
+
+def test_altered_completion_observation_fails_closed(setup):
+    ledger, paper, _, _, _, _, _ = setup
+    bundle, request = prepare(setup)
+    intent = intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    path = ledger.root / f"{intents._OBSERVATIONS}.jsonl"
+    rows = ledger._read(intents._OBSERVATIONS)
+    rows[0]["completion_sha256"] = "0" * 64
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with pytest.raises(ValueError, match="invalid forecast intent completion observation"):
+        intents.read_forecast_intent(ledger, paper, intent["event"]["intent_id"])
 
 
 def test_completion_cannot_be_created_after_deadline(setup, monkeypatch):

@@ -5,6 +5,8 @@ fund-risk-coverage只读逐消息基金关系，复用fund_risk检查引用与�
 forward-cycle/refresh/apply 通过 LiveSession 读显式前向配置，分别登记基线与模拟申请、
 更新真实净值和结算、应用当前Codex已登记舆情预测；独立前向账本不混入历史研究。
 forward-apply 可显式选择单只基金，同轮清单保留方法及行情身份并支持幂等恢复。
+forward-sentiment-input/intent/predict 使用显式 JSON 请求和既有账户、前向账本，
+分别冻结舆情材料、完整预测请求、登记并核验预测；实际时钟和原始附件字节由本地读取。
 forward-trade-research 在现有前向账本中冻结可信交易案例并运行离线开发折，
 该入口注入只读账户访问器，禁止在预检后创建或改写账户库。
 只写案例和研究归档，不取数或提交订单；数据不足保留状态。
@@ -71,11 +73,12 @@ from functools import wraps
 from hashlib import sha256
 from io import BytesIO, StringIO
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import pandas as pd
 import typer
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from .evaluation_plan import EvaluationPlanInput
 from .ledger import Ledger
@@ -89,6 +92,40 @@ from .models import (
 from .sentiment import AnnotationInput, SnapshotInput
 
 app = typer.Typer(no_args_is_help=True, help="Codex 基金研究工具；不调用额外 LLM。")
+
+
+class SentimentRawArtifact(BaseModel):
+    """调用者指定实际附件路径与原始字节哈希。"""
+
+    model_config = ConfigDict(extra="forbid")
+    evidence_id: str = Field(min_length=1)
+    kind: Literal["raw_http", "tool_response", "source_fragment"]
+    path: Path
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class SentimentInputRequest(BaseModel):
+    """单基金输入冻结参数；附件相对路径按请求文件目录解释。"""
+
+    model_config = ConfigDict(extra="forbid")
+    cycle_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    fund_code: str = Field(pattern=r"^[0-9]{6}$")
+    method_id: str = Field(min_length=1)
+    evidence_ids: list[str] = Field(min_length=1)
+    sentiment_snapshot_ids: list[str] = Field(default_factory=list)
+    information_cutoff: AwareDatetime
+    raw_artifacts: list[SentimentRawArtifact] = Field(default_factory=list)
+
+
+class SentimentIntentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bundle_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    request: ForecastInput
+
+
+class SentimentPredictionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    intent_id: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 def friendly_errors(function):
@@ -268,7 +305,15 @@ def forward_trade_success(
 
 
 @contextmanager
-def _existing_research_session(project_root, live_config, account, *, read_only=False):
+def _existing_research_session(
+    project_root,
+    live_config,
+    account,
+    *,
+    read_only=False,
+    paper_write_lock=False,
+    require_enabled=False,
+):
     """在既有账户和固定账本目录上构造会话。"""
     import os
     import sqlite3
@@ -278,6 +323,8 @@ def _existing_research_session(project_root, live_config, account, *, read_only=
     from .live import LiveSession, load_live
     from .paper import PaperStore
 
+    if read_only and paper_write_lock:
+        raise ValueError("read-only session cannot acquire a paper write transaction")
     if (
         not account
         or len(set(account)) != len(account)
@@ -286,6 +333,8 @@ def _existing_research_session(project_root, live_config, account, *, read_only=
         raise ValueError("账户须为唯一的 frequency 或 sentiment")
     selected = live_config if live_config.is_absolute() else project_root / live_config
     settings = load_live(selected)
+    if require_enabled and not settings.enabled:
+        raise ValueError("forward configuration is disabled")
     root = project_root / settings.root
     database = root / "paper.sqlite3"
     PaperStore.require_existing_accounts(database, account)
@@ -311,8 +360,8 @@ def _existing_research_session(project_root, live_config, account, *, read_only=
             ):
                 raise ValueError("existing request table required")
 
-        class ExistingReadOnlyPaperStore(PaperStore):
-            """研究入口只打开既有账户库，任何重新打开均禁止创建或写入。"""
+        class ExistingPaperStore(PaperStore):
+            """仅打开既有账户库；按需允许为预检取得 SQLite 写事务。"""
 
             def __init__(self, path, clock=None):
                 self.path = str(Path(path))
@@ -327,7 +376,8 @@ def _existing_research_session(project_root, live_config, account, *, read_only=
                     raise ValueError("existing paper account database required") from exc
 
             def _connect(self):
-                uri = Path(self.path).resolve(strict=False).as_uri() + "?mode=ro"
+                mode = "rw" if paper_write_lock else "ro"
+                uri = Path(self.path).resolve(strict=False).as_uri() + f"?mode={mode}"
                 return sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
 
         class ExistingDirectoryLock:
@@ -381,10 +431,145 @@ def _existing_research_session(project_root, live_config, account, *, read_only=
         session = LiveSession(
             settings,
             project_root,
-            paper_factory=ExistingReadOnlyPaperStore,
+            paper_factory=ExistingPaperStore,
             ledger_factory=ExistingLedger,
         )
         yield session
+
+
+@app.command("forward-sentiment-input")
+@friendly_errors
+def forward_sentiment_input(
+    ctx: typer.Context, request_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """按 JSON 冻结单基金舆情输入及实际附件字节。"""
+    from .sentiment_input_registry import freeze_sentiment_inputs
+
+    request = SentimentInputRequest.model_validate(read_json(request_file))
+    artifacts = []
+    for item in request.raw_artifacts:
+        source = item.path if item.path.is_absolute() else request_file.parent / item.path
+        raw = source.read_bytes()
+        if sha256(raw).hexdigest() != item.sha256:
+            raise ValueError("raw artifact bytes do not match declared SHA256")
+        artifacts.append(dict(evidence_id=item.evidence_id, kind=item.kind, bytes=raw))
+    with (
+        _existing_research_session(
+            ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+        ) as session,
+        session.lock,
+    ):
+        if request.fund_code not in session.funds:
+            raise ValueError("fund is not in the selected forward configuration")
+        result = freeze_sentiment_inputs(
+            session.ledger,
+            session.paper,
+            cycle_id=request.cycle_id,
+            fund_code=request.fund_code,
+            method_id=request.method_id,
+            evidence_ids=request.evidence_ids,
+            sentiment_snapshot_ids=request.sentiment_snapshot_ids,
+            information_cutoff=request.information_cutoff,
+            raw_artifacts=artifacts,
+        )
+        output(
+            dict(
+                created=result["created"],
+                bundle_id=result["event"]["bundle_id"],
+                event=result["event"],
+                receipt=result["receipt"],
+                proof=result["proof"],
+                completion=result["completion"],
+                completion_observation=result["completion_observation"],
+                completion_persistence_status=result["completion_persistence_status"],
+                source_authentication=result["source_authentication"],
+                inference_authentication=result["inference_authentication"],
+                prediction_order_authentication=result["prediction_order_authentication"],
+            )
+        )
+
+
+@app.command("forward-sentiment-intent")
+@friendly_errors
+def forward_sentiment_intent(
+    ctx: typer.Context, request_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """按 JSON 事前冻结完整预测请求。"""
+    from .sentiment_forecast_intent import freeze_forecast_intent
+
+    request = SentimentIntentRequest.model_validate(read_json(request_file))
+    with (
+        _existing_research_session(
+            ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+        ) as session,
+        session.lock,
+    ):
+        if request.request.fund_code not in session.funds:
+            raise ValueError("fund is not in the selected forward configuration")
+        result = freeze_forecast_intent(
+            session.ledger, session.paper, bundle_id=request.bundle_id, request=request.request
+        )
+        output(
+            dict(
+                created=result["created"],
+                intent_id=result["event"]["intent_id"],
+                event=result["event"],
+                completion=result["completion"],
+                completion_observation=result["completion_observation"],
+                completion_observation_ack=result["completion_observation_ack"],
+                completion_persistence_status=result["completion_persistence_status"],
+                input_order_authentication=result["input_order_authentication"],
+                source_authentication=result["source_authentication"],
+                inference_authentication=result["inference_authentication"],
+                execution_eligibility=result["execution_eligibility"],
+                clock_assumption=result["clock_assumption"],
+                clock_authentication=result["clock_authentication"],
+                independent_time_authentication=result["independent_time_authentication"],
+                final_commit_persistence_time_authentication=result[
+                    "final_commit_persistence_time_authentication"
+                ],
+            )
+        )
+
+
+@app.command("forward-sentiment-predict")
+@friendly_errors
+def forward_sentiment_predict(
+    ctx: typer.Context, request_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """按已冻结意图登记预测，输出写后观察与时序资格。"""
+    from .sentiment_forecast_intent import add_sentiment_forecast, read_forecast_intent
+
+    request = SentimentPredictionRequest.model_validate(read_json(request_file))
+    with (
+        _existing_research_session(
+            ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+        ) as session,
+        session.lock,
+    ):
+        intent = read_forecast_intent(session.ledger, session.paper, request.intent_id)
+        if intent["request"].fund_code not in session.funds:
+            raise ValueError("fund is not in the selected forward configuration")
+        result = add_sentiment_forecast(session.ledger, session.paper, intent_id=request.intent_id)
+        output(
+            dict(
+                intent_id=request.intent_id,
+                prediction=result["prediction"].model_dump(mode="json"),
+                persistence_observation=result["persistence_observation"],
+                prediction_persistence_status=result["prediction_persistence_status"],
+                prediction_order_authentication=result["prediction_order_authentication"],
+                timing_score_eligibility=result["timing_score_eligibility"],
+                source_authentication=result["source_authentication"],
+                inference_authentication=result["inference_authentication"],
+                execution_eligibility=result["execution_eligibility"],
+                clock_assumption=result["clock_assumption"],
+                clock_authentication=result["clock_authentication"],
+                independent_time_authentication=result["independent_time_authentication"],
+                final_commit_persistence_time_authentication=result[
+                    "final_commit_persistence_time_authentication"
+                ],
+            )
+        )
 
 
 @app.command("forward-handoff-plan")
@@ -608,6 +793,9 @@ def schema(kind: str):
         "search": SearchRunInput,
         "evidence": EvidenceInput,
         "forecast": ForecastInput,
+        "forward-sentiment-input": SentimentInputRequest,
+        "forward-sentiment-intent": SentimentIntentRequest,
+        "forward-sentiment-predict": SentimentPredictionRequest,
         "annotation": AnnotationInput,
         "sentiment": SnapshotInput,
         "evaluation-plan": EvaluationPlanInput,
