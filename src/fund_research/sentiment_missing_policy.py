@@ -175,6 +175,7 @@ def register_missing_policy(session, request):
                             raise ValueError("overlapping missing-evidence policies")
                     identity = {
                         "schema": _SCHEMA,
+                        "proof_contract": "sentiment_missing_proof_v2",
                         "policy_id": _SCHEMA,
                         "fund_code": "all",
                         "target_date": _instant(spec.start_at).isoformat(),

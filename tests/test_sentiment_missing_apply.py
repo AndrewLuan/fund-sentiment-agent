@@ -319,3 +319,11 @@ def test_fallback_buy_sell_settlement_stays_out_of_sentiment_training(
     assert len(cases["cases"]) == 1
     assert cases["cases"][0]["label"] == "unknown"
     assert "missing-evidence fallback excluded" in cases["cases"][0]["reasons"][0]
+
+    # 历史审计按冻结契约复核；当前版本门槛继续阻止旧决策用于新申请。
+    monkeypatch.setattr(missing, "_decision_source", lambda: {"source": "new version"})
+    with pytest.raises(ValueError, match="policy changed"):
+        missing.read_missing_decision(live, buy["event"]["record_id"])
+    upgraded = audit_proven_workflow(live)
+    assert upgraded["summary"]["associated_completed"] == 1
+    assert decide_provisional_win_rate(upgraded)["sample"]["completed_associated"] == 1

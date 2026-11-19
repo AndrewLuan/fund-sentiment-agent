@@ -79,6 +79,7 @@ def audit_proven_workflow(session, account_id="sentiment"):
             def verify(account, prediction, intent, order):
                 from . import sentiment_missing_apply as missing_apply
                 from . import sentiment_missing_decision as missing
+                from . import sentiment_missing_history as missing_history
 
                 if account != account_id:
                     raise ValueError("account identity mismatch")
@@ -107,7 +108,9 @@ def audit_proven_workflow(session, account_id="sentiment"):
                 if fallback:
                     if len(fallback) != 1 or matching:
                         raise ValueError("fallback and sentiment advice are ambiguous")
-                    entry = missing.read_missing_decision(session, fallback[0]["record_id"])
+                    entry = missing_history.read_historical_missing_decision(
+                        session, fallback[0]["record_id"], db=db
+                    )
                     if entry.get("status") != "recorded":
                         raise ValueError("missing-evidence decision proof unavailable")
                     identity = entry["event"]["identity"]

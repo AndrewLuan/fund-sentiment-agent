@@ -193,6 +193,44 @@ def test_unscoped_market_material_requires_explicit_review(missing_rig, tmp_path
     assert review["evidence"][0]["record"]["evidence_id"] == evidence.evidence_id
 
 
+def test_capture_without_registered_evidence_remains_unreviewed(missing_rig, tmp_path):
+    from fund_research.models import SearchRunInput
+    from fund_research.terra_handoff import record_capture
+
+    live, clock, _, ids = missing_rig
+    plan = collection_dispatch._read_plan(live.ledger, ids["dispatch_id"])
+    folder = tmp_path / "collection" / "web"
+    folder.mkdir(parents=True, exist_ok=True)
+    raw = folder / "unreviewed.txt"
+    raw.write_text("unreviewed market text")
+    run = live.ledger.add_search_run(
+        SearchRunInput(
+            provider="synthetic",
+            query="market",
+            started_at=clock[0],
+            completed_at=clock[0],
+            outcome="completed",
+            results=[{"url": "https://fixture.invalid/unreviewed"}],
+        )
+    )
+    record_capture(
+        live.ledger,
+        plan_id=plan["handoff_plan_id"],
+        kind="search",
+        search_run_id=run.search_run_id,
+        path=raw,
+    )
+    clock[0] += timedelta(minutes=5)
+    result = missing.freeze_missing_decision(live, **ids)
+    review = result["event"]["identity"]["collection"]["material_review"]
+    assert review["assessment"] == "caller_declared_no_registered_usable_evidence"
+    assert review["capture_review"][0]["review_status"] == "unknown"
+    assert review["capture_review"][0]["reason"] == "capture_semantic_review_not_recorded"
+    assert review["capture_review"][0]["registered_evidence_review"] == "none"
+    assert review["capture_review"][0]["reported_result_count"] == 1
+    assert missing.read_missing_decision(live, result["event"]["record_id"])["status"] == "recorded"
+
+
 def test_missing_decision_requires_unchanged_baseline_snapshot(missing_rig):
     from pathlib import Path
 

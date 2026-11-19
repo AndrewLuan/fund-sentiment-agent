@@ -149,12 +149,10 @@ def _reviewed_material(session, plan, fund_code, cutoff, rejected, direct_ids):
     ):
         raise ValueError("invalid direct evidence identities")
     grouped = dispatch._worker_captures(session.ledger, plan)
-    captures = {
-        row["search_run_id"]
-        for rows in grouped.values()
-        for row in rows
-        if _instant(row["recorded_at"]) <= cutoff
-    }
+    capture_rows = [
+        row for rows in grouped.values() for row in rows if _instant(row["recorded_at"]) <= cutoff
+    ]
+    captures = {row["search_run_id"] for row in capture_rows}
     selected = {}
     for raw in session.ledger._read("evidence"):
         item = Evidence.model_validate(raw)
@@ -170,13 +168,35 @@ def _reviewed_material(session, plan, fund_code, cutoff, rejected, direct_ids):
         raise ValueError("declared direct evidence unavailable")
     if set(selected) != set(rejected):
         raise ValueError("unreviewed eligible evidence exists or rejection identity unavailable")
+    capture_review = []
+    runs = dispatch._runs(session.ledger)
+    for row in sorted(capture_rows, key=lambda item: item["search_run_id"]):
+        run_id = row["search_run_id"]
+        run = runs.get(run_id)
+        if run is None:
+            raise ValueError("recorded collection call unavailable")
+        evidence_ids = sorted(
+            key for key, value in selected.items() if str(value["search_run_id"]) == run_id
+        )
+        capture_review.append(
+            {
+                "search_run_id": run_id,
+                "source_sha256": row["source"]["sha256"],
+                "reported_result_count": len(run.results),
+                "registered_applicable_evidence_ids": evidence_ids,
+                "registered_evidence_review": "reviewed" if evidence_ids else "none",
+                "review_status": "unknown",
+                "reason": "capture_semantic_review_not_recorded",
+            }
+        )
     return {
         "scope": "recorded_dispatch_and_declared_direct_evidence",
-        "assessment": "caller_declared_no_usable_evidence",
+        "assessment": "caller_declared_no_registered_usable_evidence",
         "evidence": [
             {"record": selected[key], "rejection": rejected[key]} for key in sorted(selected)
         ],
         "direct_evidence_ids": sorted(direct_ids),
+        "capture_review": capture_review,
         "semantic_authentication": "caller_declared",
         "source_authentication": "unknown",
     }
@@ -432,6 +452,7 @@ def freeze_missing_decision(
             )
             identity = {
                 "schema": _SCHEMA,
+                "proof_contract": "sentiment_missing_proof_v2",
                 "policy_id": policy_id,
                 "fund_code": fund_code,
                 "target_date": context["target_nav_date"],
