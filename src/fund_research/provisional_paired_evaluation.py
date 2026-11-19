@@ -22,7 +22,8 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
 from zoneinfo import ZoneInfo
 
-from . import paired_store
+from . import paired_store, provisional_paired_store
+from .generic_paired_carrier_policy import GenericPairedCarrierPolicy
 from .paired_portfolio_protocol import FundProtocol, _digest
 from .paper import PaperStore, _close, _instant, _session
 from .provisional_comparison_policy import ProvisionalComparisonPolicy
@@ -59,6 +60,20 @@ def _amount(value, *, positive=False):
     return amount
 
 
+def _parse_policy(policy):
+    version = (
+        policy.get("schema_version")
+        if isinstance(policy, dict)
+        else getattr(policy, "schema_version", None)
+    )
+    model = (
+        GenericPairedCarrierPolicy
+        if version == "generic_paired_carrier_v2"
+        else ProvisionalComparisonPolicy
+    )
+    return model.model_validate(policy)
+
+
 def _identity(identity):
     if not isinstance(identity, dict) or set(identity) != {
         "protocol",
@@ -66,9 +81,7 @@ def _identity(identity):
         "protocol_event_sha256",
     }:
         raise ValueError("paired identity fields invalid")
-    content = ProvisionalComparisonPolicy.model_validate(identity["protocol"]).model_dump(
-        mode="json"
-    )
+    content = _parse_policy(identity["protocol"]).model_dump(mode="json")
     if content != identity["protocol"]:
         raise ValueError("paired identity protocol must be canonical")
     if (
@@ -79,7 +92,14 @@ def _identity(identity):
         or not _HEX.fullmatch(identity["protocol_event_sha256"])
     ):
         raise ValueError("paired protocol event identity invalid")
-    return ProvisionalComparisonPolicy.model_validate(content), paired_store._states(identity)
+    if (
+        provisional_paired_store._identity(
+            content, identity["protocol_event_id"], identity["protocol_event_sha256"]
+        )
+        != identity
+    ):
+        raise ValueError("paired identity mismatch")
+    return _parse_policy(content), paired_store._states(identity)
 
 
 def _history(coverage, funds, day, observed, *, require_current_nav=True):

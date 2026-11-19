@@ -41,6 +41,18 @@
 8. 用 `forward-paired-list` 查找账户绑定有效且窗口为 `active` 的协议，确认当轮目标净值日不晚于协议 `end_date`，并核对协议绑定的 NAV 方法和模型；当模型可用且有时间时，为该模型生成对应收益信号。按协议冻结的基金代码顺序执行 `forward-paired-action PROTOCOL_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID`，取得决策 ID 后执行 `forward-paired-apply PROTOCOL_ID DECISION_ID`。有该协议绑定模型的可用收益信号时传入 `--signal-id`；缺失信号时比较臂沿用净值预测动作。采集汇合后资料缺失的基金按顺序使用 `forward-paired-skip PROTOCOL_ID FUND_CODE TARGET_DATE REASON` 固定原因，再执行其决策；截止后保留已有结果和缺失记录。比较账户的交易与主账户分别保存。
    已冻结动作因依赖失效或过期而无法申请时，执行 `forward-paired-abandon PROTOCOL_ID DECISION_ID` 固定终态，再处理顺序中的下一只基金。已执行动作继续按原结果恢复，错误和未完成状态均保留。
 
+## 固定期限配对运行接口
+
+固定期限配对执行器目前保持关闭；以下步骤供完成代码审查、联合验证和启用后的运行子会话使用。启用前，`forward-fixed-paired-prepare` 返回 `waiting` 及实际原因，记录该状态。模型来自已事前登记的固定期限未来评价；新通用载体独立保存两臂模拟账户及逐批清算条款，基金、预算、NAV 方法和窗口沿用冻结配置。已有计划按原身份恢复。
+
+1. 在窗口开始前执行 `forward-fixed-paired-prepare --live-config config/forward.json`。保存 `plan_id`、`protocol_id`、`policy_id`、清算条款及实际返回状态。状态为 `waiting` 时记录原因，在以后的实际运行中按原计划恢复。
+   准备未来晋升研究时，在窗口开始前执行 `forward-fixed-promotion-v2-prepare PROTOCOL_ID POLICY_ID`，从 `config/fixed-horizon-promotion-defaults.json` 冻结覆盖、单笔风险和最小提前量，并沿用载体的收益和回撤门槛。保存返回的计划、政策及评价器绑定 ID，记录实际状态。已有计划按原阈值和评价器身份恢复；配置变化作用于未来新计划。评价器尚未就绪、临近截止或证明缺失时保留等待或未知状态。需要自定义政策时，使用[固定期限双臂研究接口](../../../../docs/usage.md#固定期限双臂研究接口)中的显式登记命令。
+2. 每轮预测完成后执行 `forward-fixed-paired-list --live-config config/forward.json`。逐项核对 `registry_status`、`forward_enabled`、`state`、`window_status`、`binding_status`、`executor_identity_status`、基金和冻结 NAV 方法。选择 `state=active`、`window_status=active`、绑定与执行器身份均有效且目标净值日在策略窗口内的账户。未知、损坏或逾期状态记录原因并停止该账户的新申请。
+3. 按账户冻结的 `funds` 顺序处理每只基金。已有当轮准时预测时，使用步骤 6 中该基金的 `INTENT_ID` 和 `PREDICTION_ID` 执行 `forward-fixed-paired-action PROTOCOL_ID POLICY_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID`；将返回事件的 `record_id` 作为 `ACTION_ID`，再执行 `forward-fixed-paired-apply PROTOCOL_ID POLICY_ID ACTION_ID`。缺少预测时执行 `forward-fixed-paired-skip PROTOCOL_ID POLICY_ID FUND_CODE TARGET_DATE REASON`，记录返回的 skip 观察及实际原因，再继续下一只基金。已冻结的回退规则决定缺信号时的动作。
+4. 每次刷新后重新调用 `forward-fixed-paired-list`，检查 `settlement_status`、各臂订单及 `activity`。对已有账户执行 `forward-paired-refresh PROTOCOL_ID`，使用同一轮已保存净值批次推进订单；再执行 `forward-paired-cases PROTOCOL_ID`。到期账户按实际赎回公告制作状态文件，执行 `forward-paired-lot-terms PROTOCOL_ID` 核验条款，再以 `forward-paired-liquidate-lots PROTOCOL_ID --redemption-status-file 状态文件` 推进逐批清算；后续刷新继续确认和到账。使用 `forward-paired-terminal PROTOCOL_ID` 查看两臂本金、费用、到账净收益和差额。保留 unknown、pending 及各项认证状态。
+5. 中断后先从 `activity.actions`、`activity.skips` 和两臂订单查找原身份。对 `pending` 动作以相同 `ACTION_ID` 重试 apply；执行结果为 `unknown` 时保留已记录订单及原因，核查原始证明后再决定恢复方式。截止后保留未完成及迟到状态。
+6. 完整窗口结束且绑定与到账证明可用时，执行 `forward-fixed-promotion-v2-evaluate PROTOCOL_ID PROMOTION_ID BINDING_ID`。检查每个基金和目标日的机会、共同净值覆盖、完成批次、费用、风险门槛及两臂净收益。等待、阈值不满足和未知状态各按返回原因保留；研究结果与主账户胜率、策略切换分别记录。
+
 ## 净值更新与复盘
 
 08:30 / 22:30 执行 `.venv/bin/fund-research forward-refresh`。它只取得真实数据并推进已存在的订单、结算和报告，不产生新订单。逐基金核对本轮采集状态、净值日期、版本交接和错误：成功基金可继续结算，失败基金保持未知，受影响持仓不计算总权益，本批暂停权益曲线。全部取数失败时，已有成交的确认、到账及已登记分红仍按模拟规则推进，命令保留错误。原完整行情快照继续留存；已保存批次及其观察时间可供审阅，账户推进中断后的新一轮刷新重新采集。刷新不代表所有订单已成交。

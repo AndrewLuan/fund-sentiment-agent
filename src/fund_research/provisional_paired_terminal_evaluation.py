@@ -3,11 +3,14 @@
 复用逐批订单、清算条款、净值原件、FIFO、费用和到账证明；另按账户本金、
 买入扣款、卖出到账及已登记现金分红核对资金与累计手续费。两臂均完成后才
 输出收益差。冻结窗口曲线和主账户胜率由原模块维护，本入口不写入这些记录。
+固定期限配对账户在训练账户锁与配对库只读事务内复验独立策略案例证明；
+旧配对账户继续使用原有日常订单与清算证明。
 """
 
 import hashlib
 import json
 import re
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal, localcontext
@@ -37,6 +40,11 @@ def _source_hash():
         Path(terms.__file__),
         Path(lots.__file__),
         Path(refresh.__file__),
+        Path(__file__).with_name("fixed_horizon_paired_cases.py"),
+        Path(__file__).with_name("fixed_horizon_paired_evidence.py"),
+        Path(__file__).with_name("fixed_horizon_paired_executor.py"),
+        Path(__file__).with_name("fixed_horizon_paired_guard.py"),
+        Path(__file__).with_name("paired_cash_conservation.py"),
     )
     return directories._digest(
         {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
@@ -67,11 +75,26 @@ def _precision(values):
     return precision
 
 
+@contextmanager
+def _reserved_for_audit(session, path, audit):
+    """先捕获固定期限信号，再按项目锁序预约账户。"""
+    if audit is not None and audit.get("scope") == "fixed_horizon_paired_simulation":
+        from . import fixed_horizon_paired_cases as fixed_cases
+        from . import fixed_horizon_paired_evidence as evidence
+
+        capture = fixed_cases.capture_fixed_paired(session, path)
+        with evidence._reserve(session, capture["model_event"]) as (reserved, check_training):
+            yield reserved, capture, check_training
+    else:
+        with cases._reserve_account(session) as reserved:
+            yield reserved, None, lambda: None
+
+
 def _snapshot(session, path, audit=None, final_result=None):
     """在主账户和配对库保留锁内取得身份、条款、全部表及账本指纹。"""
     with (
         directories._pinned_root(session.ledger) as check_ledger,
-        cases._reserve_account(session) as reserved,
+        _reserved_for_audit(session, path, audit) as (reserved, fixed_capture, check_training),
         refresh._database(path, session.clock) as (db, view, check_database),
     ):
         db.execute("PRAGMA query_only = ON")
@@ -100,6 +123,8 @@ def _snapshot(session, path, audit=None, final_result=None):
         receipt = (legacy_receipts if legacy else lot_receipts).get(protocol_id)
         if receipt is None or event["identity"]["binding_sha256"] != binding["binding"]["sha256"]:
             raise ValueError("liquidation terms receipt or binding unavailable")
+        if lot and not lots._generic_complete(session, protocols[protocol_id], event, receipt, now):
+            raise ValueError("liquidation terms completion unavailable")
         if _instant(event["recorded_at"]) < _instant(binding["binding"]["recorded_at"]):
             raise ValueError("liquidation terms predate binding")
         version = "v1" if legacy else "v2"
@@ -126,7 +151,18 @@ def _snapshot(session, path, audit=None, final_result=None):
                 raise ValueError("invalid ledger file identity")
             ledger_files[item.name] = hashlib.sha256(item.read_bytes()).hexdigest()
         if audit is not None:
-            _verify_orders(session, path, db, view, binding, audit, now, reserved, check_ledger)
+            if fixed_capture is None:
+                _verify_orders(session, path, db, view, binding, audit, now, reserved, check_ledger)
+            else:
+                from . import fixed_horizon_paired_cases as fixed_cases
+
+                check_training()
+                checked = fixed_cases.verify_fixed_paired_locked(
+                    session, db, view, binding, fixed_capture, now, check_ledger
+                )
+                check_training()
+                if _comparable(checked) != _comparable(audit):
+                    raise ValueError("fixed paired order evidence changed")
             current_files = {}
             for item in sorted(session.ledger.root.glob("*.jsonl")):
                 if item.is_symlink() or not item.is_file():
@@ -147,6 +183,7 @@ def _snapshot(session, path, audit=None, final_result=None):
             "accounts": deepcopy(view["accounts"]),
             "database_sha256": directories._digest({"schema": schema, "tables": table_data}),
             "ledger_files": ledger_files,
+            **lots._observation_boundary(protocols[protocol_id]),
         }
         if final_result is None:
             return snapshot
@@ -275,7 +312,19 @@ def _reconcile(state, audit):
         distribution = sum(paid_dividends, Decimal(0))
         verified_fees = sum(recorded_fees, Decimal(0))
         expected_cash = initial - cost + net_proceeds + distribution
-        if cash != expected_cash or fees != verified_fees:
+        conservation = audit.get("cash_conservation")
+        cash_replayed = (
+            isinstance(conservation, dict)
+            and conservation.get("status") == "consistent_under_assumed_context"
+            and conservation.get("cash_context_assumption") == "decimal28_half_even"
+            and _number(conservation.get("cash_exact")) == cash
+            and _number(conservation.get("fees_exact")) == fees
+        )
+        if (
+            (conservation is not None and not cash_replayed)
+            or (cash != expected_cash and not cash_replayed)
+            or fees != verified_fees
+        ):
             return {"status": "unknown", "reason": "account_cash_fees_or_profit_mismatch"}
         if (
             any(_number(lot["units"]) > 0 for lot in positions)
@@ -294,7 +343,10 @@ def _reconcile(state, audit):
             raise ValueError("invalid batch profit")
         context.prec = _precision([initial, cash, *profits])
         profit = cash - initial
-        if profit != sum(profits, Decimal(0)):
+        batch_profit = sum(profits, Decimal(0))
+        context.prec = _precision([initial, cash, expected_cash, batch_profit])
+        adjustment = cash - expected_cash
+        if batch_profit != expected_cash - initial or profit != batch_profit + adjustment:
             return {"status": "unknown", "reason": "account_cash_fees_or_profit_mismatch"}
         return {
             "status": "completed",
@@ -307,6 +359,16 @@ def _reconcile(state, audit):
             "net_profit": str(profit),
             "net_return": str(profit / initial),
             "completed_buy_batches": len(batches),
+            **(
+                {
+                    "ledger_batch_profit": str(batch_profit),
+                    "cash_rounding_adjustment": str(adjustment),
+                    "cash_context_assumption": conservation["cash_context_assumption"],
+                    "historical_decimal_context_authentication": "unknown",
+                }
+                if cash_replayed
+                else {}
+            ),
         }
 
 
@@ -346,6 +408,13 @@ def evaluate_paired_terminal(session, path):
                 raise ValueError("terminal evaluation clock moved backwards")
 
             def finish(result):
+                result.update(
+                    {
+                        key: snapshot[key]
+                        for key in lots.local_lot_terms_boundary()
+                        if key in snapshot
+                    }
+                )
                 return _snapshot(session, path, again, (snapshot, result, later))
 
             if later.astimezone(_ZONE).date() <= date.fromisoformat(
@@ -371,6 +440,11 @@ def evaluate_paired_terminal(session, path):
                     "reason": "account_reconciliation_unknown",
                     "arms": arms,
                     "protocol_id": snapshot["protocol_id"],
+                    **{
+                        key: snapshot[key]
+                        for key in lots.local_lot_terms_boundary()
+                        if key in snapshot
+                    },
                 }
             if "pending" in statuses.values():
                 return finish(

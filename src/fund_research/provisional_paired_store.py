@@ -12,6 +12,8 @@ inspect 只读核对数据库标记、完整协议、账户静态身份和写后
 initialize 在同步、事务和最终读取之间继续核对同一文件身份。
 账户和请求表复用前向周期的结构、主键、触发器及请求与订单双向一致性检查。
 初始化记录和协议事件身份由调用方声明，账本关联及未来订单执行由后续入口核验。
+按协议 schema 分派原 v1 身份或无旧模型依赖的通用 v2 载体；两者使用不同的库标记，
+原 v1 策略序列化、身份哈希及账户 ID 保持不变。
 paired_valuation_batches 预留按基金记录净值日期、观察时间、版本与哈希及共同可用
 掩码；后续刷新入口验证与写入，两臂完整行情一致后才生成可比较权益。
 该模块不获取行情、下单、使用真实资金或修改主账户；调用方控制存储路径及其祖先。
@@ -38,6 +40,7 @@ from .provisional_comparison_policy import ProvisionalComparisonPolicy
 from .sentiment_timing_score import _account_state, _validate_accounts_schema
 
 _KIND = "provisional-paired-portfolio-v1"
+_KIND_V2 = "generic-paired-portfolio-v2"
 
 
 def _read_json(raw):
@@ -45,7 +48,17 @@ def _read_json(raw):
 
 
 def _identity(protocol, protocol_event_id, protocol_event_sha256):
-    content = ProvisionalComparisonPolicy.model_validate(protocol).model_dump(mode="json")
+    version = (
+        protocol.get("schema_version")
+        if isinstance(protocol, dict)
+        else getattr(protocol, "schema_version", None)
+    )
+    if version == "generic_paired_carrier_v2":
+        from .generic_paired_carrier_policy import GenericPairedCarrierPolicy
+
+        content = GenericPairedCarrierPolicy.model_validate(protocol).model_dump(mode="json")
+    else:
+        content = ProvisionalComparisonPolicy.model_validate(protocol).model_dump(mode="json")
     if (
         not isinstance(protocol_event_id, str)
         or not protocol_event_id.strip()
@@ -65,6 +78,15 @@ def _identity(protocol, protocol_event_id, protocol_event_sha256):
     }
 
 
+def _kind(identity):
+    """根据规范协议版本选择独立库标记。"""
+    return (
+        _KIND_V2
+        if identity["protocol"].get("schema_version") == "generic_paired_carrier_v2"
+        else _KIND
+    )
+
+
 def _inspect_db(db, *, expected=None, now=None):
     """核验专库标记、账户身份、开始时间与最多一条实际观察记录。"""
     try:
@@ -73,7 +95,7 @@ def _inspect_db(db, *, expected=None, now=None):
         if len(rows) != 3 or set(marker) != {"kind", "identity", "identity_sha256"}:
             raise ValueError("dedicated provisional paired database required")
         identity = _read_json(marker["identity"])
-        if marker["kind"] != _KIND or _identity(**identity) != identity:
+        if _identity(**identity) != identity or marker["kind"] != _kind(identity):
             raise ValueError("provisional paired identity invalid")
         if marker["identity_sha256"] != _digest(identity):
             raise ValueError("provisional paired identity invalid")
@@ -171,7 +193,7 @@ def _image(identity, started_at):
         db.executemany(
             "INSERT INTO paired_meta VALUES (?, ?)",
             [
-                ("kind", _KIND),
+                ("kind", _kind(identity)),
                 ("identity", json.dumps(identity, sort_keys=True)),
                 ("identity_sha256", _digest(identity)),
             ],

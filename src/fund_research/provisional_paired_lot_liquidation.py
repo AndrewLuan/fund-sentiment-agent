@@ -30,6 +30,9 @@ from .paper import FundRules, PaperStore, _instant, _offset
 
 _EVENTS = "provisional_paired_lot_liquidation_terms"
 _RECEIPTS = "provisional_paired_lot_liquidation_term_receipts"
+_V2_DONE = "generic_paired_lot_terms_completions"
+_V2_OBS = "generic_paired_lot_terms_completion_observations"
+_V2_UNCERTAIN = "generic_paired_lot_terms_uncertainties"
 _TABLE = "paired_lot_liquidation_orders"
 _SCHEMA = "provisional_paired_lot_liquidation_terms_v1"
 _ORDER_SCHEMA = "provisional_paired_lot_liquidation_order_v1"
@@ -99,6 +102,11 @@ def _records(session, protocols, protocol_receipts, now):
                 <= _instant(event["recorded_at"])
                 < _instant(protocol["identity"]["policy"]["start_at"])
                 or _instant(event["recorded_at"]) > now
+                or (
+                    "_generic_post_sync" in protocol
+                    and not _instant(protocol["_generic_post_sync"]["observed_at"])
+                    < _instant(event["recorded_at"])
+                )
             ):
                 raise ValueError("invalid lot terms")
             events[identity["protocol_id"]] = event
@@ -132,6 +140,65 @@ def _records(session, protocols, protocol_receipts, now):
     return events, receipts
 
 
+def local_lot_terms_boundary():
+    """说明条款最终本机写入与先前失败不可独立认证。"""
+    return {
+        "lot_terms_completion_durability_authentication": "unknown",
+        "lot_terms_prior_failure_resolution": "unknown",
+    }
+
+
+def _observation_boundary(protocol):
+    return local_lot_terms_boundary() if "_generic_post_sync" in protocol else {}
+
+
+def _generic_complete(session, protocol, event, receipt, now):
+    """检查 v2 条款的写后观察；不为中断的历史记录补造观察。"""
+    if "_generic_post_sync" not in protocol:
+        return True
+    if receipt is None:
+        return False
+    rows = [r for r in session.ledger._read(_V2_DONE) if r.get("terms_id") == event["terms_id"]]
+    observations = [
+        r for r in session.ledger._read(_V2_OBS) if r.get("terms_id") == event["terms_id"]
+    ]
+    uncertain = [
+        r for r in session.ledger._read(_V2_UNCERTAIN) if r.get("terms_id") == event["terms_id"]
+    ]
+    if len(rows) != 1 or len(observations) != 1 or uncertain:
+        return False
+    done, obs = rows[0], observations[0]
+    try:
+        return (
+            set(done) == {"terms_id", "receipt_sha256", "carrier_sha256", "observed_at", "sha256"}
+            and set(obs) == {"terms_id", "completion_sha256", "observed_at", "sha256"}
+            and done["receipt_sha256"] == receipt["sha256"]
+            and done["carrier_sha256"] == protocol["_generic_post_sync"]["sha256"]
+            and obs["completion_sha256"] == done["sha256"]
+            and all(
+                r["sha256"] == _digest({k: v for k, v in r.items() if k != "sha256"})
+                for r in (done, obs)
+            )
+            and _instant(receipt["observed_at"])
+            <= _instant(done["observed_at"])
+            <= _instant(obs["observed_at"])
+            < _instant(protocol["identity"]["policy"]["start_at"])
+            and _instant(obs["observed_at"]) <= now
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _mark_uncertain(session, event, check):
+    try:
+        row = {"terms_id": event["terms_id"], "observed_at": _instant(session.clock()).isoformat()}
+        row["sha256"] = _digest(row)
+        session.ledger._append(_V2_UNCERTAIN, row)
+        control._sync(session.ledger, _V2_UNCERTAIN, check)
+    except (OSError, ValueError):
+        pass
+
+
 def _legacy_absent(session, protocol_id, protocols, receipts, now):
     old, _ = legacy._records(session.ledger, protocols, receipts, now)
     if protocol_id in old:
@@ -160,11 +227,27 @@ def register_lot_terms(session, protocol_id, content=None):
             db.execute("PRAGMA query_only = ON")
             binding = legacy._binding(session, protocol_id, event, reserved, db, path)
             if receipt:
+                if not _generic_complete(session, protocol, event, receipt, now):
+                    return {
+                        "status": "unknown",
+                        "event": event,
+                        "receipt": receipt,
+                        "created": False,
+                        **_observation_boundary(protocol),
+                    }
                 control._sync(session.ledger, _EVENTS, check)
                 control._sync(session.ledger, _RECEIPTS, check)
                 check_pair()
-                return {"status": "ready", "event": event, "receipt": receipt, "created": False}
-            if binding["status"] != "ready" or binding["current_model_status"] != "available":
+                return {
+                    "status": "ready",
+                    "event": event,
+                    "receipt": receipt,
+                    "created": False,
+                    **_observation_boundary(protocol),
+                }
+            if binding["status"] != "ready" or binding["current_model_status"] != (
+                "not_applicable" if "_generic_post_sync" in protocol else "available"
+            ):
                 raise ValueError("comparison dependencies unavailable for lot terms")
             recorded = _instant(session.clock())
             if recorded >= _instant(protocol["identity"]["policy"]["start_at"]):
@@ -192,7 +275,9 @@ def register_lot_terms(session, protocol_id, content=None):
                 session.ledger._append(_EVENTS, event)
             control._sync(session.ledger, _EVENTS, check)
             current = legacy._binding(session, protocol_id, event, reserved, db, path)
-            if current["status"] != "ready" or current["current_model_status"] != "available":
+            if current["status"] != "ready" or current["current_model_status"] != (
+                "not_applicable" if "_generic_post_sync" in protocol else "available"
+            ):
                 raise ValueError("comparison dependencies changed during lot terms registration")
             observed = _instant(session.clock())
             final_protocol, final_protocols, final_protocol_receipts = legacy._protocol(
@@ -216,22 +301,84 @@ def register_lot_terms(session, protocol_id, content=None):
                 "observed_at": observed.isoformat(),
             }
             receipt["sha256"] = _digest(receipt)
-            session.ledger._append(_RECEIPTS, receipt)
-            control._sync(session.ledger, _RECEIPTS, check)
+            if "_generic_post_sync" not in protocol:
+                session.ledger._append(_RECEIPTS, receipt)
+                control._sync(session.ledger, _RECEIPTS, check)
+            else:
+                try:
+                    session.ledger._append(_RECEIPTS, receipt)
+                    control._sync(session.ledger, _RECEIPTS, check)
+                    after = _instant(session.clock())
+                    final, _, _ = legacy._protocol(session, protocol_id, after)
+                    current = legacy._binding(session, protocol_id, event, reserved, db, path)
+                    if (
+                        final != protocol
+                        or current["status"] != "ready"
+                        or after >= _instant(protocol["identity"]["policy"]["start_at"])
+                    ):
+                        raise ValueError("lot terms completion dependency or deadline changed")
+                    done = {
+                        "terms_id": event["terms_id"],
+                        "receipt_sha256": receipt["sha256"],
+                        "carrier_sha256": protocol["_generic_post_sync"]["sha256"],
+                        "observed_at": after.isoformat(),
+                    }
+                    done["sha256"] = _digest(done)
+                    session.ledger._append(_V2_DONE, done)
+                    control._sync(session.ledger, _V2_DONE, check)
+                    after = _instant(session.clock())
+                    final, _, _ = legacy._protocol(session, protocol_id, after)
+                    current = legacy._binding(session, protocol_id, event, reserved, db, path)
+                    if (
+                        final != protocol
+                        or current["status"] != "ready"
+                        or after >= _instant(protocol["identity"]["policy"]["start_at"])
+                    ):
+                        raise ValueError("lot terms observation dependency or deadline changed")
+                    obs = {
+                        "terms_id": event["terms_id"],
+                        "completion_sha256": done["sha256"],
+                        "observed_at": after.isoformat(),
+                    }
+                    obs["sha256"] = _digest(obs)
+                    session.ledger._append(_V2_OBS, obs)
+                    control._sync(session.ledger, _V2_OBS, check)
+                    after = _instant(session.clock())
+                    final, _, _ = legacy._protocol(session, protocol_id, after)
+                    current = legacy._binding(session, protocol_id, event, reserved, db, path)
+                    if (
+                        final != protocol
+                        or current["status"] != "ready"
+                        or after >= _instant(protocol["identity"]["policy"]["start_at"])
+                    ):
+                        raise ValueError("lot terms final sync dependency or deadline changed")
+                except (OSError, ValueError, KeyError):
+                    _mark_uncertain(session, event, check)
+                    raise
             check_pair()
             check()
-            return {"status": "ready", "event": event, "receipt": receipt, "created": created}
+            return {
+                "status": "ready",
+                "event": event,
+                "receipt": receipt,
+                "created": created,
+                **_observation_boundary(protocol),
+            }
 
 
 def read_lot_terms(session, protocol_id):
     """读取条款并重验协议和实际绑定。"""
     with session.lock, session.ledger.lock, directories._pinned_root(session.ledger) as check:
         now = _instant(session.clock())
-        _, protocols, protocol_receipts = legacy._protocol(session, protocol_id, now)
+        protocol, protocols, protocol_receipts = legacy._protocol(session, protocol_id, now)
         events, receipts = _records(session, protocols, protocol_receipts, now)
         event = events.get(protocol_id)
         if event is None:
-            return {"status": "unregistered", "protocol_id": protocol_id}
+            return {
+                "status": "unregistered",
+                "protocol_id": protocol_id,
+                **_observation_boundary(protocol),
+            }
         path = session.root / "provisional-paired" / f"{protocol_id}.sqlite3"
         with (
             cases._reserve_account(session) as reserved,
@@ -246,9 +393,16 @@ def read_lot_terms(session, protocol_id):
             check_pair()
             check()
             return {
-                "status": "ready" if receipt else "receipt_missing",
+                "status": (
+                    "ready"
+                    if _generic_complete(session, protocol, event, receipt, now)
+                    else "unknown"
+                )
+                if receipt
+                else "receipt_missing",
                 "event": event,
                 "receipt": receipt,
+                **_observation_boundary(protocol),
             }
 
 
@@ -430,7 +584,11 @@ def liquidate_lots(session, path, *, protocol_id, redemption_status=None):
         _legacy_absent(session, protocol_id, protocols, protocol_receipts, now)
         events, receipts = _records(session, protocols, protocol_receipts, now)
         event, receipt = events.get(protocol_id), receipts.get(protocol_id)
-        if event is None or receipt is None:
+        if (
+            event is None
+            or receipt is None
+            or not _generic_complete(session, protocol, event, receipt, now)
+        ):
             raise ValueError("lot liquidation terms unavailable")
         legacy._require_auto_plan(
             session, protocol_id, "v2", event["identity"]["terms"], now, check
@@ -606,4 +764,5 @@ def liquidate_lots(session, path, *, protocol_id, redemption_status=None):
                 "observed_at": final_now.isoformat(),
                 "funds": result,
                 "redemption_status_basis": "caller_supplied_or_frozen_simulation_rules",
+                **_observation_boundary(protocol),
             }

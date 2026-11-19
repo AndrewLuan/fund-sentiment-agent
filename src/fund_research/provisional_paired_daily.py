@@ -17,6 +17,8 @@ provisional_comparison_policy 和 PaperStore 的事务 helper；锁顺序是周�
 同步失败或先后不可区分时保留记录并拒绝操作。
 本机时钟、资料来源及正式模型认证仍为未知；账户初始化计划由后续控制层绑定。
 本模块不获取行情、不修改主账户，也不使用真实资金。
+固定期限配对载体由 fixed_horizon_paired_guard 隔离；旧冻结、跳过、执行与放弃
+入口在持有账本和配对库写事务时检查 guard 与 claim，发现隔离证据即拒绝写入。
 """
 
 import json
@@ -29,6 +31,7 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from . import fixed_horizon_paired_guard as fixed_guard
 from . import forward_cycle_registry as cycles
 from . import paired_portfolio_protocol as directories
 from . import provisional_comparison_policy as comparison
@@ -318,6 +321,7 @@ def freeze_action(session, paired_path, *, protocol_id, intent_id, prediction_id
             cases._reserve_account(session) as reserved,
             _paired_database(paired_path, session.clock) as (db, view, check_pair),
         ):
+            fixed_guard.require_legacy_carrier(session, db, protocol_id)
             protocol = _protocol(session, protocol_id, reserved, view)
             _require_control(session, paired_path, protocol_id, reserved, db)
             verified, decision, signal = _action(
@@ -357,6 +361,7 @@ def freeze_action(session, paired_path, *, protocol_id, intent_id, prediction_id
             ):
                 raise ValueError("model status changed while freezing daily decision")
             _require_enabled(session)
+            fixed_guard.require_legacy_carrier(session, db, protocol_id)
             check_pair()
             return _save_event(
                 session, check, events, receipts, identity, "action", prediction.deadline, frozen
@@ -374,6 +379,7 @@ def freeze_skip(session, paired_path, *, protocol_id, fund_code, target_date, re
             cases._reserve_account(session) as reserved,
             _paired_database(paired_path, session.clock) as (db, view, check_pair),
         ):
+            fixed_guard.require_legacy_carrier(session, db, protocol_id)
             protocol = _protocol(session, protocol_id, reserved, view)
             _require_control(session, paired_path, protocol_id, reserved, db)
             policy = protocol["protocol"]
@@ -414,6 +420,7 @@ def freeze_skip(session, paired_path, *, protocol_id, fund_code, target_date, re
             }
             events, receipts = _read_events(session.ledger, now)
             _require_enabled(session)
+            fixed_guard.require_legacy_carrier(session, db, protocol_id)
             check_pair()
             return _save_event(
                 session, check, events, receipts, identity, "skip", deadline, decision
@@ -782,6 +789,7 @@ def abandon_decision(session, paired_path, *, decision_id):
             cases._reserve_account(session) as reserved,
             _paired_database(paired_path, session.clock) as (db, view, check_pair),
         ):
+            fixed_guard.require_legacy_carrier(session, db, event["identity"]["protocol_id"])
             protocol = _protocol(
                 session, event["identity"]["protocol_id"], reserved, view, require_current=False
             )
@@ -847,6 +855,7 @@ def abandon_decision(session, paired_path, *, decision_id):
             ):
                 raise ValueError("decision abandonment reason changed")
             check_pair()
+            fixed_guard.require_legacy_carrier(session, db, protocol["protocol_id"])
             check()
             db.commit()
             return {**payload, "created": True}
@@ -868,6 +877,7 @@ def apply_decision(session, paired_path, *, decision_id):
             cases._reserve_account(session) as reserved,
             _paired_database(paired_path, session.clock) as (db, view, check_pair),
         ):
+            fixed_guard.require_legacy_carrier(session, db, event["identity"]["protocol_id"])
             protocol = _protocol(
                 session, event["identity"]["protocol_id"], reserved, view, require_current=False
             )
@@ -950,6 +960,7 @@ def apply_decision(session, paired_path, *, decision_id):
             if event["kind"] == "action":
                 _revalidate_action(session, final_control["protocol"], event)
             _require_enabled(session)
+            fixed_guard.require_legacy_carrier(session, db, protocol["protocol_id"])
             check_pair()
             check()
             db.commit()

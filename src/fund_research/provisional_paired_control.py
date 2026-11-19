@@ -152,6 +152,14 @@ def _registered(session, protocol_id, reserved, check):
     now = _instant(session.clock())
     events, observations = registry._records(session.ledger, now)
     event = events.get(protocol_id)
+    from . import generic_paired_carrier_registry as generic
+
+    generic_events, _, _ = generic._records(session.ledger, now)
+    matching = [row for row in generic_events.values() if row["protocol_id"] == protocol_id]
+    if event is not None and matching or len(matching) > 1:
+        raise ValueError("paired protocol version identity ambiguous")
+    if matching:
+        return generic.read_carrier(session, protocol_id)
     if event is None:
         raise ValueError("registered comparison unavailable")
     registry._sync(session.ledger, registry._EVENTS, check)
@@ -165,11 +173,19 @@ def _registered(session, protocol_id, reserved, check):
 
 
 def _ready(protocol):
+    generic = protocol["protocol"].get("schema_version") == "generic_paired_carrier_v2"
     return (
         protocol["timing_status"] == "before_start"
         and protocol["current_configuration_status"] == "matching"
         and protocol["current_source_status"] == "matching"
-        and protocol["current_model_status"] == "available"
+        and (
+            protocol["current_model_status"] == "available"
+            if not generic
+            else protocol["current_model_status"] == "not_applicable"
+            and protocol.get("preplan_status") == "verified"
+            and protocol.get("current_method_status") == "matching"
+            and protocol.get("status") == "ready"
+        )
     )
 
 
@@ -179,7 +195,22 @@ def _binding_ready(protocol):
         protocol["timing_status"] == "before_start"
         and protocol["current_configuration_status"] == "matching"
         and protocol["current_source_status"] == "matching"
+        and (
+            protocol["protocol"].get("schema_version") != "generic_paired_carrier_v2"
+            or protocol.get("preplan_status") == "verified"
+            and protocol.get("current_method_status") == "matching"
+            and protocol.get("status") == "ready"
+        )
     )
+
+
+def _protocol_observed(protocol):
+    """v2 使用真实完成观察，旧协议保留原回执时序。"""
+    if protocol["protocol"].get("schema_version") == "generic_paired_carrier_v2":
+        return _instant(
+            protocol["completion"]["completion_observation"]["post_sync_observation"]["observed_at"]
+        )
+    return _instant(protocol["durability_receipt"]["observed_at"])
 
 
 def verify_controlled_binding(session, paired_path, protocol_id, *, reserved_account, db):
@@ -241,7 +272,7 @@ def verify_controlled_binding(session, paired_path, protocol_id, *, reserved_acc
             binding["store_inode"],
         ):
             raise ValueError("paired control file identity changed")
-        protocol_observed = _instant(protocol["durability_receipt"]["observed_at"])
+        protocol_observed = _protocol_observed(protocol)
         started_at = _instant(stored["started_at"])
         control_observed = _instant(observation["observed_at"])
         if started_at < protocol_observed:
@@ -273,10 +304,27 @@ def verify_controlled_binding(session, paired_path, protocol_id, *, reserved_acc
         }
 
 
-def initialize_comparison(session, protocol):
+def initialize_comparison(session, protocol, *, preplan_id=None):
     """固定真实协议与双账户身份，返回实际写后状态及可恢复路径。"""
     with session.lock, session.ledger.lock, directories._pinned_root(session.ledger) as check:
-        registered = registry.register(session, protocol)
+        version = (
+            protocol.get("schema_version")
+            if isinstance(protocol, dict)
+            else getattr(protocol, "schema_version", None)
+        )
+        if version == "generic_paired_carrier_v2":
+            from . import generic_paired_carrier_registry as generic
+
+            if preplan_id is None:
+                raise ValueError("generic carrier preplan identity required")
+            created = generic.register_carrier(session, protocol, preplan_id=preplan_id)
+            if created.get("status") != "ready":
+                raise ValueError("generic carrier registration is unavailable")
+            registered = generic.read_carrier(session, created["protocol_id"])
+        else:
+            if preplan_id is not None:
+                raise ValueError("legacy carrier cannot use generic preplan identity")
+            registered = registry.register(session, protocol)
         if not _ready(registered):
             raise ValueError("comparison protocol is not ready for local simulation")
         folder = _folder(session)
@@ -292,7 +340,7 @@ def initialize_comparison(session, protocol):
         plans, observations, bindings = _records(session.ledger, now)
         plan = plans.get(plan_id)
         start = _instant(registered["protocol"]["start_at"])
-        protocol_observed = _instant(registered["durability_receipt"]["observed_at"])
+        protocol_observed = _protocol_observed(registered)
         if now < protocol_observed:
             raise ValueError("paired control clock precedes registered protocol")
         if plan is None:

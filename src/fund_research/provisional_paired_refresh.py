@@ -5,8 +5,9 @@
 # PaperStore 的事务结算、provisional_paired_store 的专库身份校验，及
 # provisional_paired_control 的事前计划、协议和实际数据库绑定校验。
 # 协议写后观察须严格先于配对账户初始化，时点相等无法建立本机先后关系。
-# 已绑定订单的结算只依赖已固定的身份和事前时序，当前模型、源码或启用状态变化
-# 分别保留在控制层状态中，已有订单继续按照冻结规则结算。
+# 旧协议按冻结身份和事前时序推进结算；v2 还须核验当前注册源码身份。
+# 配置停用后，来源及绑定可信的已有订单继续按照冻结规则结算。
+# 通用 v2 载体使用其独立注册事件与完成观察；旧协议继续使用原有事件与回执。
 # 输入是已有批次与受控本地路径；来源真实性属于采集时的声明，不在本模块认证。
 
 import json
@@ -99,8 +100,36 @@ def _batch_rows(db, identity):
 
 
 def _protocol(session, view, now):
-    events, receipts = registry._records(session.ledger, now)
     identity = view["identity"]
+    if identity["protocol"].get("schema_version") == "generic_paired_carrier_v2":
+        from . import generic_paired_carrier_registry as generic
+
+        try:
+            events, receipts, completions = generic._records(session.ledger, now)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("generic paired carrier protocol proof invalid") from exc
+        matches = [
+            event for event in events.values() if event["event_id"] == identity["protocol_event_id"]
+        ]
+        if len(matches) != 1:
+            raise ValueError("generic paired carrier protocol unavailable")
+        event = matches[0]
+        done = [
+            completions[key]
+            for key, observation in receipts.items()
+            if observation["event_id"] == event["event_id"] and key in completions
+        ]
+        if (
+            event["event_sha256"] != identity["protocol_event_sha256"]
+            or event["identity"]["policy"] != identity["protocol"]
+            or len(done) != 1
+            or _instant(done[0]["completion_observation"]["post_sync_observation"]["observed_at"])
+            >= _instant(view["started_at"])
+            or view["timing_status"] != "before_start"
+        ):
+            raise ValueError("generic paired carrier protocol proof invalid")
+        return event["protocol_id"]
+    events, receipts = registry._records(session.ledger, now)
     matches = [e for e in events.values() if e["event_id"] == identity["protocol_event_id"]]
     if len(matches) != 1:
         raise ValueError("paired comparison protocol unavailable")
@@ -115,6 +144,18 @@ def _protocol(session, view, now):
     ):
         raise ValueError("paired comparison protocol proof invalid")
     return event["protocol_id"]
+
+
+def _require_historical_binding(binding):
+    """校验 v2 载体来源；配置停用可继续推进可信的已有订单。"""
+    protocol = binding["protocol"]
+    if protocol["protocol"].get("schema_version") == "generic_paired_carrier_v2" and (
+        protocol.get("status") != "ready"
+        or protocol.get("preplan_status") != "verified"
+        or protocol.get("current_method_status") != "matching"
+        or protocol.get("current_source_status") != "matching"
+    ):
+        raise ValueError("generic paired carrier historical proof unavailable")
 
 
 def _read_batch(session, batch, funds, now):
@@ -247,18 +288,35 @@ def refresh_paired(session, path, batch):
     ):
         versions._sync_ledgers(session.ledger, check_ledger)
         for name in (registry._EVENTS, registry._RECEIPTS):
-            registry._sync(session.ledger, name, check_ledger)
+            if (session.ledger.root / f"{name}.jsonl").exists():
+                registry._sync(session.ledger, name, check_ledger)
         with (
             cases._reserve_account(session) as reserved_account,
             _database(path, session.clock) as (db, view, check_database),
         ):
             now = _instant(session.clock())
             protocol_id = _protocol(session, view, now)
+            if view["identity"]["protocol"].get("schema_version") == "generic_paired_carrier_v2":
+                from . import generic_paired_carrier_registry as generic
+
+                for name in (
+                    generic._EVENTS,
+                    generic._OBSERVATIONS,
+                    generic._COMPLETIONS,
+                    generic._ACKS,
+                    generic._ACK_CONFIRMATIONS,
+                    generic._UNCERTAINTIES,
+                ):
+                    if (session.ledger.root / f"{name}.jsonl").exists():
+                        registry._sync(session.ledger, name, check_ledger)
+                if _protocol(session, view, _instant(session.clock())) != protocol_id:
+                    raise ValueError("generic paired carrier changed during refresh")
             binding = control.verify_controlled_binding(
                 session, path, protocol_id, reserved_account=reserved_account, db=db
             )
             if binding["timing_status"] != "before_start":
                 raise ValueError("paired control binding was not established before start")
+            _require_historical_binding(binding)
             rows = _batch_rows(db, view["identity_sha256"])
             saved, history, coverage, provenance = _read_batch(
                 session, batch, view["identity"]["protocol"]["funds"], now
@@ -327,6 +385,7 @@ def refresh_paired(session, path, batch):
             )
             if binding["timing_status"] != "before_start":
                 raise ValueError("paired control binding was not established before start")
+            _require_historical_binding(binding)
             check_ledger()
             check_database()
             db.commit()

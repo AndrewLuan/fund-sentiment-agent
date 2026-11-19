@@ -11,6 +11,7 @@ prepare_default_comparison 读取已登记的方法和开发候选模型，复�
 周期锁和账本锁覆盖查找与初始化，同基金范围已有自动窗口时保留其协议；
 配置变化须等待该窗口结束后再建立新的协议。
 没有合格模型或唯一方法时返回 waiting；持久化或账本损坏等异常继续向调用者报告。
+同基金范围已有尚未结束的固定期限前置计划时，旧自动比较等待该窗口结束。
 该入口只创建本机模拟账户和登记记录，不采集行情、不创建预测或订单、不调用 LLM。
 """
 
@@ -241,6 +242,20 @@ def prepare_default_comparison(session, *, project_root, defaults, selection_pol
     selection.plan_candidate({}, selection_policy, {}, [])
     with session.lock, session.ledger.lock:
         now = _instant(session.clock())
+        from . import fixed_horizon_paired_auto_plan as fixed_plans
+
+        for item in fixed_plans.read_plans(session, now=now):
+            template = item["event"]["identity"]["fixed_policy_template"]
+            if (
+                set(template["funds"]) & set(session.funds)
+                and now.astimezone(_ZONE).date()
+                <= datetime.fromisoformat(template["end_date"]).date()
+            ):
+                return {
+                    "status": "waiting",
+                    "reason": "overlapping_fixed_comparison",
+                    "plan_id": item["plan_id"],
+                }
         try:
             method = _method(session, project_root, defaults, now)
         except FileNotFoundError:

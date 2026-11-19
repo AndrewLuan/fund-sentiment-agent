@@ -1124,6 +1124,44 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 
 `forward-paired-terminal PROTOCOL_ID` 在两臂持仓、订单和已登记分红均完成后，核对现金与费用并计算清算后的各臂净收益和差额；待到账或证据不足分别保持 pending 或 unknown。该结果与窗口内权益曲线、主账户胜率分别统计。
 
+### 固定期限双臂研究接口
+
+使用 `schema fixed-horizon-paired` 查看策略字段。自动准备读取固定期限未来评价和基金配置，事前登记通用载体、v2 逐批清算条款和固定策略；手动登记使用与影子评价匹配的 NAV 方法、基金规则和结束日。当前执行器仍在验证，未就绪时返回 `waiting`。这些命令供开发与离线验证使用。
+
+```bash
+.venv/bin/fund-research forward-fixed-paired-prepare --live-config config/forward.json
+.venv/bin/fund-research forward-fixed-paired-list --live-config config/forward.json
+.venv/bin/fund-research forward-fixed-paired-register PROTOCOL_ID policy.json --live-config config/forward.json
+.venv/bin/fund-research forward-fixed-paired-action PROTOCOL_ID FIXED_POLICY_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID --live-config config/forward.json
+.venv/bin/fund-research forward-fixed-paired-skip PROTOCOL_ID FIXED_POLICY_ID FUND_CODE TARGET_DATE REASON --live-config config/forward.json
+.venv/bin/fund-research forward-fixed-paired-apply PROTOCOL_ID FIXED_POLICY_ID ACTION_ID --live-config config/forward.json
+```
+
+策略事件的 `record_id` 是 `FIXED_POLICY_ID`，动作事件的 `record_id` 是 `ACTION_ID`。有效 v2 评价信号用于冻结的买入门控；信号缺失时按策略中固定的回退规则处理。跳过与动作按基金、目标日和策略互斥。已登记账户可继续使用 `forward-paired-refresh`、`forward-paired-cases`、`forward-paired-liquidate-lots` 和 `forward-paired-terminal` 查看或推进对应模拟记录。
+
+通用 v2 载体在窗口前使用独立晋升研究政策。自动准备读取 `config/fixed-horizon-promotion-defaults.json`，结合载体冻结的阈值，先固定自动计划再登记政策与评价实现；已有计划始终沿用原阈值、最小提前量和评价器身份。手动登记的 `thresholds.json` 完整填写与载体一致的 `min_completed`、`min_dates`、`min_excess_return`、`max_drawdown`、`max_unknown_fraction`，以及事前指定的 `min_opportunities`、`min_opportunity_dates`、`max_single_loss`。登记政策后再事前绑定评价实现；两者均使用实际观察时间。评价器尚未就绪时绑定返回等待状态。
+
+```bash
+.venv/bin/fund-research forward-fixed-promotion-v2-prepare PROTOCOL_ID FIXED_POLICY_ID --live-config config/forward.json
+.venv/bin/fund-research forward-fixed-promotion-v2-register PROTOCOL_ID FIXED_POLICY_ID thresholds.json --live-config config/forward.json
+.venv/bin/fund-research forward-fixed-promotion-v2-read PROTOCOL_ID PROMOTION_ID --live-config config/forward.json
+.venv/bin/fund-research forward-fixed-promotion-v2-bind PROTOCOL_ID PROMOTION_ID --live-config config/forward.json
+.venv/bin/fund-research forward-fixed-promotion-v2-binding PROTOCOL_ID BINDING_ID --live-config config/forward.json
+.venv/bin/fund-research forward-fixed-promotion-v2-evaluate PROTOCOL_ID PROMOTION_ID BINDING_ID --live-config config/forward.json
+```
+
+政策和绑定分别使用返回事件的 `record_id`。评价保留每只基金与目标日的完整机会、缺失和跳过，输出账户现金变动、逐批利润及已核验的数值舍入差。结果是本机模拟研究，独立时间、外部来源和历史数值上下文各按实际证明状态报告。
+
+旧模型载体完成固定期限配对策略登记后，可在策略窗口开始前登记原版本本机晋升评价口径。`PROTOCOL_ID` 是受控配对载体身份，`FIXED_POLICY_ID` 是已观察固定期限策略事件的 `record_id`：
+
+```bash
+.venv/bin/fund-research forward-fixed-promotion-register PROTOCOL_ID FIXED_POLICY_ID --live-config config/forward.json
+.venv/bin/fund-research forward-fixed-promotion-read PROTOCOL_ID PROMOTION_ID --live-config config/forward.json
+.venv/bin/fund-research forward-fixed-promotion-evaluate PROTOCOL_ID PROMOTION_ID --live-config config/forward.json
+```
+
+登记结果的 `event.record_id` 为 `PROMOTION_ID`。协议沿用载体事前冻结的收益差、回撤、缺失比例和样本门槛，计算完整基金与开放日机会窗口，并按不同目标日统计时间组。候选净收益须严格超过基线且达到冻结收益门槛；完整回撤需要每个预期估值日可比。结果属于本机模拟研究，来源、公司行为及独立时间的认证状态分别保留；登记和评价均不改变主账户。当前固定执行器逐笔案例适配尚未完成，窗口结束后的评价返回 `waiting` 及对应原因。
+
 ### 固定期限共同影子场景
 
 `forward-counterfactual-prepare` 按 `config/shadow-counterfactual-defaults.json` 准备未来无模型计划；默认窗口为 180 个自然日，持有 10 个基金开放日，基金及每次模拟金额来自前向配置。使用 `schema counterfactual-protocol` 查看绑定模型的固定期限观察协议，使用 `schema counterfactual-cold-protocol` 查看无模型冷启动协议；自定义计划可在窗口开始前以 `forward-counterfactual-register policy.json` 登记，再用 `forward-counterfactual-plan PLAN_ID` 读取事前证明。`forward-counterfactual-list` 展示协议窗口、场景和待推进状态。对符合协议的准时 NAV 买入预测，使用 `forward-counterfactual-create PLAN_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID` 建立独立场景；绑定模型的协议可通过 `--signal-id` 记录已有收益信号，信号缺失的预测也可纳入。每次净值刷新后，`forward-counterfactual-refresh SCENARIO_KEY --redemption-status 状态` 使用最近的已保存批次推进买入、固定期限退出、确认及到账；状态可为 `open`、`closed` 或 `unknown`，需依据实际公告记录。

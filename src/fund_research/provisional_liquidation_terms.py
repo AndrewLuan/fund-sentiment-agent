@@ -128,12 +128,37 @@ def _records(ledger, protocols, protocol_receipts, now):
 
 def _protocol(session, protocol_id, now):
     protocols, receipts = registry._records(session.ledger, now)
+    # 保留两类载体的原始事件与观察回执；泛型完成观察只附在内存视图中。
+    from . import generic_paired_carrier_registry as generic
+
+    generic_events, generic_receipts, completions = generic._records(session.ledger, now)
+    for raw in generic_events.values():
+        key = raw["protocol_id"]
+        if key in protocols:
+            raise ValueError("comparison protocol identity collision")
+        matches = [
+            (obs, completions[attempt])
+            for attempt, obs in generic_receipts.items()
+            if obs["event_id"] == raw["event_id"] and attempt in completions
+        ]
+        if not matches:
+            continue
+        observation, completion = matches[0]
+        post_sync = completion["completion_observation"]["post_sync_observation"]
+        protocols[key] = {**raw, "_generic_post_sync": post_sync}
+        receipts[raw["event_id"]] = observation
     event = protocols.get(protocol_id)
     if event is None:
         raise ValueError("registered comparison unavailable")
     if event["event_id"] not in receipts:
         raise ValueError("comparison protocol observation unavailable")
-    registry._verify_bound_records(session, event, now)
+    if "_generic_post_sync" in event:
+        identity = event["identity"]
+        plan = generic._preplan(session, identity["policy"], identity["preplan"]["plan_id"], now)
+        if plan != identity["preplan"]:
+            raise ValueError("generic carrier preplan unavailable")
+    else:
+        registry._verify_bound_records(session, event, now)
     return event, protocols, receipts
 
 
@@ -233,6 +258,8 @@ def register_liquidation_terms(session, protocol_id, terms):
     with session.lock, session.ledger.lock, directories._pinned_root(session.ledger) as check:
         now = _instant(session.clock())
         protocol, protocols, protocol_receipts = _protocol(session, protocol_id, now)
+        if "_generic_post_sync" in protocol:
+            raise ValueError("generic carrier requires lot liquidation terms")
         _reject_lot_terms(session, protocol_id, protocols, protocol_receipts, now)
         _require_auto_plan(session, protocol_id, "v1", content, now, check)
         events, receipts = _records(session.ledger, protocols, protocol_receipts, now)

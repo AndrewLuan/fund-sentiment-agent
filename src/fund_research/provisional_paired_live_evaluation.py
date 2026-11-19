@@ -20,14 +20,13 @@ from . import provisional_trade_cases as cases
 from . import trusted_model_bytes
 from . import versioned_nav_store as versions
 from .paper import _close, _instant, _session
-from .provisional_comparison_policy import ProvisionalComparisonPolicy
 
 _ZONE = ZoneInfo("Asia/Shanghai")
 
 
 def expected_observation_dates(policy, *, as_of, recorded_dates=()):
     """统计已到期开放日；启动日收盘前已启动时纳入，另展示实际记录日。"""
-    policy = ProvisionalComparisonPolicy.model_validate(policy)
+    policy = evaluation._parse_policy(policy)
     today = _instant(as_of).astimezone(_ZONE).date()
     start = policy.start_at.astimezone(_ZONE).date()
     limit = min(today - timedelta(days=1), policy.end_date)
@@ -104,8 +103,9 @@ def evaluate_saved_paired(session, path, *, as_of=None):
             )
             if binding["timing_status"] != "before_start":
                 raise ValueError("paired control binding was not established before start")
+            refresh._require_historical_binding(binding)
             identity = view["identity"]
-            policy = ProvisionalComparisonPolicy.model_validate(identity["protocol"])
+            policy = evaluation._parse_policy(identity["protocol"])
             batches = refresh._batch_rows(db, view["identity_sha256"])
             nav_ledger = {
                 name: session.ledger._read(name)

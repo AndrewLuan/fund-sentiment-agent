@@ -1,0 +1,6 @@
+{
+  "min_opportunities": 20,
+  "min_opportunity_dates": 10,
+  "max_single_loss": "0.10",
+  "minimum_lead_minutes": 10
+}

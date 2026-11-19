@@ -30,6 +30,10 @@ forward-provisional-future-evaluation 按已结清模拟买卖评价该信号及
 forward-shadow-learning/research 准备并评价指定方向和开放日期限的影子样本与隔离折。
 forward-paired-* 管理独立的双臂模拟比较：固定协议、逐基金动作和共享净值批次，
 配对账户和主 sentiment 账户的订单及胜率分别保存。
+forward-fixed-paired-* 发现固定期限配对账户、登记策略并冻结逐基金动作或跳过，
+执行入口复用受控双臂事务；执行器和依赖未就绪时保留等待状态。
+forward-fixed-promotion-* 登记、读取和评价固定期限配对的本机晋升研究协议；
+入口不改变主账户策略，固定执行器的逐笔案例适配缺失时保留等待。
 forward-trade-research 在现有前向账本中冻结可信交易案例并运行离线开发折，
 该入口注入只读账户访问器，禁止在预检后创建或改写账户库。
 只写案例和研究归档，不取数或提交订单；数据不足保留状态。
@@ -1283,6 +1287,142 @@ def forward_paired_initialize(
     output(result)
 
 
+@app.command("forward-fixed-paired-prepare")
+@friendly_errors
+def forward_fixed_paired_prepare(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """按冻结的未来评价和工程配置准备固定期限配对载体。"""
+    from .fixed_horizon_paired_defaults import load_defaults, prepare_default_fixed_paired
+
+    fixed, carrier, selection = load_defaults(ctx.obj["root"])
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = prepare_default_fixed_paired(
+            session,
+            project_root=ctx.obj["root"],
+            fixed_defaults=fixed,
+            carrier_defaults=carrier,
+            selection_policy=selection,
+        )
+    output(result)
+
+
+@app.command("forward-fixed-paired-list")
+@friendly_errors
+def forward_fixed_paired_list(ctx: typer.Context, live_config: Path = Path("config/forward.json")):
+    """只读发现固定期限配对策略及待结算账户。"""
+    from .fixed_horizon_paired_discovery import discover_fixed_paired
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = discover_fixed_paired(session)
+    output(result)
+
+
+@app.command("forward-fixed-paired-register")
+@friendly_errors
+def forward_fixed_paired_register(
+    ctx: typer.Context,
+    protocol_id: str,
+    policy_file: Path,
+    live_config: Path = Path("config/forward.json"),
+):
+    """在已控制的双账户载体上事前登记固定期限策略。"""
+    from .fixed_horizon_paired_evidence import register_policy
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = register_policy(
+            session,
+            _paired_path(session, protocol_id),
+            carrier_protocol_id=protocol_id,
+            policy=read_json(policy_file),
+        )
+    output(result)
+
+
+@app.command("forward-fixed-paired-action")
+@friendly_errors
+def forward_fixed_paired_action(
+    ctx: typer.Context,
+    protocol_id: str,
+    policy_id: str,
+    intent_id: Annotated[str, typer.Option("--intent-id")] = ...,
+    prediction_id: Annotated[str, typer.Option("--prediction-id")] = ...,
+    live_config: Path = Path("config/forward.json"),
+):
+    """为已登记固定期限策略冻结一只基金的双臂动作。"""
+    from .fixed_horizon_paired_evidence import freeze_action
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = freeze_action(
+            session,
+            _paired_path(session, protocol_id),
+            policy_id=policy_id,
+            intent_id=intent_id,
+            prediction_id=prediction_id,
+        )
+    output(result)
+
+
+@app.command("forward-fixed-paired-skip")
+@friendly_errors
+def forward_fixed_paired_skip(
+    ctx: typer.Context,
+    protocol_id: str,
+    policy_id: str,
+    fund_code: str,
+    target_date: str,
+    reason: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """为缺少预测的基金固定本轮跳过原因。"""
+    from .fixed_horizon_paired_skip import freeze_skip
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = freeze_skip(
+            session,
+            _paired_path(session, protocol_id),
+            policy_id=policy_id,
+            fund_code=fund_code,
+            target_date=target_date,
+            reason=reason,
+        )
+    output(result)
+
+
+@app.command("forward-fixed-paired-apply")
+@friendly_errors
+def forward_fixed_paired_apply(
+    ctx: typer.Context,
+    protocol_id: str,
+    policy_id: str,
+    action_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """原子提交或恢复固定期限策略的一只基金模拟结果。"""
+    from .fixed_horizon_paired_executor import apply_fixed_action
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = apply_fixed_action(
+            session,
+            _paired_path(session, protocol_id),
+            policy_id=policy_id,
+            action_id=action_id,
+        )
+    output(result)
+
+
 @app.command("forward-paired-action")
 @friendly_errors
 def forward_paired_action(
@@ -1424,6 +1564,189 @@ def forward_paired_cases(
         ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
     ) as session:
         result = audit_paired_cases(session, _paired_path(session, protocol_id))
+    output(result)
+
+
+@app.command("forward-fixed-promotion-register")
+@friendly_errors
+def forward_fixed_promotion_register(
+    ctx: typer.Context,
+    protocol_id: str,
+    fixed_policy_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """在固定期限配对窗口前登记本机晋升评价口径。"""
+    from .fixed_horizon_promotion import register_promotion
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = register_promotion(
+            session, _paired_path(session, protocol_id), fixed_policy_id=fixed_policy_id
+        )
+    output(result)
+
+
+@app.command("forward-fixed-promotion-v2-prepare")
+@friendly_errors
+def forward_fixed_promotion_v2_prepare(
+    ctx: typer.Context,
+    protocol_id: str,
+    fixed_policy_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """按配置事前固定 v2 晋升阈值及评价器身份。"""
+    from .fixed_horizon_promotion_defaults import load_defaults, prepare_default_promotion
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = prepare_default_promotion(
+            session,
+            _paired_path(session, protocol_id),
+            fixed_policy_id=fixed_policy_id,
+            defaults=lambda: load_defaults(ctx.obj["root"]),
+        )
+    output(result)
+
+
+@app.command("forward-fixed-promotion-v2-register")
+@friendly_errors
+def forward_fixed_promotion_v2_register(
+    ctx: typer.Context,
+    protocol_id: str,
+    fixed_policy_id: str,
+    thresholds_file: Path,
+    live_config: Path = Path("config/forward.json"),
+):
+    """在通用载体窗口前登记完整的固定期限收益与风险门槛。"""
+    from .fixed_horizon_promotion_v2 import register_promotion
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = register_promotion(
+            session,
+            _paired_path(session, protocol_id),
+            fixed_policy_id=fixed_policy_id,
+            thresholds=read_json(thresholds_file),
+        )
+    output(result)
+
+
+@app.command("forward-fixed-promotion-v2-read")
+@friendly_errors
+def forward_fixed_promotion_v2_read(
+    ctx: typer.Context,
+    protocol_id: str,
+    promotion_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """读取通用载体的事前晋升评价政策。"""
+    from .fixed_horizon_promotion_v2 import read_promotion
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = read_promotion(session, _paired_path(session, protocol_id), promotion_id)
+    output(result)
+
+
+@app.command("forward-fixed-promotion-v2-bind")
+@friendly_errors
+def forward_fixed_promotion_v2_bind(
+    ctx: typer.Context,
+    protocol_id: str,
+    promotion_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """在窗口前将本机评价实现绑定到 v2 晋升政策。"""
+    from .fixed_horizon_promotion_evaluator_binding import register_binding
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = register_binding(
+            session, _paired_path(session, protocol_id), promotion_id=promotion_id
+        )
+    output(result)
+
+
+@app.command("forward-fixed-promotion-v2-binding")
+@friendly_errors
+def forward_fixed_promotion_v2_binding(
+    ctx: typer.Context,
+    protocol_id: str,
+    binding_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """读取事前固定的 v2 本机评价实现绑定。"""
+    from .fixed_horizon_promotion_evaluator_binding import read_binding
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = read_binding(session, _paired_path(session, protocol_id), binding_id)
+    output(result)
+
+
+@app.command("forward-fixed-promotion-v2-evaluate")
+@friendly_errors
+def forward_fixed_promotion_v2_evaluate(
+    ctx: typer.Context,
+    protocol_id: str,
+    promotion_id: str,
+    binding_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """只读评价完整机会和已到账双臂收益。"""
+    from .fixed_horizon_promotion_v2_evaluation import evaluate_promotion
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = evaluate_promotion(
+            session,
+            _paired_path(session, protocol_id),
+            promotion_id=promotion_id,
+            binding_id=binding_id,
+        )
+    output(result)
+
+
+@app.command("forward-fixed-promotion-read")
+@friendly_errors
+def forward_fixed_promotion_read(
+    ctx: typer.Context,
+    protocol_id: str,
+    promotion_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """读取并复验已有固定期限配对晋升口径。"""
+    from .fixed_horizon_promotion import read_promotion
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = read_promotion(session, _paired_path(session, protocol_id), promotion_id)
+    output(result)
+
+
+@app.command("forward-fixed-promotion-evaluate")
+@friendly_errors
+def forward_fixed_promotion_evaluate(
+    ctx: typer.Context,
+    protocol_id: str,
+    promotion_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """读取配对研究证据并报告本机晋升评价状态。"""
+    from .fixed_horizon_promotion import evaluate_promotion
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = evaluate_promotion(session, _paired_path(session, protocol_id), promotion_id)
     output(result)
 
 
@@ -2171,6 +2494,7 @@ def forward_register_dividend(
 def schema(kind: str):
     """输出研究请求、现金分红选择或公告输入的 JSON Schema。"""
     from .collection_review import CollectionPlanInput, CollectionReviewInput
+    from .fixed_horizon_paired_policy import FixedHorizonPairedPolicy
     from .fund_risk import FundRiskRequest
     from .paper import CashDistributionElection, CashDividend
     from .provisional_comparison_policy import ProvisionalComparisonPolicy
@@ -2193,6 +2517,7 @@ def schema(kind: str):
         "collection-plan": CollectionPlanInput,
         "collection-review": CollectionReviewInput,
         "provisional-comparison": ProvisionalComparisonPolicy,
+        "fixed-horizon-paired": FixedHorizonPairedPolicy,
         "counterfactual-protocol": CounterfactualProtocol,
         "counterfactual-cold-protocol": CounterfactualColdProtocol,
         "counterfactual-evaluation": FutureEvaluationProtocol,

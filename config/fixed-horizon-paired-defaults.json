@@ -1,0 +1,4 @@
+{
+  "min_fixed_horizon_probability": 0.6,
+  "unavailable_buy_fallback": "nav_baseline"
+}

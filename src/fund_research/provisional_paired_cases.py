@@ -11,15 +11,17 @@ _nav_proof 将已成交订单关联到账户快照对应的历史净值批次、
 依赖 provisional_paired_daily 的事件读取与已提交结果校验；不创建决定、案例回执、
 预测、订单或状态转换。输出属于本机暂定模拟研究，来源与公司行为覆盖保持未知，
 配对账户不会纳入主账户胜率。调用者不得把结果当作跨策略共同标签或晋升依据。
+固定期限载体由 fixed_horizon_paired_cases 负责策略、动作、信号和清算证明；
+本入口按事前 claim 分派，保留旧配对协议的原有审计路径。
 """
 
 from collections import Counter
 from decimal import Decimal
+from pathlib import Path
 
 from . import ledger_net_audit, trusted_model_bytes
 from . import paired_portfolio_protocol as directories
 from . import provisional_comparison_policy as comparison
-from . import provisional_comparison_registry as registry
 from . import provisional_liquidation_terms as terms
 from . import provisional_paired_control as control
 from . import provisional_paired_daily as daily
@@ -37,7 +39,7 @@ from .paper import _instant
 def _liquidation_proofs(session, db, view, protocol, binding, now, check):
     """读取事前条款与订单证明，保持数据库只读并核验完整请求。"""
     protocol_id = protocol["protocol_id"]
-    protocols, protocol_receipts = registry._records(session.ledger, now)
+    _, protocols, protocol_receipts = terms._protocol(session, protocol_id, now)
     old_events, old_receipts = terms._records(session.ledger, protocols, protocol_receipts, now)
     lot_events, lot_receipts = lot_liquidation._records(session, protocols, protocol_receipts, now)
     old, lot = old_events.get(protocol_id), lot_events.get(protocol_id)
@@ -51,6 +53,10 @@ def _liquidation_proofs(session, db, view, protocol, binding, now, check):
         or _instant(event["recorded_at"]) < _instant(binding["binding"]["recorded_at"])
     ):
         raise ValueError("liquidation terms receipt or binding unavailable")
+    if lot and not lot_liquidation._generic_complete(
+        session, protocols[protocol_id], event, receipt, now
+    ):
+        raise ValueError("liquidation terms completion unavailable")
     version = "v1" if old else "v2"
     module = liquidation if old else lot_liquidation
     terms._require_auto_plan(session, protocol_id, version, event["identity"]["terms"], now, check)
@@ -305,6 +311,14 @@ def _nav_proof(session, batches, protocol, state, order, now):
 
 def audit_paired_cases(session, path):
     """审计一个已控制绑定的双臂专库，返回逐臂批次及未知原因。"""
+    from . import fixed_horizon_paired_guard as fixed_guard
+
+    with session.lock, session.ledger.lock:
+        claims = fixed_guard._claims(session.ledger, _instant(session.clock()))
+        if Path(path).stem in claims:
+            from . import fixed_horizon_paired_cases as fixed_cases
+
+            return fixed_cases.audit_fixed_paired_cases(session, path)
     with (
         session.lock,
         session.ledger.lock,
@@ -317,6 +331,7 @@ def audit_paired_cases(session, path):
         ):
             db.execute("PRAGMA query_only = ON")
             protocol_id = refresh._protocol(session, view, now)
+            fixed_guard.require_legacy_carrier(session, db, protocol_id)
             binding = control.verify_controlled_binding(
                 session, path, protocol_id, reserved_account=reserved, db=db
             )
@@ -483,5 +498,6 @@ def audit_paired_cases(session, path):
                 "price_source_authentication": "unknown",
                 "included_in_account_win_rate": False,
                 "formal_model_authorization": False,
+                **lot_liquidation._observation_boundary(protocol),
                 "arms": arms,
             }

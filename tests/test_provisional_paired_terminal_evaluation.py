@@ -360,3 +360,69 @@ def test_reconciliation_checks_multiple_paid_lots_and_different_sale_days():
     assert result["status"] == "completed"
     assert result["paid_registered_dividends"] == "5"
     assert result["net_profit"] == "40"
+
+
+def test_fixed_terminal_reconciles_exact_decimal_replay_and_rounding_adjustment():
+    state = {
+        "initial_cash": "100000",
+        "cash": "126069.5187165775347593582888",
+        "fees_paid": "0",
+        "orders": [
+            {
+                "order_id": "buy",
+                "side": "buy",
+                "status": "confirmed",
+                "fund_code": "000001",
+                "amount": "50000",
+                "fee": "0",
+            },
+            {
+                "order_id": "sell",
+                "side": "sell",
+                "status": "paid",
+                "fund_code": "000001",
+                "proceeds": "76069.51871657753475935828876",
+                "fee": "0",
+            },
+        ],
+        "lots": [{"units": "0"}],
+    }
+    audit = {
+        "batches": [
+            {
+                "status": "completed",
+                "ledger_profit_exact": "26069.51871657753475935828876",
+                "order_proofs": [
+                    {"order_id": key, "nav_proof": {"version": key}} for key in ("buy", "sell")
+                ],
+            }
+        ],
+        "cash_conservation": {
+            "status": "consistent_under_assumed_context",
+            "cash_context_assumption": "decimal28_half_even",
+            "cash_exact": state["cash"],
+            "fees_exact": "0",
+            "historical_decimal_context_authentication": "unknown",
+        },
+    }
+    result = terminal._reconcile(state, audit)
+    assert result["status"] == "completed"
+    assert result["net_profit"] == "26069.5187165775347593582888"
+    assert result["ledger_batch_profit"] == "26069.51871657753475935828876"
+    assert Decimal(result["cash_rounding_adjustment"]) == Decimal("4e-23")
+    assert result["historical_decimal_context_authentication"] == "unknown"
+    for location, field, value in (
+        ("account", "cash", "126069.51871657753475935828876"),
+        ("account", "fees_paid", "1"),
+        ("buy", "amount", "49999"),
+        ("sell", "proceeds", "76069"),
+        ("sell", "fee", "1"),
+    ):
+        damaged = deepcopy(state)
+        target = (
+            damaged
+            if location == "account"
+            else next(row for row in damaged["orders"] if row["order_id"] == location)
+        )
+        target[field] = value
+        assert terminal._reconcile(damaged, audit)["status"] == "unknown"
