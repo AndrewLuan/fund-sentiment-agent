@@ -6,6 +6,7 @@
 import json
 from datetime import date, timedelta
 from hashlib import sha256
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
@@ -17,10 +18,20 @@ from fund_research.workflow_trade_audit import audit_workflow
 
 @pytest.fixture
 def completed(rig):
+    from fund_research import forward_cycle_registry
+
     live, clock, market = rig
-    live.cycle()
+    original_freeze = forward_cycle_registry.freeze_cycle
+
+    def freeze_then_advance(*args, **kwargs):
+        result = original_freeze(*args, **kwargs)
+        clock[0] += timedelta(microseconds=1)
+        return result
+
+    with patch.object(forward_cycle_registry, "freeze_cycle", freeze_then_advance):
+        live.cycle()
     cycle = json.loads((live.root / "cycle-latest.json").read_bytes())
-    now = clock[0]
+    frozen_cycle = forward_cycle_registry.read_cycle(live.ledger, cycle["registry"]["cycle_id"])
     clock[0] += timedelta(days=1)
     rows = [
         dict(fund_code=code, nav_date="2025-03-04", nav="1", observed_at=clock[0].isoformat())
@@ -38,6 +49,28 @@ def completed(rig):
     market["last"] = date(2025, 3, 5)
     snapshot = live.root / "synthetic-sell-snapshot.csv"
     pd.concat([live.fetcher(code) for code in live.funds]).to_csv(snapshot, index=False)
+    snapshot_sha = sha256(snapshot.read_bytes()).hexdigest()
+    sale_cycle = {
+        "cycle": {
+            "cycle_id": "synthetic-sale",
+            "context": {
+                "base_nav_date": "2025-03-05",
+                "target_nav_date": "2025-03-06",
+                "deadline": sell_deadline.isoformat(),
+                "information_cutoff": sell_now.isoformat(),
+                "snapshot_sha256": snapshot_sha,
+                "method_id": method_id,
+                "funds": cycle["fund_rules"],
+                "thresholds": cycle["strategy_thresholds"],
+            },
+            "event": {"recorded_at": sell_now.isoformat()},
+            "receipt": {"observed_at": sell_now.isoformat()},
+            "proof": {"completed_at": sell_now.isoformat()},
+        },
+        "application_verified": True,
+    }
+    # 先构造周期测试证明，再推进时钟登记卖出预测。
+    clock[0] += timedelta(microseconds=1)
     prediction = live.ledger.add_forecast(
         ForecastInput(
             fund_code="000001",
@@ -47,7 +80,7 @@ def completed(rig):
             deadline=sell_deadline,
             p_up=0.2,
             method_id=method_id,
-            data_snapshot_sha256=sha256(snapshot.read_bytes()).hexdigest(),
+            data_snapshot_sha256=snapshot_sha,
             rationale="synthetic",
         ),
         snapshot=snapshot,
@@ -91,45 +124,11 @@ def completed(rig):
     live.paper.advance(rows)
     clock[0] += timedelta(days=4)
     live.paper.advance(rows)
-    context = dict(
-        base_nav_date=cycle["base_nav_date"],
-        target_nav_date=cycle["target_nav_date"],
-        deadline=cycle["deadline"],
-        information_cutoff=cycle["information_cutoff"],
-        snapshot_sha256=cycle["snapshot_sha256"],
-        method_id=cycle["frequency_method_id"],
-        funds=cycle["fund_rules"],
-        thresholds=cycle["strategy_thresholds"],
-    )
     proof = {
-        "cycle": {
-            "cycle_id": "synthetic",
-            "context": context,
-            "event": {"recorded_at": now.isoformat()},
-            "receipt": {"observed_at": now.isoformat()},
-            "proof": {"completed_at": now.isoformat()},
-        },
+        "cycle": frozen_cycle,
         "application_verified": True,
     }
-    proof["sale_cycle"] = {
-        "cycle": {
-            "cycle_id": "synthetic-sale",
-            "context": {
-                "base_nav_date": "2025-03-05",
-                "target_nav_date": "2025-03-06",
-                "deadline": sell_deadline.isoformat(),
-                "information_cutoff": sell_now.isoformat(),
-                "snapshot_sha256": prediction.data_snapshot_sha256,
-                "method_id": method_id,
-                "funds": cycle["fund_rules"],
-                "thresholds": cycle["strategy_thresholds"],
-            },
-            "event": {"recorded_at": sell_now.isoformat()},
-            "receipt": {"observed_at": sell_now.isoformat()},
-            "proof": {"completed_at": sell_now.isoformat()},
-        },
-        "application_verified": True,
-    }
+    proof["sale_cycle"] = sale_cycle
     return live, buy, proof
 
 
@@ -155,6 +154,29 @@ def test_completed_association_and_no_notifications(completed):
     assert result["price_source_authentication"] == "unknown"
     assert result["payment_evidence"] == "simulated_order_and_dividend_state"
     assert sha256(open(live.paper.path, "rb").read()).hexdigest() == before
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_cycle_proof_equal_to_prediction_is_unknown(completed, side):
+    live, buy, proof = completed
+    orders = live.paper.report("frequency", [])["orders"]
+    order = next(o for o in orders if o["fund_code"] == "000001" and o["side"] == side)
+    prediction = next(
+        p
+        for p in live.ledger.records("predictions")
+        if p["prediction_id"] == order["prediction_id"]
+    )
+    cycle = proof["cycle"] if side == "buy" else proof["sale_cycle"]["cycle"]
+    cycle["proof"]["completed_at"] = prediction["issued_at"]
+
+    result = audit_workflow(live, "frequency", cycle_verifier=verifier(proof))
+    item = next(x for x in result["batches"] if x["buy_order_id"] == buy["order_id"])
+    assert item["status"] == "completed" and item["workflow_status"] == "unknown"
+    assert "cycle proof timing mismatch" in item["workflow_reason"]
+    assert result["summary"]["associated_completed"] == 0
+    assert result["summary"]["profitable"] == 0
+    assert result["cycle_authentication"] == "caller_declared"
+    assert result["alert_authorized"] is False
 
 
 def test_missing_cycle_proof_is_unknown(completed):
@@ -361,6 +383,20 @@ def test_two_partial_sales_require_each_cycle_proof(rig, monkeypatch):
     pd.concat([live.fetcher(code) for code in live.funds]).to_csv(path, index=False)
     snapshot_sha = sha256(path.read_bytes()).hexdigest()
     method_id = proof["sale_cycle"]["cycle"]["context"]["method_id"]
+    second = copy.deepcopy(proof["sale_cycle"])
+    cycle = second["cycle"]
+    cycle["cycle_id"] = "synthetic-second-sale"
+    cycle["context"].update(
+        base_nav_date=str(now.date()),
+        target_nav_date=str(target),
+        information_cutoff=now.isoformat(),
+        deadline=deadline.isoformat(),
+        snapshot_sha256=snapshot_sha,
+    )
+    cycle["event"]["recorded_at"] = now.isoformat()
+    cycle["receipt"]["observed_at"] = now.isoformat()
+    cycle["proof"]["completed_at"] = now.isoformat()
+    clock[0] += timedelta(microseconds=1)
     prediction = live.ledger.add_forecast(
         ForecastInput(
             fund_code="000001",
@@ -414,19 +450,6 @@ def test_two_partial_sales_require_each_cycle_proof(rig, monkeypatch):
     live.paper.advance(rows)
     clock[0] += timedelta(days=4)
     live.paper.advance(rows)
-    second = copy.deepcopy(proof["sale_cycle"])
-    cycle = second["cycle"]
-    cycle["cycle_id"] = "synthetic-second-sale"
-    cycle["context"].update(
-        base_nav_date=str(now.date()),
-        target_nav_date=str(target),
-        information_cutoff=now.isoformat(),
-        deadline=deadline.isoformat(),
-        snapshot_sha256=snapshot_sha,
-    )
-    cycle["event"]["recorded_at"] = now.isoformat()
-    cycle["receipt"]["observed_at"] = now.isoformat()
-    cycle["proof"]["completed_at"] = now.isoformat()
     first = verifier(proof)
 
     def both(account, prediction, intent, order):
@@ -441,6 +464,17 @@ def test_two_partial_sales_require_each_cycle_proof(rig, monkeypatch):
     assert item["workflow_status"] == "associated"
     assert len(item["identity"]["sales"]) == 2
     assert result["summary"]["associated_completed"] == 1
+
+    second["cycle"]["proof"]["completed_at"] = prediction.issued_at.isoformat()
+    result = audit_workflow(live, "frequency", cycle_verifier=both)
+    item = next(x for x in result["batches"] if x["buy_order_id"] == buy["order_id"])
+    assert item["status"] == "completed" and item["workflow_status"] == "unknown"
+    assert (
+        "sale" in item["workflow_reason"]
+        and "cycle proof timing mismatch" in item["workflow_reason"]
+    )
+    assert result["summary"]["associated_completed"] == 0
+    assert result["alert_authorized"] is False
 
     def missing_second(account, prediction, intent, order):
         return (

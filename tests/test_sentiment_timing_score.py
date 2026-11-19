@@ -1,0 +1,405 @@
+"""使用隔离账本验证舆情预测的只读时序评分和恢复边界。"""
+
+import json
+import sqlite3
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import test_sentiment_forecast_intent as fixtures
+from filelock import FileLock
+
+from fund_research import nav_snapshot_csv
+from fund_research import sentiment_forecast_intent as intents
+from fund_research.models import ForecastInput
+from fund_research.sentiment_timing_score import score_sentiment_timing
+from fund_research.settlement_input_registry import register_settlement_input
+
+
+@pytest.fixture
+def rig(tmp_path):
+    setup = fixtures.setup.__wrapped__(tmp_path.resolve())
+    ledger, paper, _, now, _, _, cycle = setup
+    context = cycle["context"]
+    with sqlite3.connect(paper.path) as db:
+        row = db.execute("SELECT state FROM accounts WHERE id='sentiment'").fetchone()
+        state = json.loads(row[0])
+        state["policy"] = {
+            "funds": sorted(context["funds"]),
+            "rules": context["funds"],
+            **context["thresholds"],
+        }
+        db.execute("UPDATE accounts SET state=? WHERE id='sentiment'", (json.dumps(state),))
+        db.commit()
+    session = SimpleNamespace(
+        lock=FileLock(str(tmp_path / "project.lock")),
+        ledger=ledger,
+        paper=paper,
+        clock=lambda: now[0],
+    )
+    return setup, session
+
+
+def _prepared(
+    rig,
+    *,
+    same_input=False,
+    same_forecast=False,
+    same_persistence=False,
+    monkeypatch=None,
+    interrupt=False,
+    late=False,
+):
+    setup, session = rig
+    ledger, paper, _, now, _, _, _ = setup
+    now[0] += timedelta(seconds=1)
+    bundle, request = fixtures.prepare(setup)
+    if not same_input:
+        now[0] += timedelta(seconds=1)
+    event = intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    if not same_forecast:
+        now[0] += timedelta(seconds=1)
+    original = ledger._append
+
+    def altered(name, item):
+        if interrupt and name == intents._PERSISTENCES:
+            raise OSError("synthetic interruption")
+        result = original(name, item)
+        if name == "predictions":
+            if late:
+                now[0] = request.deadline + timedelta(seconds=1)
+            elif not same_persistence:
+                now[0] += timedelta(microseconds=1)
+        return result
+
+    ledger._append = altered
+    try:
+        if interrupt:
+            with pytest.raises(OSError, match="interruption"):
+                intents.add_sentiment_forecast(ledger, paper, intent_id=event["event"]["intent_id"])
+            result = None
+        else:
+            result = intents.add_sentiment_forecast(
+                ledger, paper, intent_id=event["event"]["intent_id"]
+            )
+    finally:
+        ledger._append = original
+    return request, event, result
+
+
+def test_verified_pending_and_legacy_raw_are_separate(rig):
+    setup, session = rig
+    ledger, _, context, now, _, _, _ = setup
+    direct = ledger.add_method(name="direct", hypothesis="fixture", files={"x": "y"})
+    request, _, result = _prepared(rig)
+    ledger.add_forecast(
+        ForecastInput.model_validate(
+            request.model_copy(update={"method_id": direct.method_id}).model_dump()
+        ),
+        snapshot=Path(context["snapshot_path"]),
+    )
+    report = score_sentiment_timing(session)
+    states = {row["prediction_id"]: row["status"] for row in report["prediction_timing"]}
+    assert states[result["prediction"].prediction_id] == "eligible"
+    assert list(states.values()).count("unknown") == 1
+    assert report["raw_legacy"]["score"] == ledger.score()
+    group = report["timing_verified"]["groups"][request.method_id]
+    assert group["issued"] == 1 and group["settled"] == 0 and group["pending"] == 1
+    assert report["source_authentication"] == "unknown"
+    assert report["inference_authentication"] == "caller_declared"
+    assert report["account_policy_authentication"] == "current_content_only"
+    assert not report["alert_authorized"]
+
+
+@pytest.mark.parametrize(
+    "same_input,same_forecast,same_persistence",
+    [(True, False, False), (False, True, False), (False, False, True)],
+)
+def test_equal_time_boundaries_remain_unknown(rig, same_input, same_forecast, same_persistence):
+    _prepared(
+        rig, same_input=same_input, same_forecast=same_forecast, same_persistence=same_persistence
+    )
+    report = score_sentiment_timing(rig[1])
+    assert report["prediction_timing"][0]["status"] == "unknown"
+    assert report["timing_verified"]["groups"] == {}
+
+
+def test_cycle_and_input_same_time_stays_unknown(rig):
+    setup, session = rig
+    ledger, paper, _, now, _, _, _ = setup
+    bundle, request = fixtures.prepare(setup)
+    now[0] += timedelta(seconds=1)
+    event = intents.freeze_forecast_intent(ledger, paper, bundle_id=bundle, request=request)
+    now[0] += timedelta(seconds=1)
+    append = ledger._append
+
+    def later(name, row):
+        saved = append(name, row)
+        if name == "predictions":
+            now[0] += timedelta(microseconds=1)
+        return saved
+
+    ledger._append = later
+    try:
+        intents.add_sentiment_forecast(ledger, paper, intent_id=event["event"]["intent_id"])
+    finally:
+        ledger._append = append
+    report = score_sentiment_timing(session)
+    assert report["prediction_timing"][0]["status"] == "unknown"
+    assert "cycle and input" in report["prediction_timing"][0]["reason"]
+
+
+@pytest.mark.parametrize("failure,expected", [("interrupt", "unknown"), ("late", "late")])
+def test_interrupted_or_after_deadline_persistence(rig, monkeypatch, failure, expected):
+    _prepared(
+        rig, monkeypatch=monkeypatch, interrupt=failure == "interrupt", late=failure == "late"
+    )
+    report = score_sentiment_timing(rig[1])
+    assert report["prediction_timing"][0]["status"] == expected
+    assert report["timing_verified"]["groups"] == {}
+
+
+def test_settled_score_uses_bound_result_and_date_weighting(rig):
+    setup, session = rig
+    ledger, _, context, now, _, _, _ = setup
+    request, _, result = _prepared(rig)
+    now[0] += timedelta(days=2)
+    stamp = now[0].isoformat()
+    raw = (
+        "fund_code,nav_date,unit_nav,observed_at,source\n"
+        f"000001,{context['base_nav_date']},1.2,{stamp},NA\n"
+        f"000001,{context['target_nav_date']},1.3,{stamp},NA\n"
+    ).encode()
+    registration = register_settlement_input(ledger, raw)["registration"]["registration_id"]
+    ledger.settle_registered(result["prediction"].prediction_id, registration, request_id="fixture")
+    report = score_sentiment_timing(session)
+    group = report["timing_verified"]["groups"][request.method_id]
+    assert group["settled"] == 1 and group["direction_accuracy"] == 1
+    assert group["brier_score"] == pytest.approx(0.09)
+
+
+def test_settled_legacy_result_cannot_enter_verified_score(rig):
+    setup, session = rig
+    ledger, _, context, now, _, _, _ = setup
+    _, _, result = _prepared(rig)
+    now[0] += timedelta(days=2)
+    stamp = now[0].isoformat()
+    payload = (
+        "fund_code,nav_date,unit_nav,observed_at,source\n"
+        f"000001,{context['base_nav_date']},1.2,{stamp},NA\n"
+        f"000001,{context['target_nav_date']},1.3,{stamp},NA\n"
+    ).encode()
+    history = nav_snapshot_csv.parse_nav_snapshot_csv(payload, now=now[0])["history"]
+    ledger.settle(result["prediction"].prediction_id, history)
+    report = score_sentiment_timing(session)
+    assert report["prediction_timing"][0]["status"] == "unknown"
+    assert report["timing_verified"]["groups"] == {}
+    assert next(iter(report["raw_legacy"]["score"]["groups"].values()))["settled"] == 1
+
+
+def test_ambiguous_intent_cannot_authorize_scoring(rig):
+    setup, session = rig
+    ledger = setup[0]
+    _prepared(rig)
+    path = ledger.root / f"{intents._EVENTS}.jsonl"
+    path.write_bytes(path.read_bytes() * 2)
+    report = score_sentiment_timing(session)
+    assert report["prediction_timing"][0]["status"] == "unknown"
+    assert report["timing_verified"]["groups"] == {}
+
+
+@pytest.mark.parametrize("damage", ["proof", "evidence", "parser", "guard"])
+def test_damaged_dependencies_are_unknown(rig, monkeypatch, damage):
+    setup, session = rig
+    ledger, paper, _, _, _, _, _ = setup
+    _prepared(rig)
+    if damage == "proof":
+        path = ledger.root / f"{intents._PERSISTENCES}.jsonl"
+        rows = ledger._read(intents._PERSISTENCES)
+        rows[0]["proof_sha256"] = "0" * 64
+        path.write_text("".join(json.dumps(x) + "\n" for x in rows))
+    elif damage == "evidence":
+        (ledger.root / "evidence.jsonl").unlink()
+    elif damage == "parser":
+        monkeypatch.setattr(nav_snapshot_csv, "PARSER_ID", "changed")
+    else:
+        path = Path(paper.path)
+        moved = path.with_name("moved.sqlite3")
+        path.rename(moved)
+        path.write_bytes(moved.read_bytes())
+    report = score_sentiment_timing(session)
+    assert report["prediction_timing"][0]["status"] == "unknown"
+    assert not report["timing_verified"]["groups"]
+
+
+@pytest.mark.parametrize("phase", ["intent", "archive_recheck"])
+def test_account_write_during_read_snapshot_is_detected(rig, monkeypatch, phase):
+    import fund_research.sentiment_timing_score as scoring
+
+    setup, session = rig
+    _, paper, _, _, _, _, _ = setup
+    _prepared(rig)
+    with sqlite3.connect(paper.path) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+    original = (
+        intents.verify_forecast_prediction
+        if phase == "intent"
+        else scoring._forecast_snapshot_history
+    )
+    changed = []
+
+    def concurrent(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if not changed and (phase == "intent" or len(calls) == 2):
+            with sqlite3.connect(paper.path) as db:
+                raw = db.execute("SELECT state FROM accounts WHERE id='sentiment'").fetchone()[0]
+                state = json.loads(raw)
+                state["synthetic_revision"] = 1
+                db.execute("UPDATE accounts SET state=? WHERE id='sentiment'", (json.dumps(state),))
+                db.commit()
+            changed.append(True)
+        return result
+
+    calls = []
+
+    def instrumented(*args, **kwargs):
+        calls.append(True)
+        return concurrent(*args, **kwargs)
+
+    target = intents if phase == "intent" else scoring
+    method = "verify_forecast_prediction" if phase == "intent" else "_forecast_snapshot_history"
+    monkeypatch.setattr(target, method, instrumented)
+    report = score_sentiment_timing(session)
+    assert changed
+    assert report["account_view_status"] == "unknown"
+    assert report["prediction_timing"][0]["status"] == "unknown"
+    assert report["timing_verified"]["groups"] == {}
+
+
+def test_account_write_during_release_identity_check_is_detected(rig, monkeypatch):
+    import fund_research.sentiment_timing_score as scoring
+
+    setup, session = rig
+    _, paper, _, now, _, _, _ = setup
+    _prepared(rig)
+    with sqlite3.connect(paper.path) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+    original = scoring._paper_identity
+    calls = []
+
+    def concurrent(paper_store):
+        result = original(paper_store)
+        calls.append(True)
+        if len(calls) == 3:
+            with sqlite3.connect(paper.path) as db:
+                raw = db.execute("SELECT state FROM accounts WHERE id='sentiment'").fetchone()[0]
+                state = json.loads(raw)
+                state["account_id"] = "other"
+                db.execute("UPDATE accounts SET state=? WHERE id='sentiment'", (json.dumps(state),))
+                db.commit()
+            now[0] += timedelta(seconds=1)
+        return result
+
+    monkeypatch.setattr(scoring, "_paper_identity", concurrent)
+    report = score_sentiment_timing(session)
+    assert len(calls) == 3
+    assert report["account_view_status"] == "unknown"
+    assert report["prediction_timing"][0]["status"] == "unknown"
+    assert report["timing_verified"]["groups"] == {}
+    assert datetime.fromisoformat(report["observed_at"]) < now[0]
+
+
+def test_observed_time_describes_snapshot_before_later_changes(rig, monkeypatch):
+    import fund_research.sentiment_timing_score as scoring
+
+    setup, session = rig
+    _, paper, _, now, _, _, _ = setup
+    _prepared(rig)
+    original = scoring._groups
+
+    def later(cases):
+        result = original(cases)
+        with sqlite3.connect(paper.path) as db:
+            raw = db.execute("SELECT state FROM accounts WHERE id='sentiment'").fetchone()[0]
+            state = json.loads(raw)
+            state["account_id"] = "other"
+            db.execute("UPDATE accounts SET state=? WHERE id='sentiment'", (json.dumps(state),))
+            db.commit()
+        now[0] += timedelta(seconds=1)
+        return result
+
+    monkeypatch.setattr(scoring, "_groups", later)
+    report = score_sentiment_timing(session)
+    assert report["account_view_status"] == "stable"
+    assert report["account_view_scope"] == "sqlite_snapshot_at_observed_at"
+    assert report["prediction_timing"][0]["status"] == "eligible"
+    assert datetime.fromisoformat(report["observed_at"]) < now[0]
+
+
+@pytest.mark.parametrize("damage", ["identity", "other_identity", "funds", "rules", "threshold"])
+def test_account_identity_and_policy_must_match_frozen_cycle(rig, damage):
+    setup, session = rig
+    _, paper, _, _, _, _, _ = setup
+    _prepared(rig)
+    with sqlite3.connect(paper.path) as db:
+        account = "frequency" if damage == "other_identity" else "sentiment"
+        raw = db.execute("SELECT state FROM accounts WHERE id=?", (account,)).fetchone()[0]
+        state = json.loads(raw)
+        if damage in ("identity", "other_identity"):
+            state["account_id"] = "other"
+        elif damage == "funds":
+            state["policy"]["funds"] = []
+        elif damage == "rules":
+            state["policy"]["rules"] = {}
+        else:
+            state["policy"]["buy_threshold"] = 0.8
+        db.execute("UPDATE accounts SET state=? WHERE id=?", (json.dumps(state), account))
+        db.commit()
+    report = score_sentiment_timing(session)
+    assert report["prediction_timing"][0]["status"] == "unknown"
+    assert "account identity or cycle policy mismatch" in report["prediction_timing"][0]["reason"]
+    assert report["timing_verified"]["groups"] == {}
+
+
+@pytest.mark.parametrize("phase", ["intent", "archive_recheck", "final_environment"])
+def test_parser_drift_during_scoring_removes_verified_candidate(rig, monkeypatch, phase):
+    import fund_research.sentiment_timing_score as scoring
+
+    _prepared(rig)
+    if phase == "intent":
+        original = intents.verify_forecast_prediction
+
+        def drift(*args, **kwargs):
+            result = original(*args, **kwargs)
+            monkeypatch.setattr(nav_snapshot_csv, "PARSER_ID", "changed-after-parse")
+            return result
+
+        monkeypatch.setattr(intents, "verify_forecast_prediction", drift)
+    elif phase == "archive_recheck":
+        original = scoring._forecast_snapshot_history
+        calls = []
+
+        def drift(*args, **kwargs):
+            result = original(*args, **kwargs)
+            calls.append(True)
+            if len(calls) == 2:
+                monkeypatch.setattr(nav_snapshot_csv, "PARSER_ID", "changed-during-recheck")
+            return result
+
+        monkeypatch.setattr(scoring, "_forecast_snapshot_history", drift)
+    else:
+        original = scoring._source_material
+        calls = []
+
+        def drift():
+            sources, environment = original()
+            calls.append(True)
+            if len(calls) >= 3:
+                environment = {**environment, "parser_id": "changed-after-recheck"}
+            return sources, environment
+
+        monkeypatch.setattr(scoring, "_source_material", drift)
+    report = score_sentiment_timing(rig[1])
+    assert report["prediction_timing"][0]["status"] == "unknown"
+    assert report["timing_verified"]["groups"] == {}

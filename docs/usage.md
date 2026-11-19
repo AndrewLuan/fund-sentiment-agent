@@ -1223,4 +1223,8 @@ Python 函数 `versioned_nav_handoff.handoff_snapshots(ledger, sources, allowed_
 
 `sentiment_forecast_intent` 提供事前预测意图及预测写后观察；跨截止写入标为迟到，缺少写后观察或时序无法判定时标为未知。该时序资格尚未接入 `Ledger.score`，旧有原始评分仍采用既有口径。
 
+`sentiment_timing_score` 可单独核对舆情预测的时序并计算可验证子集评分，原始评分仍单列。它在 SQLite 只读快照内记录观察时点，账户在复核期间变化时将结果标为未知；来源真实性、实际推理采用情况及旧账户历史政策保持各自的未知或声明状态。该入口尚未接入前向日程。
+
+`sentiment_advice_freeze` 可在执行前固定逐基金建议及其预测、周期和账户策略。申请的历史持久化证明与当前执行资格分开；旧账户初始本金缺少独立历史证明时，执行资格保持未知。过期状态会记录本地水位，两个本地副本同时回滚的情况无法核验。该入口尚未接入 `forward-apply`。
+
 `workflow_trade_audit.audit_workflow(session, account_id, cycle_verifier=...)` 将已结清的本地账本批次与买入及每笔参与平仓的卖出建议、请求、订单、预测和周期声明关联。验证器由调用方提供，结果标为 `caller_declared`；当前申请清单及证据只能核验现存内容，账户总额守恒、行情来源及公司行为覆盖保持待核验。该入口尚未接入日程或提醒，`alert_authorized` 保持关闭。
