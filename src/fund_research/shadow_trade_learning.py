@@ -82,6 +82,11 @@ def _prediction_inputs(
     if payload != case["assumptions"]:
         raise ValueError("shadow frozen assumptions changed")
     prediction = Forecast.model_validate(case["prediction"])
+    if payload.get("missing_decision_id") is not None or (
+        payload.get("strategy_account") == "sentiment"
+        and prediction.method_id == proof.get("cycle", {}).get("frequency_method_id")
+    ):
+        raise ValueError("missing_evidence_fallback_excluded")
     if (
         proof["prediction"] != prediction.model_dump(mode="json")
         or prediction_counts[prediction.prediction_id] != 1
@@ -134,6 +139,52 @@ def _prediction_inputs(
         "proof_sha256": hashlib.sha256(raw_proof.encode()).hexdigest(),
         "proof_verified_at": _instant(verified_at).isoformat(),
     }
+
+
+def _registered_sentiment_origin(session, case, now):
+    """从独立周期与缺证账本判断 sentiment 样本来源，不采信影子声明。"""
+    from . import forward_cycle_registry as cycles
+    from . import sentiment_missing_decision as missing
+
+    prediction = Forecast.model_validate(case["prediction"])
+    events, _, _ = cycles._validated_events(session.ledger, now)
+    matches = [
+        event
+        for event in events
+        if event["context"]["target_nav_date"] == prediction.target_nav_date.isoformat()
+        and prediction.fund_code in event["context"]["funds"]
+    ]
+    if len(matches) != 1:
+        raise ValueError("registered_cycle_origin_unavailable")
+    cycle = cycles.read_cycle(session.ledger, matches[0]["cycle_id"])
+    context = cycle["context"]
+    if (
+        cycle["event"] != matches[0]
+        or context["snapshot_sha256"] != prediction.data_snapshot_sha256
+        or context["base_nav_date"] != prediction.base_nav_date.isoformat()
+        or context["target_nav_date"] != prediction.target_nav_date.isoformat()
+        or _instant(context["deadline"]) != _instant(prediction.deadline)
+    ):
+        raise ValueError("registered_cycle_origin_conflict")
+    missing_events, _, _ = missing.proofs._records(
+        session.ledger, now, missing._EVENTS, missing._OBSERVATIONS, missing._FINALS
+    )
+    claims = [
+        event
+        for event in missing_events.values()
+        if event["identity"]["cycle_id"] == cycle["cycle_id"]
+        and event["identity"]["fund_code"] == prediction.fund_code
+    ]
+    if len(claims) > 1:
+        raise ValueError("missing_evidence_origin_ambiguous")
+    if prediction.method_id == context["method_id"]:
+        raise ValueError(
+            "missing_evidence_fallback_excluded" if claims else "baseline_origin_unavailable"
+        )
+    if claims:
+        raise ValueError("missing_evidence_origin_conflicts_with_sentiment")
+    if not prediction.evidence_ids:
+        raise ValueError("sentiment_evidence_unavailable")
 
 
 def _temporal_folds(samples, n_splits, min_train_samples):
@@ -272,6 +323,8 @@ def prepare_shadow_trade_learning(session, *, action, horizon, n_splits=2, min_t
                         raise ValueError("outside_fixed_horizon")
                     if case["label"] == "zero":
                         raise ValueError("zero_price_effect")
+                    if case.get("strategy_account") == "sentiment":
+                        _registered_sentiment_origin(session, case, now)
                     inputs = _prediction_inputs(
                         session,
                         db,

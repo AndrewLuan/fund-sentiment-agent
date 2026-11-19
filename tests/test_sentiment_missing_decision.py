@@ -270,7 +270,7 @@ def test_capture_reviews_bind_each_raw_source_and_preserve_unknown(
     clock[0] += timedelta(minutes=5)
     result = missing.freeze_missing_decision(live, **ids, capture_reviews=claims)
     identity = result["event"]["identity"]
-    assert identity["proof_contract"] == "sentiment_missing_proof_v3"
+    assert identity["proof_contract"] == "sentiment_missing_proof_v4"
     rows = {row["search_run_id"]: row for row in identity["capture_declarations"]}
     assert rows[run_ids[0]]["status"] == "reviewed"
     assert rows[run_ids[0]]["authentication"] == "caller_declared"

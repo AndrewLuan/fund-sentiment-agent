@@ -1,5 +1,6 @@
 """对合成前向账户验证缺证回退的共享执行与互斥。"""
 
+import sys
 from datetime import datetime, timedelta
 
 import pytest
@@ -8,6 +9,19 @@ from test_sentiment_missing_decision import missing_rig as missing_rig
 
 from fund_research import sentiment_missing_apply as apply
 from fund_research import sentiment_missing_decision as missing
+
+
+def _simulate_legacy_pending_advice(live):
+    """模拟旧版本先提交订单、后保存建议结果前中断的账户状态。"""
+    with live.paper._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        state = live.paper._load(db, "sentiment")
+        rows = [row for row in state["advices"] if row["status"] == "submitted"]
+        assert len(rows) == 1 and len(state["orders"]) == 1
+        rows[0]["status"] = "pending"
+        rows[0]["result"] = None
+        live.paper._save(db, state)
+        db.commit()
 
 
 def test_baseline_fallback_executes_once_and_is_not_sentiment_success(missing_rig):
@@ -35,17 +49,19 @@ def test_order_and_advice_rollback_together_on_interruption(missing_rig, monkeyp
     clock[0] += timedelta(minutes=5)
     decision = missing.freeze_missing_decision(live, **ids)
     clock[0] += timedelta(microseconds=1)
-    original = live.paper._resolve_advice_tx
+    original = live.paper.clock
+    resolve_code = type(live.paper)._resolve_advice_tx.__code__
 
-    def interrupted(*args, **kwargs):
-        original(*args, **kwargs)
-        raise RuntimeError("synthetic interruption")
+    def interrupted():
+        if sys._getframe(1).f_code is resolve_code:
+            raise RuntimeError("synthetic interruption")
+        return original()
 
-    monkeypatch.setattr(live.paper, "_resolve_advice_tx", interrupted)
+    monkeypatch.setattr(live.paper, "clock", interrupted)
     with pytest.raises(RuntimeError, match="synthetic interruption"):
         apply.apply_missing_decision(live, decision["event"]["record_id"])
     assert live.paper.report("sentiment", [])["orders"] == []
-    monkeypatch.setattr(live.paper, "_resolve_advice_tx", original)
+    monkeypatch.setattr(live.paper, "clock", original)
     result = apply.apply_missing_decision(live, decision["event"]["record_id"])
     assert result["status"] == "submitted"
     assert len(live.paper.report("sentiment", [])["orders"]) == 1
@@ -79,11 +95,9 @@ def test_legacy_pending_order_reconciles_after_expiry(missing_rig, monkeypatch):
     clock[0] += timedelta(minutes=5)
     decision = missing.freeze_missing_decision(live, **ids)
     clock[0] += timedelta(microseconds=1)
-    original = live.paper._resolve_advice_tx
-    monkeypatch.setattr(live.paper, "_resolve_advice_tx", lambda *args, **kwargs: None)
     first = apply.apply_missing_decision(live, decision["event"]["record_id"])
-    assert first["status"] == "pending"
-    monkeypatch.setattr(live.paper, "_resolve_advice_tx", original)
+    assert first["status"] == "submitted"
+    _simulate_legacy_pending_advice(live)
     clock[0] += timedelta(days=1)
     recovered = apply.apply_missing_decision(live, decision["event"]["record_id"])
     assert recovered["status"] == "expired" and recovered["order"] is not None
@@ -244,13 +258,10 @@ def test_fallback_buy_sell_settlement_stays_out_of_sentiment_training(
     clock[0] += timedelta(minutes=5)
     buy = missing.freeze_missing_decision(live, **ids)
     clock[0] += timedelta(seconds=1)
-    resolve = live.paper._resolve_advice_tx
-    if legacy_pending:
-        monkeypatch.setattr(live.paper, "_resolve_advice_tx", lambda *args, **kwargs: None)
     initial = apply.apply_missing_decision(live, buy["event"]["record_id"])
-    assert initial["status"] == ("pending" if legacy_pending else "submitted")
+    assert initial["status"] == "submitted"
     if legacy_pending:
-        monkeypatch.setattr(live.paper, "_resolve_advice_tx", resolve)
+        _simulate_legacy_pending_advice(live)
 
     clock[0] = clock[0].replace(day=4, hour=22, minute=30, second=0, microsecond=0)
     if legacy_pending:
@@ -320,10 +331,10 @@ def test_fallback_buy_sell_settlement_stays_out_of_sentiment_training(
     assert cases["cases"][0]["label"] == "unknown"
     assert "missing-evidence fallback excluded" in cases["cases"][0]["reasons"][0]
 
-    # 历史审计按冻结契约复核；当前版本门槛继续阻止旧决策用于新申请。
+    # v4 重验所列运行绑定；直接替换加载函数后，历史认证也保持未知。
     monkeypatch.setattr(missing, "_decision_source", lambda: {"source": "new version"})
     with pytest.raises(ValueError, match="policy changed"):
         missing.read_missing_decision(live, buy["event"]["record_id"])
     upgraded = audit_proven_workflow(live)
-    assert upgraded["summary"]["associated_completed"] == 1
-    assert decide_provisional_win_rate(upgraded)["sample"]["completed_associated"] == 1
+    assert upgraded["summary"]["associated_completed"] == 0
+    assert decide_provisional_win_rate(upgraded)["sample"]["completed_associated"] == 0

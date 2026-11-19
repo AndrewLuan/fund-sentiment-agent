@@ -261,6 +261,13 @@ def apply_missing_decision(session, decision_id):
                 decision=decision, cycle=cycle, advice=advice, dependencies=dependencies
             ),
         )
+        session._run_shadow(
+            manifest,
+            "sentiment",
+            baseline.method_id,
+            fund_code=identity["fund_code"],
+            missing_decision_id=decision_id,
+        )
         check()
         report = session.write_report(history)
         with closing(session.paper._connect()) as db:

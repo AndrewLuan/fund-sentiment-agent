@@ -1,5 +1,5 @@
 # 功能概述：按版本化证据契约复核已冻结缺证回退的历史关联。
-# 主要职责：核对政策、时序、采集原件、基线和账户身份，供只读交易审计使用。
+# 主要职责：核对政策、时序、采集原件、基线和账户身份；v4 复核已归档源码及本机绑定。
 # 代码库关系：复用原 Ledger 验证、周期归档和账户快照；新申请继续使用当前执行校验。
 # 输入输出与副作用：仅读本地记录；不执行旧源码、不写证明、不创建模拟订单。
 # 本机账本、独立时钟、来源真实性和最后一层持久性仍保留未知状态。
@@ -26,12 +26,14 @@ from .paper import _instant, policy_sha256
 
 _CONTRACT = "sentiment_missing_proof_v2"
 _CONTRACT_V3 = "sentiment_missing_proof_v3"
+_CONTRACT_V4 = "sentiment_missing_proof_v4"
+_V4_SOURCE_CONTRACT_SHA256 = "e4a2dead53c2db0ddd8d1da6a7a38cfb339238f09c48aa1f7e1afc6b053cb825"
 _POLICY_MODEL = policies.MissingPolicyRequest
 _POLICY_VALIDATOR = _POLICY_MODEL.__pydantic_validator__
 _POLICY_MODEL_VALIDATE = _POLICY_MODEL.model_validate.__func__
 _POLICY_SCHEMA_SHA256 = "75e422fdbac3738b82a70fbf122f2876c01556df24b61d44ae1b8aa2f4b35f9a"
 _POLICY_CLASS_AST_SHA256 = "0328cea32bd649227757325f0b529ff935dfcb08f10b0a557d177c72dedb3751"
-_HISTORY_CONFIGURATION_SHA256 = "c03a267b919383a80765ebd3522c5ef942fdcfae699d4a98a116ec93c7d89ef3"
+_HISTORY_CONFIGURATION_SHA256 = "26160f957f3c5bd54b2984763fa633de6fdc5067920aebde7119ed3a97c2c201"
 _V1_POLICY_SOURCES = {
     "local_event_proofs.py": "12a94c00976e2f84eb139013b4368b4283570a1e3a428f5ab910664a80cfbdf6",
     "paired_portfolio_protocol.py": "0ba80f125484acc6daa833193859680fec95a19f40de532eee6c633c8d5ef063",
@@ -82,10 +84,11 @@ _ADDITIONAL_RUNTIME_SOURCES = {
 _SEMANTICS = {
     "sentiment_missing_history.py": {
         "_semantic_digest": "5576e82c1a7a1bbb5e2a6ff85358120884f1db9337dd97951b3b8743d3f88bd5",
-        "_compatible_runtime": "7dc6cd334555b364f2dc607aea4484dc151d909ea4927e81421855b96af1c18e",
-        "_contract": "2ce6dbdb98eac57b77481bc6c1da9c86a151152a8906fc9acbd84866be94bfcc",
+        "_compatible_runtime": "93fee2305b75802b6b9fd6ed121278bf04a320c5f25d377123f5d492da76c905",
+        "_contract": "3474b64e1bf4c05042421f4eeddd3b112e84242a911f560ec264ef1309927374",
+        "_v4_source_contract": "5a955c3dd982d18d5c10be89c77fce196cca40f0ec2e1d9cb2d2dae835857724",
         "_verify_v1_collection": "1e2b584fc433c6b88aa260e139c2400bda3e865b0ddd8b0810ce57619ed9c939",
-        "_verified": "fdf51c2e488eb359d088c18445ded7ed8e64e3c5aa0f373d9bc23bacafe5f12a",
+        "_verified": "6371ee08d64bbbde864329a4f7ced3e285b159721b660c7f32bb861c9b3ec35a",
         "read_historical_missing_decision": "19f890fc56fd96ae904d199f38cbda4f27ad7d523f3058c4d7b6aef6e8c85929",
     },
     "sentiment_missing_decision.py": {
@@ -170,6 +173,7 @@ def _compatible_runtime(version=None):
         "checks": _LOADED_CHECKS,
         "policy_schema": _POLICY_SCHEMA_SHA256,
         "policy_class": _POLICY_CLASS_AST_SHA256,
+        "v4_source_verifier": _V4_SOURCE_CONTRACT_SHA256,
     }
     canonical = json.dumps(
         configuration, ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -220,7 +224,7 @@ def _compatible_runtime(version=None):
     for name in _SEMANTICS:
         exact.pop(name, None)
     selected = {name: dict(items) for name, items in _SEMANTICS.items()}
-    if version == _CONTRACT_V3:
+    if version in {_CONTRACT_V3, _CONTRACT_V4}:
         selected["sentiment_missing_decision.py"].update(_V3_SEMANTICS)
     for filename in sorted(set(exact) | set(selected)):
         module = importlib.import_module(f"fund_research.{filename[:-3]}")
@@ -262,6 +266,16 @@ def _contract(policy_identity, decision_identity):
     policy_sources = policy_identity["dependencies"]["direct_source_sha256"]
     decision_sources = decision_identity["decision_source_sha256"]
 
+    if decision_version == _CONTRACT_V4:
+        if (
+            policy_version != _CONTRACT
+            or policy_sources != _V2_POLICY_SOURCES
+            or not isinstance(decision_sources, dict)
+            or set(decision_sources) != set(_V3_DECISION_SOURCES)
+        ):
+            raise ValueError("historical v4 policy proof contract unavailable")
+        return _CONTRACT_V4
+
     for version, (expected_policy, expected_decision) in _CONTRACT_SOURCES.items():
         policy_marker = _CONTRACT if version in {_CONTRACT, _CONTRACT_V3} else None
         decision_marker = version if policy_marker is not None else None
@@ -273,6 +287,93 @@ def _contract(policy_identity, decision_identity):
         ):
             return version
     raise ValueError("historical missing-evidence proof contract unavailable")
+
+
+def _v4_source_contract():
+    """独立核对 v4 源码契约的载入实现、常量及直接全局绑定。"""
+    module = importlib.import_module("fund_research.sentiment_missing_source_contract")
+    raw = Path(module.__file__).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != _V4_SOURCE_CONTRACT_SHA256:
+        raise ValueError("historical v4 source contract unavailable")
+    tree = ast.parse(raw, filename=module.__file__)
+    compiled = compile(raw, module.__file__, "exec")
+    names = (
+        "_self_check",
+        "_live_scope",
+        "_live_projection",
+        "verify_loaded_bindings",
+        "_validate_contents",
+        "_boundary",
+        "archive_sources",
+        "verify_sources",
+    )
+    for name in names:
+        matches = [
+            item
+            for item in compiled.co_consts
+            if isinstance(item, types.CodeType) and item.co_name == name
+        ]
+        actual = getattr(module, name, None)
+        if (
+            len(matches) != 1
+            or getattr(actual, "__code__", None) != matches[0]
+            or getattr(actual, "__globals__", None) is not vars(module)
+        ):
+            raise ValueError("historical v4 source contract implementation binding unavailable")
+    assignments = {}
+    for item in tree.body:
+        if (
+            isinstance(item, ast.Assign)
+            and len(item.targets) == 1
+            and isinstance(item.targets[0], ast.Name)
+        ):
+            name = item.targets[0].id
+            if name in {"_SCHEMA", "_LIVE", "_LIVE_PROJECTION", "_CONTRACT_SHA256", "_EXACT"}:
+                if name in assignments:
+                    raise ValueError("historical v4 source contract constant ambiguous")
+                assignments[name] = ast.literal_eval(item.value)
+            elif name == "_ROOT_METHODS":
+                if (
+                    name in assignments
+                    or not isinstance(item.value, ast.Call)
+                    or not isinstance(item.value.func, ast.Name)
+                    or item.value.func.id != "frozenset"
+                    or len(item.value.args) != 1
+                ):
+                    raise ValueError("historical v4 source contract methods unavailable")
+                assignments[name] = frozenset(ast.literal_eval(item.value.args[0]))
+    if set(assignments) != {
+        "_SCHEMA",
+        "_LIVE",
+        "_LIVE_PROJECTION",
+        "_CONTRACT_SHA256",
+        "_EXACT",
+        "_ROOT_METHODS",
+    } or any(getattr(module, name, None) != value for name, value in assignments.items()):
+        raise ValueError("historical v4 source contract constants changed")
+    if (
+        module._LOADED_SOURCE != _V4_SOURCE_CONTRACT_SHA256
+        or module.history is not importlib.import_module(__name__)
+        or module.artifacts is not importlib.import_module("fund_research.trusted_model_bytes")
+        or module.directories
+        is not importlib.import_module("fund_research.paired_portfolio_protocol")
+        or module._SEMANTIC is not _semantic_digest
+        or module._COMPATIBLE_RUNTIME is not _compatible_runtime
+        or module.ast is not ast
+        or module.hashlib is not hashlib
+        or module.json is not json
+        or module.importlib is not importlib
+        or module.stat is not importlib.import_module("stat")
+        or module.Path is not Path
+        or module.CodeType is not types.CodeType
+        or module.SimpleNamespace is not types.SimpleNamespace
+        or module.Decimal is not importlib.import_module("decimal").Decimal
+        or module.Context is not importlib.import_module("decimal").Context
+        or module.localcontext is not importlib.import_module("decimal").localcontext
+        or module.ROUND_HALF_EVEN != importlib.import_module("decimal").ROUND_HALF_EVEN
+    ):
+        raise ValueError("historical v4 source contract global binding unavailable")
+    return module
 
 
 def _verify_v1_collection(session, cycle, identity):
@@ -362,6 +463,8 @@ def _verified(session, db, decision_id):
         raise ValueError("historical missing policy proof unavailable")
     policy_identity = policy_event["identity"]
     version = _contract(policy_identity, identity)
+    if version != _CONTRACT_V4 and "source_manifest" in identity:
+        raise ValueError("source manifest unavailable in prior contract")
     _compatible_runtime(version)
     spec = policies.MissingPolicyRequest.model_validate(policy_identity["spec"])
     deps = policy_identity["dependencies"]
@@ -429,9 +532,33 @@ def _verified(session, db, decision_id):
             and prediction.method_id != context["method_id"]
         ):
             raise ValueError("historical sentiment prediction conflicts with fallback")
-    if version in {_CONTRACT, _CONTRACT_V3}:
+    if version == _CONTRACT_V4:
+        source_contract = _v4_source_contract()
+        manifest = identity.get("source_manifest")
+        archive = session.ledger.root / "missing-source-artifacts-v4"
+        if archive.is_symlink():
+            raise ValueError("historical v4 source archive unavailable")
+        source_check = source_contract.verify_sources(archive, manifest)
+        runtime_check = source_contract.verify_loaded_bindings(session)
+        if (
+            source_check.get("static_source_scope") != "matched"
+            or runtime_check.get("runtime_binding_scope")
+            != "matched_for_listed_functions_and_globals"
+            or not isinstance(manifest, dict)
+            or not isinstance(manifest.get("files"), dict)
+            or any(
+                manifest["files"].get(name) != digest
+                for name, digest in identity["decision_source_sha256"].items()
+            )
+            or any(
+                manifest["files"].get(name) != digest
+                for name, digest in deps["direct_source_sha256"].items()
+            )
+        ):
+            raise ValueError("historical v4 source or runtime binding unavailable")
+    if version in {_CONTRACT, _CONTRACT_V3, _CONTRACT_V4}:
         decisions._verify_collection(session, cycle, identity)
-        if version == _CONTRACT_V3:
+        if version in {_CONTRACT_V3, _CONTRACT_V4}:
             decisions._verify_capture_declarations(identity)
         elif "capture_declarations" in identity:
             raise ValueError("capture declarations unavailable in prior contract")
@@ -451,6 +578,17 @@ def _verified(session, db, decision_id):
         "proof_contract": version,
         "execution_authorized": False,
         "independent_time_authentication": "unknown",
+        **(
+            {
+                "source_authentication": "missing_decision_sources_and_listed_runtime_bindings",
+                "shadow_source_authentication": "unknown",
+                "runtime_dependency_authentication": "unknown",
+                "noncooperative_write_authentication": "unknown",
+                "final_observation_durability_authentication": "unknown",
+            }
+            if version == _CONTRACT_V4
+            else {}
+        ),
     }
 
 

@@ -149,6 +149,7 @@ def _prepare_locked(
     scenario_version="1",
     buy_amount=None,
     sell_assumption=None,
+    missing_decision_id=None,
     live_session=None,
 ):
     """记录冻结意图并返回影子提交状态；中断后的同参数调用可恢复。"""
@@ -158,6 +159,11 @@ def _prepare_locked(
         raise ValueError("trusted method identity required")
     if not isinstance(snapshot_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", snapshot_sha256):
         raise ValueError("invalid snapshot sha256")
+    if missing_decision_id is not None and (
+        not isinstance(missing_decision_id, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", missing_decision_id)
+    ):
+        raise ValueError("invalid missing-evidence decision identity")
     path = Path(snapshot_path).resolve(strict=False)
     scenario_id = scenario_identity(strategy_account, intent.request_id, scenario_version)
     payload = json.dumps(
@@ -171,6 +177,11 @@ def _prepare_locked(
             rules=rules.model_dump(mode="json"),
             buy_amount=str(buy_amount) if buy_amount is not None else None,
             sell_assumption=sell_assumption,
+            **(
+                {"missing_decision_id": missing_decision_id}
+                if missing_decision_id is not None
+                else {}
+            ),
         ),
         sort_keys=True,
         ensure_ascii=False,
@@ -337,12 +348,41 @@ def _prepare_locked(
             live_session.ledger.validate_forecast_dependencies([prediction])
             baseline = method_id == cycle["frequency_method_id"]
             advice_freeze = None
+            missing_proof = None
             if baseline:
-                if strategy_account != "frequency" or prediction.information_cutoff != _instant(
-                    cycle["information_cutoff"]
-                ):
+                if prediction.information_cutoff != _instant(cycle["information_cutoff"]):
+                    raise ValueError("baseline prediction cutoff or account mismatch")
+                if strategy_account == "sentiment" and missing_decision_id is not None:
+                    from . import sentiment_missing_apply as missing_apply
+                    from . import sentiment_missing_decision as missing
+
+                    decision = missing.read_missing_decision(live_session, missing_decision_id)
+                    if decision.get("status") != "recorded":
+                        raise ValueError("missing-evidence decision unavailable")
+                    identity = decision["event"]["identity"]
+                    if (
+                        identity["cycle_id"] != cycle.get("registry", {}).get("cycle_id")
+                        or identity["mode"] != "baseline"
+                        or identity["baseline_prediction"] != prediction.model_dump(mode="json")
+                        or missing_apply._advice(identity) != intent.model_dump(mode="json")
+                        or identity["sentiment_success_eligible"] is not False
+                        or _instant(decision["final_sync_observation"]["observed_at"])
+                        >= _instant(store.clock())
+                    ):
+                        raise ValueError("missing-evidence decision identity or timing unavailable")
+                    missing_proof = {
+                        "event": decision["event"],
+                        "observation": decision["observation"],
+                        "final": decision["final"],
+                        "final_sync_observation": decision["final_sync_observation"],
+                        "evidence_status": "missing_for_current_round",
+                        "sentiment_success_eligible": False,
+                    }
+                elif strategy_account != "frequency" or missing_decision_id is not None:
                     raise ValueError("baseline prediction cutoff or account mismatch")
             else:
+                if missing_decision_id is not None:
+                    raise ValueError("missing-evidence decision requires baseline")
                 if not prediction.evidence_ids:
                     raise ValueError("sentiment forecast requires evidence")
                 if strategy_account != "sentiment":
@@ -379,11 +419,19 @@ def _prepare_locked(
             ]
             if len(found) != 1 or AdviceIntent.model_validate(found[0]["intent"]) != intent:
                 raise ValueError("frozen strategy advice unavailable")
+            thresholds = (
+                live_session._cycle_strategy_thresholds(cycle)
+                if missing_proof is not None
+                else {
+                    "buy_threshold": live_session.settings.buy_threshold,
+                    "sell_threshold": live_session.settings.sell_threshold,
+                }
+            )
             expected = (
                 "buy"
-                if prediction.p_up >= live_session.settings.buy_threshold
+                if prediction.p_up >= thresholds["buy_threshold"]
                 else "sell"
-                if prediction.p_up <= live_session.settings.sell_threshold
+                if prediction.p_up <= thresholds["sell_threshold"]
                 else "hold"
             )
             if intent.action != expected:
@@ -447,9 +495,10 @@ def _prepare_locked(
                         else None
                     ),
                     settings=dict(
-                        buy_threshold=live_session.settings.buy_threshold,
-                        sell_threshold=live_session.settings.sell_threshold,
+                        buy_threshold=thresholds["buy_threshold"],
+                        sell_threshold=thresholds["sell_threshold"],
                     ),
+                    **({"missing_decision": missing_proof} if missing_proof is not None else {}),
                 ),
                 sort_keys=True,
                 ensure_ascii=False,
@@ -512,4 +561,34 @@ def prepare(store, *, live_session=None, **kwargs):
     if live_session is None:
         return _prepare_locked(store, live_session=None, **kwargs)
     with live_session.lock:
+        decision_id = kwargs.get("missing_decision_id")
+        if decision_id is not None and _instant(store.clock()) <= _instant(
+            AdviceIntent.model_validate(kwargs["intent"]).deadline
+        ):
+            from . import sentiment_missing_apply as missing_apply
+            from . import sentiment_missing_decision as missing
+            from . import sentiment_missing_policy as missing_policy
+
+            with live_session.ledger.lock:
+                decision = missing.read_missing_decision(live_session, decision_id)
+                if decision.get("status") != "recorded":
+                    raise ValueError("missing-evidence decision unavailable")
+                identity = decision["event"]["identity"]
+                advice = missing_apply._advice(identity)
+                if AdviceIntent.model_validate(kwargs["intent"]).model_dump(mode="json") != advice:
+                    raise ValueError("missing-evidence advice mismatch")
+                cycle, _, _ = missing._cycle_baseline(
+                    live_session, identity["cycle_id"], identity["fund_code"]
+                )
+                policy = missing_policy.read_missing_policy(live_session, identity["policy_id"])
+                if policy.get("status") != "registered":
+                    raise ValueError("missing-evidence policy unavailable")
+                return missing_apply._transaction(
+                    live_session,
+                    decision,
+                    cycle,
+                    advice,
+                    policy["event"]["identity"]["dependencies"],
+                    lambda db: _prepare_locked(store, live_session=live_session, **kwargs),
+                )
         return _prepare_locked(store, live_session=live_session, **kwargs)

@@ -1940,7 +1940,9 @@ class LiveSession:
             except sqlite3.Error:
                 pass
 
-    def _run_shadow(self, cycle, account_id, method_id, *, fund_code=None):
+    def _run_shadow(
+        self, cycle, account_id, method_id, *, fund_code=None, missing_decision_id=None
+    ):
         """仅在冻结周期及有效截止内尝试各建议，逐项持久化异常。"""
         config = cycle.get("shadow_config", {})
         if not config.get("enabled") or self.clock() > datetime.fromisoformat(cycle["deadline"]):
@@ -1981,6 +1983,11 @@ class LiveSession:
                     buy_amount=config["buy_amounts"].get(code),
                     sell_assumption=config["sell_assumptions"].get(code),
                     live_session=self,
+                    **(
+                        {"missing_decision_id": missing_decision_id}
+                        if missing_decision_id is not None
+                        else {}
+                    ),
                 )
                 status, detail = result["status"], result["detail"]
             except Exception as exc:

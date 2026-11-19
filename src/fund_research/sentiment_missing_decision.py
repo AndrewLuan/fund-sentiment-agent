@@ -3,7 +3,7 @@
 # 已登记证据及账户状态；read_missing_decision 读取原始证明和写后观察。
 # 代码库关系：复用 sentiment_missing_policy、collection_dispatch、周期登记及
 # 通用证明登记器；策略动作引用现有频率预测，不创建舆情预测或 Evidence。
-# 输入输出与副作用：仅写缺证决策事件；采集内容是否相关由调用方声明，未完成任务、
+# 输入输出与副作用：写缺证决策事件及 v4 内容寻址源码归档；采集内容是否相关由调用方声明，未完成任务、
 # 原件和各时点单独保存。账户执行、正常分支互斥与监督审计由后续入口接入。
 
 import hashlib
@@ -31,6 +31,7 @@ _EVENTS = "sentiment_missing_decision_events"
 _OBSERVATIONS = "sentiment_missing_decision_observations"
 _FINALS = "sentiment_missing_decision_final_observations"
 _SCHEMA = "sentiment_missing_decision_v1"
+_SOURCE_CONTRACT = "sentiment_missing_proof_v4"
 _REASONS = {"unrelated_fund", "outside_horizon", "unreadable", "unknown_time", "other"}
 
 
@@ -83,6 +84,7 @@ def _decision_source():
     compiled = compile(own, __file__, "exec")
     for name in (
         "_decision_source",
+        "_v4_sources",
         "_cycle_baseline",
         "_reviewed_material",
         "_collection_snapshot",
@@ -102,6 +104,56 @@ def _decision_source():
             raise ValueError("missing-decision loaded code differs from source")
     hashes[Path(__file__).name] = _LOADED_SOURCE
     return hashes
+
+
+def _v4_sources(session, source, dependencies, *, existing=None):
+    """事前归档或只读重验 v4 源码；既有证明缺失时不重建。"""
+    from . import sentiment_missing_history as history
+
+    history_raw = Path(history.__file__).read_bytes()
+    history_code = compile(history_raw, history.__file__, "exec")
+    for name in ("_compatible_runtime", "_v4_source_contract"):
+        expected = [
+            item
+            for item in history_code.co_consts
+            if isinstance(item, types.CodeType) and item.co_name == name
+        ]
+        actual = getattr(history, name, None)
+        if (
+            len(expected) != 1
+            or getattr(actual, "__code__", None) != expected[0]
+            or getattr(actual, "__globals__", None) is not vars(history)
+        ):
+            raise ValueError("missing source contract guard binding unavailable")
+    history._compatible_runtime()
+    source_contract = history._v4_source_contract()
+
+    root = session.ledger.root / "missing-source-artifacts-v4"
+    if root.is_symlink():
+        raise ValueError("missing source archive cannot be a symlink")
+    if existing is None:
+        root.mkdir(mode=0o700, exist_ok=True)
+        saved = source_contract.archive_sources(Path(__file__).parent, root)
+        if saved.get("static_source_scope") != "matched":
+            raise ValueError("missing source archive unavailable")
+        manifest = saved["manifest"]
+    else:
+        manifest = existing.get("source_manifest")
+        if not root.is_dir():
+            raise ValueError("missing source archive unavailable")
+    checked = source_contract.verify_sources(root, manifest)
+    runtime = source_contract.verify_loaded_bindings(session)
+    if (
+        checked.get("static_source_scope") != "matched"
+        or runtime.get("runtime_binding_scope") != "matched_for_listed_functions_and_globals"
+        or any(manifest["files"].get(name) != digest for name, digest in source.items())
+        or any(
+            manifest["files"].get(name) != digest
+            for name, digest in dependencies["direct_source_sha256"].items()
+        )
+    ):
+        raise ValueError("missing source archive or runtime binding unavailable")
+    return manifest
 
 
 def _cycle_baseline(session, cycle_id, fund_code, *, historical_dispatch_id=None):
@@ -496,15 +548,17 @@ def freeze_missing_decision(
                 or identity["rejected_evidence"] != rejected
                 or identity["direct_evidence_ids"] != sorted(direct)
                 or identity["decision_source_sha256"] != source
-                or identity.get("proof_contract") != "sentiment_missing_proof_v3"
+                or identity.get("proof_contract") != _SOURCE_CONTRACT
                 or identity.get("capture_declarations")
                 != _capture_declarations(identity["collection"], capture_claims)
             ):
                 raise ValueError("existing missing-evidence decision conflicts")
+            _v4_sources(session, source, dependencies, existing=identity)
         else:
             collection = _collection(
                 session, cycle, cycle_id, fund_code, dispatch_id, rejected, direct
             )
+            source_manifest = _v4_sources(session, source, dependencies)
             action = (
                 actions.nav_intent(baseline.p_up, **context["thresholds"])
                 if spec["action"] == "baseline"
@@ -512,7 +566,8 @@ def freeze_missing_decision(
             )
             identity = {
                 "schema": _SCHEMA,
-                "proof_contract": "sentiment_missing_proof_v3",
+                "proof_contract": _SOURCE_CONTRACT,
+                "source_manifest": source_manifest,
                 "policy_id": policy_id,
                 "fund_code": fund_code,
                 "target_date": context["target_nav_date"],
@@ -581,6 +636,11 @@ def freeze_missing_decision(
                         raise ValueError("cycle changed during missing decision")
                     if _decision_source() != source:
                         raise ValueError("missing-decision source changed")
+                    if (
+                        _v4_sources(session, source, dependencies, existing=identity)
+                        != identity["source_manifest"]
+                    ):
+                        raise ValueError("missing-evidence archived source changed")
                     check()
 
                 result = proofs._save(
@@ -656,8 +716,15 @@ def read_missing_decision(session, decision_id):
         ):
             raise ValueError("missing-evidence action or label changed")
         _verify_collection(session, cycle, identity)
-        if identity.get("proof_contract") == "sentiment_missing_proof_v3":
+        if identity.get("proof_contract") in {"sentiment_missing_proof_v3", _SOURCE_CONTRACT}:
             _verify_capture_declarations(identity)
+        if identity.get("proof_contract") == _SOURCE_CONTRACT:
+            _v4_sources(
+                session,
+                _decision_source(),
+                policy["event"]["identity"]["dependencies"],
+                existing=identity,
+            )
         if _instant(session.clock()) < now:
             raise ValueError("missing-evidence clock moved backwards")
         sync_rows = [

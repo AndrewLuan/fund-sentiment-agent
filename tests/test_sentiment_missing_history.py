@@ -85,6 +85,7 @@ def _legacy_record(live, decision_id, source_bundle):
     identity = copy.deepcopy(old_decision["identity"])
     identity.pop("proof_contract")
     identity.pop("capture_declarations", None)
+    identity.pop("source_manifest", None)
     identity.update(
         policy_id=policy["record_id"],
         policy_event_sha256=policy["event_sha256"],
@@ -153,6 +154,7 @@ def test_published_v2_records_remain_historically_readable(tmp_path, monkeypatch
     event = decisions.freeze_missing_decision(live, **ids)["event"]
     identity = copy.deepcopy(event["identity"])
     identity.pop("capture_declarations")
+    identity.pop("source_manifest")
     identity["proof_contract"] = history._CONTRACT
     identity["decision_source_sha256"] = copy.deepcopy(history._V2_DECISION_SOURCES)
     saved, _, _ = _rewrite_chain(
@@ -204,6 +206,7 @@ def test_v2_capture_remains_unknown_and_original_contract_still_verifies(tmp_pat
     event = decisions.freeze_missing_decision(live, **ids)["event"]
     identity = copy.deepcopy(event["identity"])
     identity.pop("capture_declarations")
+    identity.pop("source_manifest")
     identity["proof_contract"] = history._CONTRACT
     identity["decision_source_sha256"] = copy.deepcopy(history._V2_DECISION_SOURCES)
     saved, _, _ = _rewrite_chain(
