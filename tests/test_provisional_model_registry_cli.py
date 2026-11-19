@@ -19,6 +19,9 @@ def test_publish_requires_eligible_candidate_and_status_requires_existing_model(
         app, ["forward-provisional-trade-research", "--live-config", str(config)]
     )
     assert research.exit_code == 0, research.output
+    models = runner.invoke(app, ["forward-provisional-models", "--live-config", str(config)])
+    assert models.exit_code == 0, models.output
+    assert json.loads(models.stdout)["models"] == []
     run_id = json.loads(research.stdout)["run_id"]
     policy = Path(__file__).resolve().parents[1] / "config/trade-candidate-development-policy.json"
     result = runner.invoke(

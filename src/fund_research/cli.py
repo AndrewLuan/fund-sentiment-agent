@@ -15,12 +15,16 @@ forward-provisional-trade-research 归档暂定案例并运行非 LLM 开发折�
 保留样本质量、时间隔离和独立案例版本；账户余额与模拟订单由其他入口维护。
 forward-provisional-select 根据已保存研究重算候选并输出暂定选择，目标为已结清
 模拟买入的最终净盈利概率，选择结果供后续未来观察与评估使用。
-forward-provisional-publish/model-status 登记和检查本地暂定 sklearn 候选、
+forward-provisional-publish/model-status/models 登记和检查本地暂定 sklearn 候选、
 训练案例版本及模型字节，未来信号与模拟策略切换由独立入口负责。
 forward-shadow-daily-cases 归档已生成的影子建议日度观察，保留修订和写后时间，
 影子假设的价格效果与主账户已结清交易的胜率分开。
 forward-collection-plan/result/summary 固定开放来源采集任务、登记子会话结果
 并汇合已有捕获；调用与模型身份为子会话声明，入口本身不发起采集。
+forward-collection-preflight/input-audit 在冻结前后逐条检查采集证据与输入包的本地关联和时序。
+forward-provisional-profit-signal 固定已登记模型的未来模拟收益信号，
+forward-provisional-future-evaluation 按已结清模拟买卖评价该信号及其冻结基线。
+forward-shadow-learning/research 准备并评价指定方向和开放日期限的影子样本与隔离折。
 forward-trade-research 在现有前向账本中冻结可信交易案例并运行离线开发折，
 该入口注入只读账户访问器，禁止在预检后创建或改写账户库。
 只写案例和研究归档，不取数或提交订单；数据不足保留状态。
@@ -451,6 +455,18 @@ def _existing_research_session(
         yield session
 
 
+def _sentiment_artifacts(request, request_file):
+    """读取请求附件并核对实际字节，供预检与冻结共用。"""
+    artifacts = []
+    for item in request.raw_artifacts:
+        source = item.path if item.path.is_absolute() else request_file.parent / item.path
+        raw = source.read_bytes()
+        if sha256(raw).hexdigest() != item.sha256:
+            raise ValueError("raw artifact bytes do not match declared SHA256")
+        artifacts.append(dict(evidence_id=item.evidence_id, kind=item.kind, bytes=raw))
+    return artifacts
+
+
 @app.command("forward-sentiment-input")
 @friendly_errors
 def forward_sentiment_input(
@@ -460,13 +476,7 @@ def forward_sentiment_input(
     from .sentiment_input_registry import freeze_sentiment_inputs
 
     request = SentimentInputRequest.model_validate(read_json(request_file))
-    artifacts = []
-    for item in request.raw_artifacts:
-        source = item.path if item.path.is_absolute() else request_file.parent / item.path
-        raw = source.read_bytes()
-        if sha256(raw).hexdigest() != item.sha256:
-            raise ValueError("raw artifact bytes do not match declared SHA256")
-        artifacts.append(dict(evidence_id=item.evidence_id, kind=item.kind, bytes=raw))
+    artifacts = _sentiment_artifacts(request, request_file)
     with (
         _existing_research_session(
             ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
@@ -707,6 +717,59 @@ def forward_collection_summary(
     output(result)
 
 
+@app.command("forward-collection-input-audit")
+@friendly_errors
+def forward_collection_input_audit(
+    ctx: typer.Context,
+    dispatch_id: str,
+    bundle_id: str,
+    direct_evidence: Annotated[list[str] | None, typer.Option("--direct-evidence")] = None,
+    live_config: Path = Path("config/forward.json"),
+):
+    """逐条核对已冻结输入与广域采集的本地关联。"""
+    from .collection_input_audit import audit_collection_input
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        result = audit_collection_input(
+            session, dispatch_id, bundle_id, direct_evidence_ids=direct_evidence or ()
+        )
+    output(result)
+
+
+@app.command("forward-collection-preflight")
+@friendly_errors
+def forward_collection_preflight(
+    ctx: typer.Context,
+    dispatch_id: str,
+    request_file: Path,
+    direct_evidence: Annotated[list[str] | None, typer.Option("--direct-evidence")] = None,
+    live_config: Path = Path("config/forward.json"),
+):
+    """冻结前预检单基金输入与广域采集的本地关联。"""
+    from .collection_input_preflight import preflight_collection_input
+
+    request = SentimentInputRequest.model_validate(read_json(request_file))
+    artifacts = _sentiment_artifacts(request, request_file)
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = preflight_collection_input(
+            session,
+            dispatch_id=dispatch_id,
+            cycle_id=request.cycle_id,
+            fund_code=request.fund_code,
+            method_id=request.method_id,
+            evidence_ids=request.evidence_ids,
+            sentiment_snapshot_ids=request.sentiment_snapshot_ids,
+            information_cutoff=request.information_cutoff,
+            direct_evidence_ids=direct_evidence or (),
+            raw_artifacts=artifacts,
+        )
+    output(result)
+
+
 @app.command("forward-trade-research")
 @friendly_errors
 def forward_trade_research(
@@ -821,6 +884,122 @@ def forward_provisional_model_status(
     ) as session:
         result = inspect_provisional_candidate(session, model_id)
     output(result)
+
+
+@app.command("forward-provisional-models")
+@friendly_errors
+def forward_provisional_models(ctx: typer.Context, live_config: Path = Path("config/forward.json")):
+    """列出已登记的暂定候选及其当前训练案例状态。"""
+    from . import provisional_model_registry as registry
+    from .paper import _instant
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        with session.lock, session.ledger.lock:
+            entries, _ = registry._records(session.ledger, _instant(session.clock()))
+            result = []
+            for entry in entries:
+                try:
+                    status = registry.inspect_provisional_candidate(session, entry["model_id"])
+                except (ValueError, OSError) as exc:
+                    status = {
+                        "model_id": entry["model_id"],
+                        "status": "unknown",
+                        "reason": str(exc),
+                    }
+                result.append({**status, "recorded_at": entry["recorded_at"]})
+    output({"models": result})
+
+
+@app.command("forward-provisional-profit-signal")
+@friendly_errors
+def forward_provisional_profit_signal(
+    ctx: typer.Context,
+    model_id: Annotated[str, typer.Option("--model-id")] = ...,
+    intent_id: Annotated[str, typer.Option("--intent-id")] = ...,
+    prediction_id: Annotated[str, typer.Option("--prediction-id")] = ...,
+    live_config: Path = Path("config/forward.json"),
+):
+    """冻结已登记模型对当前预测的暂定最终净盈利概率。"""
+    from .provisional_future_signal import freeze_provisional_profit_signal
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = freeze_provisional_profit_signal(
+            session, model_id=model_id, intent_id=intent_id, prediction_id=prediction_id
+        )
+    output(result)
+
+
+@app.command("forward-provisional-future-evaluation")
+@friendly_errors
+def forward_provisional_future_evaluation(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """评价已结清模拟交易上的未来收益信号与冻结基线。"""
+    from .provisional_future_evaluation import evaluate_provisional_future_signals
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = evaluate_provisional_future_signals(session)
+    output(result)
+
+
+@app.command("forward-shadow-learning")
+@friendly_errors
+def forward_shadow_learning(
+    ctx: typer.Context,
+    action: Annotated[str, typer.Option("--action")] = ...,
+    horizon: Annotated[int, typer.Option("--horizon", min=1, max=250)] = 1,
+    n_splits: Annotated[int, typer.Option(min=2)] = 2,
+    min_train_samples: Annotated[int, typer.Option(min=2)] = 4,
+    live_config: Path = Path("config/forward.json"),
+):
+    """准备影子买入或卖出固定开放日期限的样本与隔离折。"""
+    from .shadow_trade_learning import prepare_shadow_trade_learning
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = prepare_shadow_trade_learning(
+            session,
+            action=action,
+            horizon=horizon,
+            n_splits=n_splits,
+            min_train_samples=min_train_samples,
+        )
+    output(result)
+
+
+@app.command("forward-shadow-research")
+@friendly_errors
+def forward_shadow_research(
+    ctx: typer.Context,
+    action: Annotated[str, typer.Option("--action")] = ...,
+    horizon: Annotated[int, typer.Option("--horizon", min=1, max=250)] = 1,
+    n_splits: Annotated[int, typer.Option(min=2)] = 2,
+    min_train_samples: Annotated[int, typer.Option(min=2)] = 4,
+    live_config: Path = Path("config/forward.json"),
+):
+    """评价固定方向及观察期限的影子模拟候选。"""
+    from .shadow_trade_training import evaluate_shadow_candidates
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = evaluate_shadow_candidates(
+            session,
+            action=action,
+            horizon=horizon,
+            n_splits=n_splits,
+            min_train_samples=min_train_samples,
+        )
+    output(result)
+    if result["status"] in {"failed", "partial", "stale"}:
+        raise typer.Exit(code=1)
 
 
 @app.command("forward-daily-observation")

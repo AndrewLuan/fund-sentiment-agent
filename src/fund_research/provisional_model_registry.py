@@ -5,7 +5,9 @@ Pipeline 和 trusted_model_bytes 的内容寻址文件发布；模型、研究�
 写后回执、选择策略和训练截止共同形成固定身份。拟合和序列化在锁外执行，登记前
 在周期锁、账本锁和账户保留锁内重验训练输入，先同步模型与登记，再追加写后回执。
 inspect_provisional_candidate 复核已登记模型字节及实际用于训练的案例；新增案例可
-继续出现，原训练案例修订时返回明确状态，历史模型与记录保持原样。两入口均只针对
+继续出现，原训练案例修订时返回明确状态，历史模型与记录保持原样。未来收益信号
+可在已持有账户写保留锁时传入内部保留路径，复用该锁并核验其与账户路径一致。
+两入口均只针对
 本地模拟账户；结果是暂定开发模型，目标是已结清非零买入批次最终净盈利概率，
 恢复和检查会同步模型目录及其父目录，并在检查末尾复核模型内容、源码和环境。
 不产生预测、模拟订单或策略切换。受控本地工作区与 Ledger 是可信边界。
@@ -17,6 +19,7 @@ import json
 import os
 import re
 import uuid
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -491,7 +494,7 @@ def publish_provisional_candidate(session, run_id, policy):
                 }
 
 
-def inspect_provisional_candidate(session, model_id):
+def inspect_provisional_candidate(session, model_id, *, _reserved_account=None):
     """只读检查模型和训练案例；新增案例保留，原训练案例变化时明确标记。"""
     with session.lock, session.ledger.lock:
         now = _instant(session.clock())
@@ -515,7 +518,16 @@ def inspect_provisional_candidate(session, model_id):
             "research": research._environment(),
             "publisher": trade_model_publish._environment(),
         }
-        with cases._reserve_account(session) as path:
+        if _reserved_account is not None and Path(_reserved_account).resolve(strict=True) != Path(
+            session.paper.path
+        ).resolve(strict=True):
+            raise ValueError("reserved account identity mismatch")
+        reservation = (
+            cases._reserve_account(session)
+            if _reserved_account is None
+            else nullcontext(_reserved_account)
+        )
+        with reservation as path:
             built = cases._build_reserved(session, path)
             latest, observations = cases._validated_archive(
                 session.ledger, _instant(session.clock())

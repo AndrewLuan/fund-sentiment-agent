@@ -4,6 +4,7 @@
 # 代码库关系：会话由 CLI 的既有账户工厂提供；复用 LiveSession、Ledger 和
 # terra_handoff；CLI 只传入预算、已登记采集身份及原件路径。
 # 输入输出与副作用：freeze/capture 写入交接账本，status 只读；均不取数、预测或下单。
+# 新 v2 周期将 ready 清单原字节保存于内容寻址目录，供历史核验；旧计划原样保留。
 # 历史周期保留账本摘要并标记 historical/unknown；目录和时钟真实性依赖运行环境。
 
 import json
@@ -54,12 +55,16 @@ def freeze(session, budget):
         path, raw, cycle = _current(session)
         if _instant(session.clock()) > _instant(cycle["deadline"]):
             raise ValueError("cycle deadline passed")
+        preserve_cycle = cycle.get("registry", {}).get("schema") == "forward_cycle_registry_v2"
+        if preserve_cycle and session._cycle_registry_gate(cycle)["status"] != "complete":
+            raise ValueError("v2 cycle registration incomplete")
         result = terra_handoff.freeze_plan(
             session.ledger,
             cycle=cycle,
             fund_codes=list(session.funds),
             budget=budget,
             cycle_path=path,
+            preserve_cycle=preserve_cycle,
         )
         if path.read_bytes() != raw:
             raise ValueError("cycle changed during plan")

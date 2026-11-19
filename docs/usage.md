@@ -1043,6 +1043,10 @@ PYTHONPATH=src .venv/bin/python autoresearch/classic-261028-2237/run_current_coh
 
 `.venv/bin/fund-research forward-shadow-daily-cases --live-config config/forward.json` 将已有影子建议的日度观察归档为独立研究样本。买入样本使用持仓价格盈亏，卖出样本使用卖出与继续持有的价格差；版本、来源及写后标签时间随案例保存。影子假设和公司行为覆盖保留未核验状态，影子案例不计入主账户完成交易胜率。
 
+`.venv/bin/fund-research forward-shadow-learning --action buy --horizon 1 --live-config config/forward.json` 为指定买卖方向和开放日期限准备影子样本及逐日期隔离折。`--action sell` 使用卖出相对持有的价格效果；样本不足时输出 `insufficient_data`。每折清除尚未可用的标签、重叠收益区间和共享来源，保留不同记录中的重复正文。
+
+`.venv/bin/fund-research forward-shadow-research --action buy --horizon 1 --live-config config/forward.json` 在上述隔离折上评价非 LLM 数值、文本候选及同日期频率基线；卖出使用独立的 `--action sell`。输出标记影子假设、期限和样本质量，并在拟合后重验输入；结果用于开发观察。
+
 ### 本地交易案例开发评价
 
 `forward-trade-research` 读取既有前向配置和策略账户，核验并归档当前模拟交易案例，执行非 LLM 候选的开发折评价。账户必须显式指定，可多次传入：
@@ -1079,10 +1083,21 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 
 ```bash
 .venv/bin/fund-research forward-provisional-publish --run-id <研究运行ID> --live-config config/forward.json
+.venv/bin/fund-research forward-provisional-models --live-config config/forward.json
 .venv/bin/fund-research forward-provisional-model-status <模型ID> --live-config config/forward.json
 ```
 
 登记复用现有 sklearn Pipeline 与内容寻址存储，固定训练案例、收益预测目标、策略和方法身份。新增案例可继续积累；历史训练案例被修订时，状态检查会标出变化。模型登记完成后，未来信号和策略切换由后续流程处理。
+
+已有模型及当轮已冻结舆情预测时，可登记未来模拟收益信号：
+
+```bash
+.venv/bin/fund-research forward-provisional-profit-signal --model-id <模型ID> --intent-id <预测意图ID> --prediction-id <预测ID> --live-config config/forward.json
+```
+
+输出分别保留 `net_profit_probability`、原始 `nav_p_up` 和训练频率基线，并固定模型、输入和写后时序。信号用于独立的未来收益比较；策略切换采用后续的独立评价。
+
+`.venv/bin/fund-research forward-provisional-future-evaluation --live-config config/forward.json` 对已结清模拟买卖关联的未来信号进行日期等权配对评价，比较模型与同案例的冻结频率基线。持有、未成交、待到账、零收益及关联未知分别展示；这项评价和主账户 20 笔交易提醒分别统计。
 
 ```bash
 uv run fund-research forward-signal-supervision --account frequency --account sentiment
@@ -1173,6 +1188,8 @@ Terra 运行子会话可在基线周期完成后登记一次交接计划。预�
 ```
 
 结果 JSON 包含 `dispatch_id`、`worker_id`、`status`、`started_at`、`completed_at`、`usage` 和 `capture_ids`；失败或超时附 `error`。时间采用带时区格式，未知用量及失联时间使用 JSON `null`。材料须先通过 `forward-handoff-capture` 登记。汇合分别报告预算一致性、汇合截止和信息截止；迟到原件保留供后续研究。三个命令管理计划和记录；原生子会话的派发由 Codex 执行。
+
+冻结输入包前运行 `.venv/bin/fund-research forward-collection-preflight DISPATCH_ID input.json --live-config config/forward.json`，使用与 `forward-sentiment-input` 相同的请求和附件预检逐条证据、完整快照依赖及既有输入身份。冻结后可运行 `.venv/bin/fund-research forward-collection-input-audit DISPATCH_ID BUNDLE_ID --live-config config/forward.json`，复核证据、SearchRun、原件与写后时点。直接资料可重复传入 `--direct-evidence EVIDENCE_ID`；其来源标为调用方声明。两项检查输出本地关联状态，来源真实性与独立时间保持未知。
 
 ### 逐基金只读观察
 
