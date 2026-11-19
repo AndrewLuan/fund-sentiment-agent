@@ -11,6 +11,8 @@ forward-provisional-decision 读取舆情账户的交易与冻结证明，输出
 该入口使用项目锁协调读取，保留各项未核验状态，不更新账户或发送通知。
 forward-provisional-alert-refresh/ack 分别持久化暂定门槛观察及确认调用方已处理事件；
 事件交接保留用户送达状态未知，由外部运行会话按实际投递结果决定何时确认。
+forward-provisional-trade-research 归档暂定案例并运行非 LLM 开发折评价，
+保留样本质量、时间隔离和独立案例版本；账户余额与模拟订单由其他入口维护。
 forward-trade-research 在现有前向账本中冻结可信交易案例并运行离线开发折，
 该入口注入只读账户访问器，禁止在预检后创建或改写账户库。
 只写案例和研究归档，不取数或提交订单；数据不足保留状态。
@@ -643,6 +645,28 @@ def forward_trade_research(
     with _existing_research_session(ctx.obj["root"], live_config, account) as session:
         result = research_live_trade_cases(
             session, account, n_splits=n_splits, min_train_samples=min_train_samples
+        )
+    output(result)
+    if result["status"] in {"failed", "partial", "stale"}:
+        raise typer.Exit(code=1)
+
+
+@app.command("forward-provisional-trade-research")
+@friendly_errors
+def forward_provisional_trade_research(
+    ctx: typer.Context,
+    live_config: Path = Path("config/forward.json"),
+    n_splits: Annotated[int, typer.Option(min=2)] = 2,
+    min_train_samples: Annotated[int, typer.Option(min=2)] = 4,
+):
+    """归档舆情模拟交易的暂定案例并评价非 LLM 候选。"""
+    from .provisional_trade_research import research_provisional_trade_cases
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = research_provisional_trade_cases(
+            session, n_splits=n_splits, min_train_samples=min_train_samples
         )
     output(result)
     if result["status"] in {"failed", "partial", "stale"}:

@@ -1057,6 +1057,14 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 
 公司行为覆盖的可信核验仍在建设中。该研究监督入口的已清仓批次目前以 `coverage_verification_unavailable` 标为未解决。舆情策略的暂定账本胜率可通过下方 `forward-provisional-decision` 查看。
 
+`forward-provisional-trade-research` 使用舆情账户的模拟账本暂定收益构造案例，并复用既有时间隔离折与非 LLM 候选：
+
+```bash
+.venv/bin/fund-research forward-provisional-trade-research --live-config config/forward.json --n-splits 2 --min-train-samples 4
+```
+
+入口保存案例版本、标签写后时间、输入和环境指纹、逐折评价与暂定标签质量。持仓区间从买入执行日开始；训练完成后重验账户和案例版本。`insufficient_data` 表示暂时缺少足够样本；`failed`、`partial` 和 `stale` 返回非零状态。研究结果用于开发候选评价，正式策略切换另行接线。
+
 ```bash
 uv run fund-research forward-signal-supervision --account frequency --account sentiment
 ```
