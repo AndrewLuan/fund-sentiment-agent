@@ -447,6 +447,7 @@ def render(path):
         )
         run_status = {
             "failed": "本次监督失败",
+            "partial": "本次监督部分完成",
             "attempted": "本次监督已尝试",
             "not_run": "本次监督未运行",
         }.get(advice_view.get("supervision_status"), "本次监督状态未知")

@@ -4,6 +4,7 @@ ShadowStore 要求专属 SQLite 路径并验证数据库标记；create_buy 冻�
 截止时间、建议身份、周期快照哈希声明和完整假设；卖出场景在一个事务中建立假设持仓与场景记录，订单支持幂等恢复。
 advance 和 report 接受调用方提供的净值，不访问网络；时间必须带时区且不能晚于
 调用时钟。create_sell 保存显式初始持仓与净值来源，复用原有卖出结算。
+advance 可暂停权益曲线记录；report 将本次不可用基金传给 PaperStore 报告未知估值。
 list_shadow_advice 以只读事务列出冻结建议及状态，供恢复与报告使用。
 本模块尚未接入生产调度、胜率统计或主账户；不得将场景结果视作真实交易。
 """
@@ -362,8 +363,14 @@ class ShadowStore:
             prediction_id=advice_id,
         )
 
-    def advance(self, history):
-        self.paper.advance(_checked_history(history, _instant(self.clock())))
+    def advance(self, history, *, record_equity=True):
+        self.paper.advance(
+            _checked_history(history, _instant(self.clock())), record_equity=record_equity
+        )
 
-    def report(self, scenario_id, history):
-        return self.paper.report(scenario_id, _checked_history(history, _instant(self.clock())))
+    def report(self, scenario_id, history, *, unavailable_funds=None):
+        return self.paper.report(
+            scenario_id,
+            _checked_history(history, _instant(self.clock())),
+            unavailable_funds=unavailable_funds,
+        )

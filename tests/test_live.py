@@ -154,12 +154,17 @@ def test_cycle_refresh_and_error_recovery(rig):
         )["status"]
         == "paid"
     )
+    latest_before_failure = (live.root / "market-latest.json").read_bytes()
     state["fail"] = True
     with pytest.raises(ValueError, match="不完整"):
         live.refresh()
     saved = json.loads((live.root / "report.json").read_text())
     assert saved["status"] == "data_error"
-    assert saved["market_data"] == updated["market_data"]
+    assert (live.root / "market-latest.json").read_bytes() == latest_before_failure
+    assert {row["fund_code"] for row in saved["market_data"]} == set(live.funds)
+    assert all(
+        row["status"] == "failed" and row["latest_nav_date"] is None for row in saved["market_data"]
+    )
     assert any("fixture fetch failure" in x for x in saved["warnings"])
     assert saved["prediction_scores"] == updated["prediction_scores"]
 

@@ -1,6 +1,7 @@
 # 功能概述：将已有逐基金归一净值文件交接至版本存储。
 # 主要职责：handoff_snapshots 逐基金核对声明、哈希和范围；登记失败后尝试受控恢复，
-# 汇报原始失败、恢复终态和后续基金结果，校验失败时阻塞本轮余下的登记。
+# 汇报原始失败、恢复终态和后续基金结果，校验失败时阻塞本轮余下的登记；
+# cutoff=None 表示日常观察，记录调用方声明的观察时间与账本事件完成时间。
 # 代码库关系：复用 versioned_nav_store 的锁、持久化同步、版本链和弃用恢复。
 # 成功文件写入共享版本账本；失败声明只随返回值交接，调用方需保存。
 # 文件为归一 CSV；原始 HTTP 和来源真实性未知，不生成预测或订单。
@@ -14,10 +15,10 @@ from .versioned_nav_store import record_snapshot, recover_incomplete_snapshot
 
 
 def handoff_snapshots(ledger, sources, *, allowed_funds, cutoff):
-    """记录显式提供的各基金文件，保留独立结果及真实完成上界。"""
-    if not isinstance(cutoff, (str, datetime)):
+    """记录各基金文件；cutoff=None 表示无需预测截止的日常观察。"""
+    if cutoff is not None and not isinstance(cutoff, (str, datetime)):
         raise ValueError("invalid cutoff timestamp")
-    cutoff = _instant(cutoff)
+    cutoff = _instant(cutoff) if cutoff is not None else None
     if not isinstance(allowed_funds, (list, tuple)) or not allowed_funds:
         raise ValueError("unique allowed funds required")
     if any(not isinstance(x, str) or not re.fullmatch(r"[0-9]{6}", x) for x in allowed_funds):
@@ -40,7 +41,7 @@ def handoff_snapshots(ledger, sources, *, allowed_funds, cutoff):
         row = dict(
             fund_code=fund,
             status="unknown",
-            cutoff_status="unknown",
+            cutoff_status="unknown" if cutoff is not None else "not_applicable",
             data_kind="normalized_csv",
             raw_http="unknown",
             source_authentication="unknown",
@@ -77,7 +78,7 @@ def handoff_snapshots(ledger, sources, *, allowed_funds, cutoff):
                     data_kind="not_available",
                     failure=failure,
                     failure_time_authentication="caller_declared",
-                    completed_after_cutoff=completed > cutoff,
+                    completed_after_cutoff=completed > cutoff if cutoff is not None else None,
                 )
                 results.append(row)
                 continue
@@ -109,7 +110,7 @@ def handoff_snapshots(ledger, sources, *, allowed_funds, cutoff):
             )
             row.update(
                 status="recorded",
-                cutoff_status="on_time",
+                cutoff_status="on_time" if cutoff is not None else "not_applicable",
                 created=result["created"],
                 snapshot_sha256=result["event"]["snapshot_sha256"],
                 snapshot_path=result["event"]["snapshot_path"],
@@ -125,7 +126,7 @@ def handoff_snapshots(ledger, sources, *, allowed_funds, cutoff):
             row["reason"] = f"{type(exc).__name__}: {exc}"
             if str(exc) == "observation incomplete or invalid":
                 row["reason_code"] = "blocked_by_incomplete_or_invalid_chain"
-            if str(exc) in {
+            if cutoff is not None and str(exc) in {
                 "original observation was late",
                 "snapshot completion time invalid or late",
                 "event completed late",
@@ -148,7 +149,7 @@ def handoff_snapshots(ledger, sources, *, allowed_funds, cutoff):
                 dict(
                     fund_code=fund,
                     status="unknown",
-                    cutoff_status="unknown",
+                    cutoff_status="unknown" if cutoff is not None else "not_applicable",
                     reason="source_missing",
                     data_kind="normalized_csv",
                     raw_http="unknown",
@@ -156,5 +157,8 @@ def handoff_snapshots(ledger, sources, *, allowed_funds, cutoff):
                 )
             )
     return dict(
-        cutoff=cutoff.isoformat(), results=results, prediction_created=False, order_created=False
+        cutoff=cutoff.isoformat() if cutoff is not None else None,
+        results=results,
+        prediction_created=False,
+        order_created=False,
     )

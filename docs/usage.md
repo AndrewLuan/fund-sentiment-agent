@@ -971,7 +971,7 @@ PYTHONPATH=src .venv/bin/python autoresearch/classic-261028-2237/run_current_coh
 
 ## 前向预测与模拟账户
 
-配置在 `config/forward.json`，基金为 003096、022653、023520；三个账户各以 100,000 元起始。20:30 运行 `.venv/bin/fund-research forward-cycle` 获取净值并登记频率预测及模拟订单；Codex 可在某只基金的舆情预测登记后，以 `.venv/bin/fund-research forward-apply METHOD_ID --fund-code 003096` 逐只交接，也可在三只预测齐备时使用不带基金参数的全量入口。同一目标日固定一种申请方式和一个方法。逐基金申请保存冻结预测、概率、动作和账户门限；截止后恢复已有申请，不创建新的申请。当前周期的初始行情仍要求三只基金齐全。`.venv/bin/fund-research forward-refresh` 更新净值、结算及估值，不生成新订单。每日 20:30 预测和 08:30、22:30 刷新的两个 Codex 任务目前暂停；这些时间均为北京时间。休市只刷新，20:45 后不补造预测。操作细节见[前向运行 Skill](../.agents/skills/fund-research/references/forward.md)。
+配置在 `config/forward.json`，基金为 003096、022653、023520；三个账户各以 100,000 元起始。20:30 运行 `.venv/bin/fund-research forward-cycle` 获取净值并登记频率预测及模拟订单；Codex 可在某只基金的舆情预测登记后，以 `.venv/bin/fund-research forward-apply METHOD_ID --fund-code 003096` 逐只交接，也可在三只预测齐备时使用不带基金参数的全量入口。同一目标日固定一种申请方式和一个方法。逐基金申请保存冻结预测、概率、动作和账户门限；截止后恢复已有申请，不创建新的申请。当前周期的初始行情仍要求三只基金齐全。`.venv/bin/fund-research forward-refresh` 更新净值、结算及估值，不生成新订单。刷新保存逐基金采集批次及版本交接；部分基金失败时，成功基金的已有订单及预测继续结算，受影响持仓估值为未知，本批暂停权益曲线，原完整行情快照保留。全部采集失败时，已有成交的确认、到账和登记分红仍按模拟规则推进，并返回采集错误。每日 20:30 预测和 08:30、22:30 刷新的两个 Codex 任务目前暂停；这些时间均为北京时间。休市只刷新，20:45 后不补造预测。操作细节见[前向运行 Skill](../.agents/skills/fund-research/references/forward.md)。
 
 配置已打开逐建议影子模拟和日度监督。每条买入建议使用 1,000 元假设；卖出场景假设持有 100 份、持有 30 个自然日，成本基准为份额乘以截止当天已取得的净值。缺少符合截止条件的净值时，该卖出场景保持未知。上述参数独立于已有账户政策；只有后续运行会生成对应记录。
 
@@ -1201,6 +1201,10 @@ uv run fund-research evaluate-versioned-sentiment data/ledger \
 
 ### 逐基金净值版本研究交接
 
-Python 函数 `versioned_nav_handoff.handoff_snapshots(ledger, sources, allowed_funds=..., cutoff=...)` 接收已有账本和逐基金文件声明。每条声明包含 `fund_code`、`path`、原文件 `sha256`、调用方声明的 `observed_at` 和 `source`；名单及截止须显式给出。入口复用版本存储检查单基金范围、来源、观察时间与文件哈希，按基金报告事件完成观察上界、截止状态和失败原因。登记中断时，入口可在同步与核验后为唯一缺回执的尾事件追加弃用记录；损坏或无法确认的账本会阻断后续登记，原事件继续保留。`observation_time_authentication=caller_declared` 表明观察时间由调用方声明。文件是归一化 CSV，原始 HTTP 与来源真实性为 `unknown`；缺回执的原登记保持未知。该入口写版本研究账本，不联网，也不生成预测或订单；它尚未接入正式采集流程。调用方须控制账本及文件目录并遵守锁。
+Python 函数 `versioned_nav_handoff.handoff_snapshots(ledger, sources, allowed_funds=..., cutoff=...)` 接收已有账本和逐基金文件声明。每条声明包含 `fund_code`、`path`、原文件 `sha256`、调用方声明的 `observed_at` 和 `source`；名单及截止须显式给出。入口复用版本存储检查单基金范围、来源、观察时间与文件哈希，按基金报告事件完成观察上界、截止状态和失败原因。登记中断时，入口可在同步与核验后为唯一缺回执的尾事件追加弃用记录；损坏或无法确认的账本会阻断后续登记，原事件继续保留。`observation_time_authentication=caller_declared` 表明观察时间由调用方声明。文件是归一化 CSV，原始 HTTP 与来源真实性为 `unknown`；缺回执的原登记保持未知。前向刷新使用此入口保存日常净值版本；预测周期的初始采集沿用完整行情入口。调用方须控制账本及文件目录并遵守锁。
+
+日常观察可显式传入 `cutoff=None`，结果标记 `not_applicable` 并保留声明观察时间和账本回执时间。之后按预测截止重用时，入口仍根据原回执时间判定时效。
+
+前向刷新将逐基金快照固定在配置对应的 `nav-captures/snapshots`，批次清单与各次尝试分别保存。相同观察在相同采集根目录下复用快照和原账本回执；不同采集根目录的相同观察会产生身份冲突。已保存批次可供审阅，账户推进中断后，当前刷新会进行新一轮采集。
 
 调用方可以用 `{"fund_code": "000001", "failure": {"stage": "fetch", "reason": "实际失败原因", "started_at": "带时区的开始时间", "completed_at": "带时区的结束时间", "source": "实际来源", "parameters": {}}}` 交接已知失败。返回值保留声明原文、参数和时间，并标记 `failure_time_authentication="caller_declared"`；失败不创建净值事件。调用方负责保存包含失败的返回值。登记失败后，返回值记录恢复状态及尾事件身份；只有完整校验通过的缺回执尾事件可以追加弃用终态。恢复失败时后续基金的登记保持未知，并保留实际错误供排查。

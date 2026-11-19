@@ -1055,20 +1055,25 @@ def test_daily_failure_isolated_and_persisted(rig, monkeypatch):
 
 
 def test_daily_supervision_rejects_modified_market_snapshot(rig, monkeypatch):
+    from pathlib import Path
+
     live, _, _ = rig
     live.settings = live.settings.model_copy(update={"daily_supervision_enabled": True})
     live.cycle()
-    fetch = live._fetch
+    capture = live._capture_refresh_history
 
     def tamper():
-        path, history = fetch()
-        path.write_bytes(b"altered")
-        return path, history
+        history, sources, failures, batch = capture()
+        for source in sources.values():
+            Path(source["path"]).write_bytes(b"altered")
+        return history, sources, failures, batch
 
-    monkeypatch.setattr(live, "_fetch", tamper)
+    monkeypatch.setattr(live, "_capture_refresh_history", tamper)
     report = live.refresh()
     assert not report["daily_supervision"]["strategy"]
-    assert any("snapshot mismatch" in e["error"] for e in report["daily_supervision"]["errors"])
+    assert any(
+        "snapshot hash mismatch" in e["error"] for e in report["daily_supervision"]["errors"]
+    )
 
 
 def test_daily_report_selects_newest_version_at_same_capture_time(rig, monkeypatch):
@@ -1169,17 +1174,13 @@ def test_historical_nav_observation_and_source_corrections_are_versioned(rig):
     live, clock, market = rig
     live.settings = live.settings.model_copy(update={"daily_supervision_enabled": True})
     live.cycle()
-    clock[0] += timedelta(days=2)
+    clock[0] += timedelta(days=1)
     market["last"] = date(2025, 3, 4)
     fetch = live.fetcher
     phase = ["early"]
 
     def observed(code):
         frame = fetch(code)
-        if phase[0] == "early":
-            frame.loc[frame["nav_date"].dt.date == date(2025, 3, 4), "observed_at"] = (
-                "2025-03-04T06:00:00+00:00"
-            )
         if phase[0] == "source_changed":
             frame["source"] = "corrected fixture source"
         return frame
@@ -1193,7 +1194,7 @@ def test_historical_nav_observation_and_source_corrections_are_versioned(rig):
     ]
     assert len(initial) == 2
     assert all(x["inputs"]["nav"]["observed_at"].startswith("2025-03-04") for x in initial)
-    clock[0] += timedelta(minutes=1)
+    clock[0] += timedelta(days=1)
     phase[0] = "late"
     live.refresh()
     later = [

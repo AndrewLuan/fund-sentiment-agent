@@ -502,3 +502,92 @@ def test_invalid_terminal_timestamp_blocks_recovery(tmp_path, monkeypatch, termi
     result = handoff_snapshots(ledger, sources[1:], allowed_funds=["000002"], cutoff=now)
     assert result["results"][0]["status"] == "unknown"
     assert result["results"][0]["recovery"]["status"] == "blocked"
+
+
+def test_daily_observation_without_cutoff_preserves_real_times_and_retry(tmp_path):
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    clock = [now + timedelta(seconds=2)]
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: clock[0])
+    sources = _source_items(tmp_path, now)
+    first = handoff_snapshots(ledger, sources[:1], allowed_funds=["000001", "000002"], cutoff=None)
+    assert first["cutoff"] is None
+    recorded, missing = first["results"]
+    assert recorded["status"] == "recorded" and recorded["cutoff_status"] == "not_applicable"
+    assert recorded["observed_at"] == now.isoformat()
+    assert recorded["snapshot_completed_at"] == clock[0].isoformat()
+    assert recorded["event_completed_at"] == clock[0].isoformat()
+    assert missing["reason"] == "source_missing" and missing["cutoff_status"] == "not_applicable"
+    clock[0] += timedelta(seconds=3)
+    retry = handoff_snapshots(ledger, sources[:1], allowed_funds=["000001"], cutoff=None)
+    assert retry["results"][0]["created"] is False
+    assert retry["results"][0]["event_completed_at"] == recorded["event_completed_at"]
+    assert retry["results"][0]["cutoff_status"] == "not_applicable"
+    strict = handoff_snapshots(ledger, sources[:1], allowed_funds=["000001"], cutoff=now)
+    assert strict["results"][0]["status"] == "unknown"
+    assert strict["results"][0]["cutoff_status"] == "late"
+
+
+def test_daily_observation_recovers_interruption_without_cutoff(tmp_path, monkeypatch):
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    clock = [now]
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: clock[0])
+    sources = _source_items(tmp_path, now)
+    append = ledger._append
+    failed = []
+
+    def fail_once(name, item):
+        if name == "versioned_nav_receipts" and not failed:
+            failed.append(True)
+            raise OSError("interrupted")
+        return append(name, item)
+
+    monkeypatch.setattr(ledger, "_append", fail_once)
+    result = handoff_snapshots(ledger, sources, allowed_funds=["000001", "000002"], cutoff=None)
+    first, second = result["results"]
+    assert first["status"] == "unknown" and first["cutoff_status"] == "not_applicable"
+    assert first["recovery"]["created"] is True
+    assert second["status"] == "recorded" and second["cutoff_status"] == "not_applicable"
+    clock[0] += timedelta(seconds=1)
+    retry = handoff_snapshots(ledger, sources[:1], allowed_funds=["000001"], cutoff=None)
+    assert retry["results"][0]["status"] == "recorded"
+    assert retry["results"][0]["event_completed_at"] == clock[0].isoformat()
+
+
+def test_daily_observation_failed_source_has_no_cutoff_comparison(tmp_path):
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: now)
+    sources = _source_items(tmp_path, now)
+    failure = dict(
+        stage="fetch",
+        reason="timeout",
+        started_at=(now - timedelta(seconds=2)).isoformat(),
+        completed_at=now.isoformat(),
+        source="provider",
+        parameters={"fund": "000001"},
+    )
+    result = handoff_snapshots(
+        ledger,
+        [dict(fund_code="000001", failure=failure), sources[1]],
+        allowed_funds=["000001", "000002"],
+        cutoff=None,
+    )
+    failed, recorded = result["results"]
+    assert failed["status"] == "failed" and failed["failure"] == failure
+    assert failed["cutoff_status"] == "not_applicable"
+    assert failed["completed_after_cutoff"] is None
+    assert recorded["status"] == "recorded" and recorded["cutoff_status"] == "not_applicable"
+
+
+@pytest.mark.parametrize("payload", [b"[]\n", b'{"partial":'])
+def test_daily_observation_corrupt_ledger_blocks_remaining_funds(tmp_path, payload):
+    now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    ledger = Ledger(tmp_path / "ledger", clock=lambda: now)
+    sources = _source_items(tmp_path, now)
+    ledger_file = ledger.root / "versioned_nav_observations.jsonl"
+    ledger_file.write_bytes(payload)
+    result = handoff_snapshots(ledger, sources, allowed_funds=["000001", "000002"], cutoff=None)
+    first, second = result["results"]
+    assert first["status"] == "unknown" and first["recovery"]["status"] == "blocked"
+    assert second["status"] == "unknown" and second["reason_code"] == "blocked_by_recovery_failure"
+    assert all(row["cutoff_status"] == "not_applicable" for row in result["results"])
+    assert ledger_file.read_bytes() == payload

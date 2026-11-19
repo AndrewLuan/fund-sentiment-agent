@@ -4,6 +4,8 @@ PaperStore 使用 SQLite 事务和调用方提供的净值快照，不访问网�
 FundRules 保存假设费率、开放日和确认周期；未知公司行为会使报告标为暂定。
 submit_order 冻结资金或份额；advance 仅以提交后取得的指定日净值推进状态；
 report 是只读估值。金额使用 Decimal，时间必须带时区。
+advance 可关闭本次权益曲线记录，继续推进已有订单与分红；report 可显式指定本次
+不可用基金，相关持仓与已成交待确认买入的估值及总权益保持未知，现金仍单独报告。
 confirmed_units_at 按已保存订单重建指定收盘日的确认份额，供分红资格核验使用；
 拒绝未收盘日期和该日前尚未定价的应确认订单，不使用已被后续交易改变的当前lots。
 影子账户的显式初始持仓按场景创建时点纳入重建；更早登记日拒绝推断。
@@ -685,7 +687,9 @@ class PaperStore:
             "UPDATE accounts SET state=? WHERE id=?", (json.dumps(state), state["account_id"])
         )
 
-    def advance(self, history, corporate_actions=None):
+    def advance(self, history, corporate_actions=None, *, record_equity=True):
+        if type(record_equity) is not bool:
+            raise ValueError("record_equity must be boolean")
         if corporate_actions:
             raise ValueError("corporate actions are not supported; valuation remains provisional")
         now = _instant(self.clock())
@@ -867,8 +871,8 @@ class PaperStore:
                         state["cash"] = str(D(state["cash"]) + D(dividend["amount_exact"]))
                         dividend["status"] = "paid"
                         dividend["paid_at"] = now.isoformat()
-                snapshot = self._report_state(state, history, now)
-                if snapshot["equity"] is not None:
+                snapshot = self._report_state(state, history, now) if record_equity else None
+                if snapshot is not None and snapshot["equity"] is not None:
                     point = dict(
                         observed_at=now.isoformat(),
                         valuation_date=valuation_date,
@@ -884,10 +888,12 @@ class PaperStore:
                 self._save(db, state)
             db.commit()
 
-    def report(self, account_id, history):
+    def report(self, account_id, history, *, unavailable_funds=None):
         with closing(self._connect()) as db:
             state = self._load(db, account_id)
-        return self._report_state(state, history, _instant(self.clock()))
+        return self._report_state(
+            state, history, _instant(self.clock()), unavailable_funds=unavailable_funds
+        )
 
     def confirmed_units_at(self, account_id, fund_code, record_date):
         """只读重建当前无折算模型下的收盘确认份额，保留订单计算依据。"""
@@ -1059,9 +1065,24 @@ class PaperStore:
         }
 
     @staticmethod
-    def _report_state(state, history, now):
+    def _report_state(state, history, now, *, unavailable_funds=None):
+        if unavailable_funds is None:
+            unavailable = set()
+        else:
+            if isinstance(unavailable_funds, (str, bytes)):
+                raise ValueError("unavailable_funds must be a collection of fund codes")
+            try:
+                unavailable = set(unavailable_funds)
+            except TypeError as exc:
+                raise ValueError("unavailable_funds must be a collection of fund codes") from exc
+            if any(
+                not isinstance(code, str) or not code.strip() or code != code.strip()
+                for code in unavailable
+            ):
+                raise ValueError("unavailable_funds must contain valid fund codes")
         account_id = state["account_id"]
         positions = []
+        unavailable_reasons = {}
         for code in sorted({lot["fund_code"] for lot in state["lots"] if D(lot["units"]) > 0}):
             units = sum(
                 (D(lot["units"]) for lot in state["lots"] if lot["fund_code"] == code), D(0)
@@ -1094,9 +1115,11 @@ class PaperStore:
             ]
             row = (
                 max(rows, key=lambda r: (_day(r["nav_date"]), _instant(r["observed_at"])))
-                if rows
+                if rows and code not in unavailable
                 else None
             )
+            if code in unavailable:
+                unavailable_reasons.setdefault(code, []).append("position")
             nav = D(str(row["nav"])) if row else None
             positions.append(
                 dict(
@@ -1128,8 +1151,15 @@ class PaperStore:
         valuation_marks = [(position["fund_code"], position["nav_date"]) for position in positions]
         # Executed purchases use the latest available NAV, falling back to execution NAV.
         pending_units_value = D(0)
+        pending_units_unavailable = False
         for order in state["orders"]:
             if order["side"] == "buy" and order["status"] == "executed":
+                if order["fund_code"] in unavailable:
+                    pending_units_unavailable = True
+                    reasons = unavailable_reasons.setdefault(order["fund_code"], [])
+                    if "executed_buy" not in reasons:
+                        reasons.append("executed_buy")
+                    continue
                 candidates = [
                     r
                     for r in history
@@ -1163,7 +1193,9 @@ class PaperStore:
         )
         equity = (
             None
-            if stale_dividend_nav or any(p["market_value"] is None for p in positions)
+            if stale_dividend_nav
+            or pending_units_unavailable
+            or any(p["market_value"] is None for p in positions)
             else float(
                 D(state["cash"])
                 + pending
@@ -1183,7 +1215,7 @@ class PaperStore:
             initial_cash=float(state["initial_cash"]),
             cash=float(state["cash"]),
             pending_cash=float(pending),
-            pending_units_value=float(pending_units_value),
+            pending_units_value=None if pending_units_unavailable else float(pending_units_value),
             dividend_receivable=float(dividend_receivable),
             cash_dividends=dividends,
             distribution_policy=PaperStore._distribution_policy(state),
@@ -1196,6 +1228,12 @@ class PaperStore:
             orders=state["orders"],
             advices=state.get("advices", []),
             provisional=True,
+            valuation_unavailable_funds=unavailable_reasons,
             warnings=["公司行为可能不完整；净值可能滞后，收益为暂定值。"]
-            + (["缺少除息后净值，暂不计算总权益。"] if stale_dividend_nav else []),
+            + (["缺少除息后净值，暂不计算总权益。"] if stale_dividend_nav else [])
+            + (
+                ["本次行情不可用，无法估值基金：" + "、".join(sorted(unavailable_reasons))]
+                if unavailable_reasons
+                else []
+            ),
         )

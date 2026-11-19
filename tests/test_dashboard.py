@@ -105,6 +105,26 @@ def test_partial_cycle_displays_each_fund_state(monkeypatch, tmp_path):
     assert path.read_text() == content
 
 
+def test_partial_supervision_is_shown(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps(
+            {
+                "advice_view": {
+                    "status": "available",
+                    "supervision_enabled": True,
+                    "supervision_status": "partial",
+                    "strategy": [],
+                    "shadow": [],
+                }
+            }
+        )
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("本次监督部分完成" in item.value for item in app.caption)
+
+
 def test_partial_cycle_without_applied_funds_and_invalid_funds(monkeypatch, tmp_path):
     path = tmp_path / "report.json"
     path.write_text(

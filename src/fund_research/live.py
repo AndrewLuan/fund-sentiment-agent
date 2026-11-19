@@ -15,6 +15,8 @@ refresh 先在本地恢复建议关联，再请求行情，因此取数失败也
 校验完成后再创建应用记录；命名有界候选的新交接须绑定策略，其它方法保留通用入口。
 新建或恢复模拟申请前复核预测所引用的账本依赖；有效周期窗口内已完成应用重试恢复摘要且不重复下单。
 write_report 原子替换看板报告，错误和滞后数据保留；浏览器刷新不触发交易。
+refresh 逐基金保存实际行情批次及版本交接，部分成功只推进可用净值对应的既有记录；
+本批未取得的基金在账户、影子及建议视图中统一标记估值未知，部分批次暂停权益曲线。
 预测明细保留账本原有理由和信息截止，供看板解释每一条预测的依据及时间范围。
 行情明细的净值日期和获取时间来自同一最新日期行，避免较旧日期的后续修订混淆时效。
 报告中的 prediction_scores 直接使用 Ledger.score 的日期等权分组，保留准时、迟到、
@@ -43,6 +45,7 @@ from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, localcontext
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -304,7 +307,12 @@ class LiveSession:
         path = self.root / manifest["path"]
         if sha256(path.read_bytes()).hexdigest() != manifest["sha256"]:
             raise ValueError("当前行情快照哈希不匹配")
-        return path, validate_history(pd.read_csv(path, dtype={"fund_code": str}), self.clock())
+        return path, validate_history(
+            pd.read_csv(
+                path, dtype={"fund_code": str}, float_precision="round_trip", keep_default_na=False
+            ),
+            self.clock(),
+        )
 
     @staticmethod
     def _paper_history(history):
@@ -328,6 +336,13 @@ class LiveSession:
             atomic_json(self.root / "runs" / f"{stamp}-fetch-failed.json", {"failures": failures})
             raise ValueError(f"本轮净值不完整：{failures}")
         history = validate_history(pd.concat(frames, ignore_index=True), self.clock())
+        return self._publish_history(history), history
+
+    def _publish_history(self, history):
+        """保存完整共同批次并更新 latest；调用者先核对基金完整性。"""
+        if set(history.fund_code) != set(self.funds):
+            raise ValueError("完整行情快照基金范围不一致")
+        stamp = self.clock().strftime("%Y%m%dT%H%M%S%fZ")
         payload = history.to_csv(index=False).encode()
         digest = sha256(payload).hexdigest()
         path = self.root / "market" / f"{stamp}-{digest[:12]}.csv"
@@ -346,7 +361,61 @@ class LiveSession:
                 "observed_at": self.clock().isoformat(),
             },
         )
-        return path, history
+        return path
+
+    def _capture_refresh_history(self):
+        """读取逐基金批次并复核清单与原始快照字节，返回可用于结算的行情。"""
+        from .partial_nav_capture import capture_partial_nav
+
+        root = self.root / "nav-captures"
+        root.mkdir(parents=True, exist_ok=True)
+        fetcher = self.fetcher
+        module = getattr(fetcher, "__module__", type(fetcher).__module__)
+        name = getattr(fetcher, "__qualname__", type(fetcher).__qualname__)
+        batch = capture_partial_nav(
+            self.ledger, root, list(self.funds), fetcher, source=f"{module}.{name}"
+        )
+        manifest = batch["manifest"]
+        raw = Path(manifest["path"]).read_bytes()
+        if sha256(raw).hexdigest() != manifest["sha256"]:
+            raise ValueError("行情批次清单哈希不一致")
+        saved = json.loads(raw)
+        if saved.get("batch_id") != batch["batch_id"] or saved.get("results") != batch["results"]:
+            raise ValueError("行情批次清单内容不一致")
+        frames, sources, failures = [], {}, {}
+        for result in batch["results"]:
+            code = result["fund_code"]
+            if result["usable_for_settlement"]:
+                snapshot = result["snapshot"]
+                path = Path(snapshot["path"])
+                payload = path.read_bytes()
+                if sha256(payload).hexdigest() != snapshot["sha256"]:
+                    raise ValueError(f"基金 {code} 行情快照哈希不一致")
+                frame = validate_history(
+                    pd.read_csv(
+                        BytesIO(payload),
+                        dtype={"fund_code": str},
+                        float_precision="round_trip",
+                        keep_default_na=False,
+                    ),
+                    self.clock(),
+                )
+                if set(frame.fund_code) != {code}:
+                    raise ValueError(f"基金 {code} 行情快照身份不一致")
+                frames.append(frame)
+                sources[code] = {"path": str(path), "sha256": snapshot["sha256"]}
+            else:
+                failure = result.get("failure") or result.get("handoff") or {}
+                failures[code] = failure
+        if set(sources) | set(failures) != set(self.funds) or set(sources) & set(failures):
+            raise ValueError("行情批次基金范围不一致")
+        history = pd.concat(frames, ignore_index=True) if frames else None
+        return (
+            history,
+            sources,
+            failures,
+            {"batch_id": batch["batch_id"], "manifest": manifest, "results": batch["results"]},
+        )
 
     def refresh(self):
         """更新净值、既有订单和结果；不产生新预测或交易申请。"""
@@ -354,27 +423,66 @@ class LiveSession:
             self._shadow_error = None
             self._daily_errors = []
             supervision_context = None
+            history = None
+            batch = None
+            unavailable = set(self.funds)
             self.initialize()
             try:
                 self.paper.reconcile_advices()
                 self._recover_preparing_intents()
                 self._recover_existing_shadow_associations()
                 self._record_expired_shadow_advice()
-                market_path, history = self._fetch()
-                self.paper.advance(self._paper_history(history))
-                self._advance_existing_shadow(history)
+                history, sources, failures, batch = self._capture_refresh_history()
+                unavailable = set(failures)
+                if history is None:
+                    empty = pd.DataFrame(
+                        columns=["fund_code", "nav_date", "unit_nav", "observed_at", "source"]
+                    )
+                    self.paper.advance([], record_equity=False)
+                    self._advance_existing_shadow(empty, record_equity=False)
+                    if self.settings.daily_supervision_enabled:
+                        before = self._daily_supervision_report()
+                        supervision_context = {
+                            "started_at": self.clock().isoformat(),
+                            "before": before,
+                        }
+                        self._refresh_daily_supervision(
+                            None, empty, sources=sources, failures=failures, batch=batch
+                        )
+                    raise ValueError(f"本轮净值不完整，全部不可用：{failures}")
+                complete = not failures
+                market_path = self._publish_history(history) if complete else None
+                self.paper.advance(self._paper_history(history), record_equity=complete)
+                self._advance_existing_shadow(history, record_equity=complete)
                 if self.settings.daily_supervision_enabled:
                     before = self._daily_supervision_report()
                     supervision_context = {"started_at": self.clock().isoformat(), "before": before}
-                    self._refresh_daily_supervision(market_path, history)
+                    self._refresh_daily_supervision(
+                        market_path, history, sources=sources, failures=failures, batch=batch
+                    )
                 settle_previous(
                     self.ledger,
                     history,
                     before_target_date=self.clock().astimezone(SHANGHAI).date() + timedelta(days=1),
                 )
-                return self.write_report(history, supervision_context=supervision_context)
+                if supervision_context is not None and failures:
+                    supervision_context["partial_market"] = True
+                error = f"本轮部分基金净值不可用：{failures}" if failures else None
+                return self.write_report(
+                    history,
+                    error=error,
+                    supervision_context=supervision_context,
+                    unavailable_funds=unavailable,
+                    refresh_batch=batch,
+                )
             except Exception as exc:
-                self.write_report(None, error=str(exc), supervision_context=supervision_context)
+                self.write_report(
+                    history,
+                    error=str(exc),
+                    supervision_context=supervision_context,
+                    unavailable_funds=unavailable,
+                    refresh_batch=batch,
+                )
                 raise
 
     def _cycle_history(self, cycle):
@@ -384,7 +492,12 @@ class LiveSession:
         digest = sha256(payload).hexdigest()
         if cycle.get("snapshot_sha256", digest) != digest:
             raise ValueError("周期冻结的行情快照哈希不匹配")
-        return path, validate_history(pd.read_csv(path, dtype={"fund_code": str}), self.clock())
+        return path, validate_history(
+            pd.read_csv(
+                path, dtype={"fund_code": str}, float_precision="round_trip", keep_default_na=False
+            ),
+            self.clock(),
+        )
 
     def _baseline_predictions(self, cycle, digest):
         """核对已完成基线与冻结周期，缺失或冲突时拒绝复用。"""
@@ -1673,18 +1786,22 @@ class LiveSession:
                 raise
             self._record_shadow_error(exc)
 
-    def _advance_existing_shadow(self, history):
+    def _advance_existing_shadow(self, history, *, record_equity=True):
         """只推进已存在的影子订单；缺失影子库时不创建。"""
         path = self.root / "shadow.sqlite3"
         if path.is_file():
             try:
                 from .shadow import ShadowStore
 
-                ShadowStore(path, clock=self.clock).advance(self._paper_history(history))
+                shadow = ShadowStore(path, clock=self.clock)
+                if record_equity:
+                    shadow.advance(self._paper_history(history))
+                else:
+                    shadow.advance(self._paper_history(history), record_equity=False)
             except Exception as exc:
                 self._record_shadow_error(exc)
 
-    def _shadow_report(self, rows):
+    def _shadow_report(self, rows, *, unavailable_funds=None):
         """只读列出影子场景假设、状态与账户，不接入主账户统计。"""
         try:
             with self.ledger.lock:
@@ -1719,7 +1836,13 @@ class LiveSession:
                         state = json.loads(raw)
                         if state.get("account_id") != account_id:
                             raise ValueError("shadow account identity mismatch")
-                        accounts.append(PaperStore._report_state(state, rows, self.clock()))
+                        accounts.append(
+                            PaperStore._report_state(
+                                state, rows, self.clock(), unavailable_funds=unavailable_funds
+                            )
+                            if unavailable_funds
+                            else PaperStore._report_state(state, rows, self.clock())
+                        )
                     except Exception as exc:
                         accounts.append(
                             {
@@ -2011,24 +2134,50 @@ class LiveSession:
                 "error": f"{type(exc).__name__}: {exc}",
             }
 
-    def _refresh_daily_supervision(self, market_path, history):
+    def _refresh_daily_supervision(
+        self, market_path, history, *, sources=None, failures=None, batch=None
+    ):
         """对建议关联的既有买单保存反馈，不产生交易或覆盖声明。"""
         from .daily_supervision import refresh as save_feedback
         from .shadow import ShadowStore
 
         self._daily_errors = []
         try:
-            market_path = Path(market_path).resolve(strict=True)
-            payload = market_path.read_bytes()
-            digest = sha256(payload).hexdigest()
-            manifest = json.loads((self.root / "market-latest.json").read_bytes())
-            if (
-                (self.root / manifest["path"]).resolve() != market_path
-                or manifest["sha256"] != digest
-                or history.to_csv(index=False).encode() != payload
-            ):
-                raise ValueError("supervision market snapshot mismatch")
-            source = {"path": str(market_path), "sha256": digest}
+            if sources is None:
+                market_path = Path(market_path).resolve(strict=True)
+                payload = market_path.read_bytes()
+                digest = sha256(payload).hexdigest()
+                manifest = json.loads((self.root / "market-latest.json").read_bytes())
+                if (
+                    (self.root / manifest["path"]).resolve() != market_path
+                    or manifest["sha256"] != digest
+                    or history.to_csv(index=False).encode() != payload
+                ):
+                    raise ValueError("supervision market snapshot mismatch")
+                source = {"path": str(market_path), "sha256": digest}
+                sources = {code: source for code in self.funds}
+                failures = {}
+            else:
+                failures = failures or {}
+                source = batch["manifest"]
+                for code, item in sources.items():
+                    path = Path(item["path"]).resolve(strict=True)
+                    payload = path.read_bytes()
+                    if sha256(payload).hexdigest() != item["sha256"]:
+                        raise ValueError(f"supervision snapshot hash mismatch: {code}")
+                    observed = validate_history(
+                        pd.read_csv(
+                            BytesIO(payload),
+                            dtype={"fund_code": str},
+                            float_precision="round_trip",
+                            keep_default_na=False,
+                        ),
+                        self.clock(),
+                    )
+                    if self._paper_history(observed) != self._paper_history(
+                        history[history.fund_code == code]
+                    ):
+                        raise ValueError(f"supervision snapshot content mismatch: {code}")
         except Exception as exc:
             self._daily_errors.append(
                 {"account_id": None, "buy_order_id": None, "error": f"{type(exc).__name__}: {exc}"}
@@ -2084,8 +2233,38 @@ class LiveSession:
                     self._record_daily_failure(store, kind, account_id, None, source, exc)
                     continue
                 if kind == "shadow":
-                    self._refresh_shadow_sell(store, account_id, history, day, source)
+                    initial = state.get("initial_holding")
+                    shadow_code = initial.get("fund_code") if initial else None
+                    if shadow_code in failures:
+                        self._record_shadow_sell_failure(
+                            store,
+                            account_id,
+                            initial.get("initial_holding_id"),
+                            source,
+                            ValueError(
+                                f"NAV collection failed for {shadow_code}: {failures[shadow_code]}"
+                            ),
+                            fund_code=shadow_code,
+                        )
+                    else:
+                        self._refresh_shadow_sell(
+                            store, account_id, history, day, sources.get(shadow_code, source)
+                        )
                 for buy_id, code, execution_day in pairs:
+                    if code in failures or code not in sources:
+                        self._record_daily_failure(
+                            store,
+                            kind,
+                            account_id,
+                            buy_id,
+                            source,
+                            ValueError(
+                                f"NAV collection failed for {code}: {failures.get(code, 'source unavailable')}"
+                            ),
+                            fund_code=code,
+                        )
+                        continue
+                    fund_source = sources[code]
                     candidates = history[(history.fund_code == code) & (history.nav_date <= day)]
                     dates = [day]
                     if not candidates.empty:
@@ -2106,10 +2285,18 @@ class LiveSession:
                                     source=row.source,
                                 )
                             save_feedback(
-                                store, account_id, buy_id, valuation_day, nav, None, source=source
+                                store,
+                                account_id,
+                                buy_id,
+                                valuation_day,
+                                nav,
+                                None,
+                                source=fund_source,
                             )
                         except Exception as exc:
-                            self._record_daily_failure(store, kind, account_id, buy_id, source, exc)
+                            self._record_daily_failure(
+                                store, kind, account_id, buy_id, fund_source, exc
+                            )
 
     def _refresh_shadow_sell(self, store, account_id, history, day, source):
         """核对已冻结卖出场景，为初始持仓保存实际时点的观察。"""
@@ -2362,7 +2549,9 @@ class LiveSession:
         except Exception as exc:
             self._record_shadow_sell_failure(store, account_id, holding_id, source, exc)
 
-    def _record_shadow_sell_failure(self, store, account_id, holding_id, source, exc):
+    def _record_shadow_sell_failure(
+        self, store, account_id, holding_id, source, exc, *, fund_code=None
+    ):
         """独立记录影子卖出监督错误。"""
         error = dict(
             kind="shadow_sell",
@@ -2372,6 +2561,8 @@ class LiveSession:
             recorded_at=self.clock().isoformat(),
             source=source,
         )
+        if fund_code is not None:
+            error["fund_code"] = fund_code
         self._daily_errors.append(error)
         try:
             with closing(sqlite3.connect(store.path)) as db:
@@ -2392,7 +2583,9 @@ class LiveSession:
         except sqlite3.Error:
             pass
 
-    def _record_daily_failure(self, store, kind, account_id, buy_id, source, exc):
+    def _record_daily_failure(
+        self, store, kind, account_id, buy_id, source, exc, *, fund_code=None
+    ):
         """按批次保留反馈失败；账本不可写时保留当前报告错误。"""
         error = dict(
             kind=kind,
@@ -2402,6 +2595,8 @@ class LiveSession:
             recorded_at=self.clock().isoformat(),
             source=source,
         )
+        if fund_code is not None:
+            error["fund_code"] = fund_code
         self._daily_errors.append(error)
         try:
             with closing(sqlite3.connect(store.path)) as db:
@@ -2582,7 +2777,7 @@ class LiveSession:
                         result[output_key].append(entry)
         return result
 
-    def _advice_daily_report(self, rows):
+    def _advice_daily_report(self, rows, *, unavailable_funds=None):
         """在项目锁内复核账户、影子和监督记录后构造建议视图。"""
         from .advice_daily_view import build_advice_view
         from .daily_supervision import read_account_snapshots
@@ -2602,7 +2797,11 @@ class LiveSession:
                         for account in ("frequency", "sentiment")
                     }
                     daily = self._daily_supervision_report()
-                    shadow = self._shadow_report(rows)
+                    shadow = (
+                        self._shadow_report(rows, unavailable_funds=unavailable_funds)
+                        if unavailable_funds
+                        else self._shadow_report(rows)
+                    )
                     view = build_advice_view(
                         accounts, {"daily_supervision": daily, "shadow": shadow}
                     )
@@ -2621,7 +2820,11 @@ class LiveSession:
                         for account in ("frequency", "sentiment")
                     }
                     current_daily = self._daily_supervision_report()
-                    current_shadow = self._shadow_report(rows)
+                    current_shadow = (
+                        self._shadow_report(rows, unavailable_funds=unavailable_funds)
+                        if unavailable_funds
+                        else self._shadow_report(rows)
+                    )
                     if fingerprint([accounts, daily, shadow]) != fingerprint(
                         [current_accounts, current_daily, current_shadow]
                     ):
@@ -2678,20 +2881,36 @@ class LiveSession:
                 errors=[f"{type(exc).__name__}: {exc}"],
             )
 
-    def write_report(self, history, *, error=None, supervision_context=None):
+    def write_report(
+        self,
+        history,
+        *,
+        error=None,
+        supervision_context=None,
+        unavailable_funds=None,
+        refresh_batch=None,
+    ):
+        unavailable_funds = frozenset(unavailable_funds or ())
         if history is None:
             try:
                 _, history = self._history()
             except (OSError, ValueError):
                 history = None
         rows = self._paper_history(history) if history is not None else []
-        accounts = [self.paper.report(k, rows) for k in self.paper.accounts()]
+        accounts = [
+            self.paper.report(k, rows, unavailable_funds=unavailable_funds)
+            if unavailable_funds
+            else self.paper.report(k, rows)
+            for k in self.paper.accounts()
+        ]
         warnings = [
             "模拟费用/到账按配置规则；当前收益未包含未处理的分红拆分。",
             "晚间申请按未来开放日未知净值成交，不获得买入前的预测日涨跌。",
         ]
         if error:
             warnings.append(error)
+        if unavailable_funds:
+            warnings.append("最大回撤来自已有权益曲线；本次部分行情未追加曲线。")
         if history is not None:
             for code, frame in history.groupby("fund_code"):
                 warnings.extend(self.funds[code].assumptions)
@@ -2718,7 +2937,11 @@ class LiveSession:
             "cycle_status": self._cycle_status(),
             "warnings": list(dict.fromkeys(warnings)),
             "accounts": accounts,
-            "shadow": self._shadow_report(rows),
+            "shadow": (
+                self._shadow_report(rows, unavailable_funds=unavailable_funds)
+                if unavailable_funds
+                else self._shadow_report(rows)
+            ),
             "daily_supervision": self._daily_supervision_report(),
             "forecasts": forecasts,
             "prediction_scores": {**self.ledger.score(), "method_names": names},
@@ -2736,6 +2959,26 @@ class LiveSession:
                 for code, frame in history.groupby("fund_code")
             ],
         }
+        if refresh_batch is not None:
+            report["refresh_batch"] = refresh_batch
+            current = {row["fund_code"]: row for row in report["market_data"]}
+            market_data = []
+            for result in refresh_batch["results"]:
+                code = result["fund_code"]
+                if result["usable_for_settlement"] and code in current:
+                    market_data.append({**current[code], "status": "available"})
+                else:
+                    market_data.append(
+                        dict(
+                            fund_code=code,
+                            name=self.funds[code].name,
+                            latest_nav_date=None,
+                            observed_at=None,
+                            status="failed",
+                            error=result.get("failure") or result.get("handoff"),
+                        )
+                    )
+            report["market_data"] = market_data
         report["daily_supervision"] = deepcopy(report["daily_supervision"])
         for category in ("strategy", "shadow", "shadow_sell"):
             for observation in report["daily_supervision"].get(category, []):
@@ -2743,7 +2986,11 @@ class LiveSession:
                 if feedback.get("final_profit_exact") is not None:
                     feedback["final_profit_exact"] = None
                     feedback.setdefault("reasons", []).append("coverage_verification_unavailable")
-        report["advice_view"] = self._advice_daily_report(rows)
+        report["advice_view"] = (
+            self._advice_daily_report(rows, unavailable_funds=unavailable_funds)
+            if unavailable_funds
+            else self._advice_daily_report(rows)
+        )
         attempt = supervision_context.get("started_at") if supervision_context else None
         before = supervision_context.get("before") if supervision_context else None
 
@@ -2769,14 +3016,66 @@ class LiveSession:
         view = report["advice_view"]
         view["report_generated_at"] = report["generated_at"]
         view["supervision_attempted_at"] = attempt
+        partial_market = bool(supervision_context and supervision_context.get("partial_market"))
+        current_errors = report["daily_supervision"].get("errors", [])
+        prior_errors = before.get("errors", []) if isinstance(before, dict) else []
+        supervision_errors = list(current_errors) + list(prior_errors)
+
+        def scoped(entry):
+            return isinstance(entry, dict) and any(
+                entry.get(key)
+                for key in ("fund_code", "account_id", "buy_order_id", "initial_holding_id")
+            )
+
+        global_error = bool(error and not partial_market) or any(
+            not scoped(entry) for entry in supervision_errors
+        )
         view["supervision_status"] = (
             "failed"
-            if error or getattr(self, "_daily_errors", [])
+            if global_error
+            else "partial"
+            if attempt and (partial_market or supervision_errors)
             else "attempted"
             if attempt
             else "not_run"
         )
-        for item in view.get("strategy", []) + view.get("shadow", []):
+
+        def applies(entry, item, category):
+            if not scoped(entry):
+                return True
+            kind = entry.get("kind")
+            if kind in ("strategy", "shadow", "shadow_sell") and (
+                (category == "strategy") != (kind == "strategy")
+            ):
+                return False
+            fund = entry.get("fund_code")
+            if fund and item.get("fund_code") and fund != item["fund_code"]:
+                return False
+            account = entry.get("account_id")
+            item_account = (
+                item.get("scenario_id") if category == "shadow" else item.get("account_id")
+            )
+            if account and item_account and account != item_account:
+                return False
+            buy_id = entry.get("buy_order_id")
+            ids = {x.get("buy_order_id") for x in item.get("buy_lot_allocations", [])}
+            ids.update(
+                (observation.get("result") or {}).get("buy_order_id")
+                for observation in item.get("observations", [])
+            )
+            if item.get("action") == "buy" and isinstance(item.get("order"), dict):
+                ids.add(item["order"].get("order_id"))
+            ids.discard(None)
+            if buy_id and ids and buy_id not in ids:
+                return False
+            holding = entry.get("initial_holding_id")
+            if holding and item.get("scenario_id") and holding != item["scenario_id"]:
+                return False
+            return True
+
+        items = [("strategy", item) for item in view.get("strategy", [])]
+        items += [("shadow", item) for item in view.get("shadow", [])]
+        for category, item in items:
             observations = item.get("observations", [])
             dated = [
                 x
@@ -2811,13 +3110,15 @@ class LiveSession:
                     invalid_time = True
             item["observation_update_status"] = (
                 "unknown"
-                if view["supervision_status"] == "failed"
+                if global_error
+                or (
+                    unavailable_funds
+                    and (not item.get("fund_code") or item["fund_code"] in unavailable_funds)
+                )
+                or any(applies(entry, item, category) for entry in supervision_errors)
                 or invalid_time
                 or bool(verification_errors)
-                or (
-                    attempt
-                    and (not time_valid or not isinstance(before, dict) or before.get("errors"))
-                )
+                or (attempt and (not time_valid or not isinstance(before, dict)))
                 else "not_run"
                 if not attempt
                 else "updated"
