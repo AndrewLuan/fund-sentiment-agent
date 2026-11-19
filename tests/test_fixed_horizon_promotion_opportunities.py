@@ -108,8 +108,6 @@ def test_generic_local_assessment_checks_dates_and_exact_cash_adjustment(fixed):
     )
     result = promotion.assess_local_snapshot(content, **inputs)
     assert result["status"] == "eligible", result
-    assert result["lot_terms_completion_durability_authentication"] == "unknown"
-    assert result["lot_terms_prior_failure_resolution"] == "unknown"
     assert result["input_authentication"] == "caller_supplied"
     damaged = deepcopy(inputs)
     damaged["terminal"]["arms"]["candidate"]["cash_rounding_adjustment"] = "1"
@@ -250,6 +248,8 @@ def test_v2_runtime_requires_precommitted_evaluator_and_checked_case_links(fixed
         live, initialized["paired_path"], promotion_id=promotion_id, binding_id=binding_id
     )
     assert result["status"] == "eligible", result
+    assert result["lot_terms_completion_durability_authentication"] == "unknown"
+    assert result["lot_terms_prior_failure_resolution"] == "unknown"
     assert result["input_authentication"] == "local_controlled_records"
     assert result["execution_authorized"] is False
     assert result["transitive_dependency_authentication"] == "unknown"
