@@ -1291,7 +1291,7 @@ Codex 原生子会话可用三个命令操作已有前向周期、账本和 sent
 .venv/bin/fund-research forward-sentiment-predict predict.json --live-config config/forward.json
 ```
 
-输出包含预测 ID、写后观察、`prediction_persistence_status` 和 `timing_score_eligibility`。未到实际信息截止、基金不在所选配置、请求冲突、附件哈希不符或截止后新增预测均以非零退出码返回。相同请求可重试并复用已保存记录；缺少写后观察的旧预测保持未知，重试不会补造观察时间。
+输出包含预测 ID、写后观察、`prediction_persistence_status`、原始 `timing_score_eligibility`、`cycle_order_authentication` 和 `authenticated_timing_score_eligibility`。认证资格还要求周期写后观察与后续输入具有可核验的严格先后；旧周期或同刻时保持 `unknown`。未到实际信息截止、基金不在所选配置、请求冲突、附件哈希不符或截止后新增预测均以非零退出码返回。相同请求可重试并复用已保存记录；缺少写后观察的旧预测保持未知，重试不会补造观察时间。
 
 这三个命令使用 `--live-config` 指定的已有前向目录，`--data-dir` 不改变该目录。它们持有周期锁及账本锁，并在需要时取得模拟账户 SQLite 写事务来核验既有动作。预测登记沿用周期保存的真实行情文件路径；用户需保留该文件。三个入口不创建建议或订单，也不接入 `forward-apply`、`Ledger.score` 或提醒。来源真实性保持 `unknown`，推理是否实际采用材料为 `caller_declared`。
 

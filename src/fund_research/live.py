@@ -316,11 +316,15 @@ class LiveSession:
     def _history(self):
         manifest = json.loads((self.root / "market-latest.json").read_bytes())
         path = self.root / manifest["path"]
-        if sha256(path.read_bytes()).hexdigest() != manifest["sha256"]:
+        payload = path.read_bytes()
+        if sha256(payload).hexdigest() != manifest["sha256"]:
             raise ValueError("当前行情快照哈希不匹配")
         return path, validate_history(
             pd.read_csv(
-                path, dtype={"fund_code": str}, float_precision="round_trip", keep_default_na=False
+                BytesIO(payload),
+                dtype={"fund_code": str},
+                float_precision="round_trip",
+                keep_default_na=False,
             ),
             self.clock(),
         )
@@ -544,7 +548,10 @@ class LiveSession:
             raise ValueError("周期冻结的行情快照哈希不匹配")
         return path, validate_history(
             pd.read_csv(
-                path, dtype={"fund_code": str}, float_precision="round_trip", keep_default_na=False
+                BytesIO(payload),
+                dtype={"fund_code": str},
+                float_precision="round_trip",
+                keep_default_na=False,
             ),
             self.clock(),
         )
@@ -560,23 +567,71 @@ class LiveSession:
             _sync_ledger_directory(root)
             check_root()
 
+    def _sync_preparing_cycle(self, path, expected):
+        """恢复前同步清单原字节及目录，并拒绝替换和不完整数据。"""
+        import stat
+
+        from .paired_portfolio_protocol import _pinned_root, _sync_ledger_directory
+
+        root = SimpleNamespace(root=self.root.absolute())
+        with _pinned_root(root) as check_root:
+            before_path = os.lstat(path)
+            if not stat.S_ISREG(before_path.st_mode):
+                raise ValueError("周期清单必须是普通文件")
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+            try:
+                before = os.fstat(fd)
+                data = bytearray()
+                while part := os.read(fd, 1024 * 1024):
+                    data.extend(part)
+                os.fsync(fd)
+                after, current = os.fstat(fd), os.lstat(path)
+
+                def identity(item):
+                    return item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns
+
+                if bytes(data) != expected or not identity(before_path) == identity(
+                    before
+                ) == identity(after) == identity(current):
+                    raise ValueError("周期清单在同步期间变化")
+            finally:
+                os.close(fd)
+            _sync_ledger_directory(root)
+            check_root()
+            if identity(before_path) != identity(os.lstat(path)):
+                raise ValueError("周期清单在目录同步期间变化")
+
     @staticmethod
     def _cycle_registry_context(cycle):
-        from .forward_cycle_registry import CycleContext
+        from .forward_cycle_registry import CycleContext, CycleContextV2
 
-        return CycleContext.model_validate(
-            dict(
-                base_nav_date=cycle["base_nav_date"],
-                target_nav_date=cycle["target_nav_date"],
-                deadline=cycle["deadline"],
-                information_cutoff=cycle["information_cutoff"],
-                snapshot_path=cycle["snapshot"],
-                snapshot_sha256=cycle["snapshot_sha256"],
-                method_id=cycle["frequency_method_id"],
-                funds=cycle["fund_rules"],
-                thresholds=cycle["strategy_thresholds"],
-            )
-        ).model_dump(mode="json")
+        base = dict(
+            base_nav_date=cycle["base_nav_date"],
+            target_nav_date=cycle["target_nav_date"],
+            deadline=cycle["deadline"],
+            information_cutoff=cycle["information_cutoff"],
+            snapshot_path=cycle["snapshot"],
+            snapshot_sha256=cycle["snapshot_sha256"],
+            method_id=cycle["frequency_method_id"],
+            funds=cycle["fund_rules"],
+            thresholds=cycle["strategy_thresholds"],
+        )
+        marker = cycle.get("registry")
+        if isinstance(marker, dict) and marker.get("schema") == "forward_cycle_registry_v2":
+            saved = marker.get("context")
+            if not isinstance(saved, dict):
+                raise ValueError("周期 v2 上下文缺失")
+            canonical = CycleContextV2.model_validate(
+                {
+                    **base,
+                    "schema_version": 2,
+                    "account_snapshot_sha256": saved.get("account_snapshot_sha256"),
+                }
+            ).model_dump(mode="json")
+            if saved != canonical:
+                raise ValueError("周期登记身份与清单不一致：v2 上下文冲突")
+            return canonical
+        return CycleContext.model_validate(base).model_dump(mode="json")
 
     def _cycle_registry_gate(self, cycle, *, register=False):
         """核对周期证明、主账户身份和预测时序；旧周期保持未认证。"""
@@ -593,10 +648,15 @@ class LiveSession:
                 if current["status"] != "absent":
                     raise ValueError("已有周期登记但清单缺少登记标记")
                 return {"status": "legacy_unverified", "timing": "unknown"}
-            if (
-                not isinstance(marker, dict)
-                or set(marker) != {"schema", "cycle_id"}
-                or marker["schema"] != "forward_cycle_registry_v1"
+            if not isinstance(marker, dict) or not (
+                (
+                    marker.get("schema") == "forward_cycle_registry_v1"
+                    and set(marker) == {"schema", "cycle_id"}
+                )
+                or (
+                    marker.get("schema") == "forward_cycle_registry_v2"
+                    and set(marker) == {"schema", "cycle_id", "context"}
+                )
             ):
                 raise ValueError("周期登记标记无效")
             context = self._cycle_registry_context(cycle)
@@ -625,6 +685,7 @@ class LiveSession:
             ):
                 raise ValueError("周期登记账户范围或数据库身份不一致")
             completed = _instant(proof["proof"]["completed_at"])
+            lower_bound = registry.cycle_proof_lower_bound(proof)
             predictions = [
                 Forecast.model_validate(row)
                 for row in self.ledger.records("predictions")
@@ -632,14 +693,24 @@ class LiveSession:
                 and row.get("target_nav_date") == cycle["target_nav_date"]
                 and row.get("fund_code") in self.funds
             ]
-            if any(_instant(p.issued_at) < completed for p in predictions):
+            if any(_instant(p.issued_at) < (lower_bound or completed) for p in predictions):
                 raise ValueError("预测时间早于周期登记完成")
-            equal_time = any(_instant(p.issued_at) == completed for p in predictions)
+            equal_time = any(_instant(p.issued_at) == lower_bound for p in predictions)
             return {
                 "status": "complete",
                 "cycle_id": cycle_id,
                 "proof_completed_at": completed.isoformat(),
-                "timing": "same_instant_unverified" if equal_time else "strict_or_pending",
+                "proof_observed_at": lower_bound.isoformat() if lower_bound else None,
+                "timing": "legacy_unverified"
+                if lower_bound is None
+                else "same_instant_unverified"
+                if equal_time
+                else "strict_or_pending",
+                "independent_time_authentication": "unknown",
+                "account_snapshot_authentication": proof.get(
+                    "account_snapshot_authentication", "unknown"
+                ),
+                "initial_account_creation_authentication": "unknown",
             }
         except CycleRegistrationIncomplete:
             raise
@@ -1043,7 +1114,19 @@ class LiveSession:
                         raise ValueError("同目标日周期冻结上下文冲突")
                     path, history = self._cycle_history(previous)
                     cycle = previous
+                    if (
+                        previous.get("baseline_status", "ready") == "preparing"
+                        and previous.get("registry", {}).get("schema")
+                        == "forward_cycle_registry_v2"
+                    ):
+                        self._sync_preparing_cycle(cycle_path, previous_bytes)
                 else:
+                    from .forward_cycle_registry import validate_v2_registry
+
+                    try:
+                        validate_v2_registry(self.ledger)
+                    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                        raise CycleRegistrationError(f"周期登记损坏：{exc}") from exc
                     prior_incomplete = None
                     if previous:
                         if date.fromisoformat(previous["target_nav_date"]) >= target:
@@ -1127,11 +1210,16 @@ class LiveSession:
                     }
                     if prior_incomplete is not None:
                         cycle["previous_incomplete"] = prior_incomplete
+                    from .forward_cycle_registry import prepare_cycle_v2
                     from .paired_portfolio_protocol import _digest
 
+                    prepared = prepare_cycle_v2(
+                        self.ledger, self.paper, self._cycle_registry_context(cycle)
+                    )
                     cycle["registry"] = {
-                        "schema": "forward_cycle_registry_v1",
-                        "cycle_id": _digest(self._cycle_registry_context(cycle)),
+                        "schema": "forward_cycle_registry_v2",
+                        "context": prepared["context"],
+                        "cycle_id": _digest(prepared["context"]),
                     }
                     self._write_cycle(cycle_path, cycle)
                 if self.clock() > deadline:

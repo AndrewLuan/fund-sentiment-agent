@@ -398,6 +398,7 @@ def _validated(ledger, paper, event, completion):
         completion=completion,
         request=request,
         input_bundle=frozen,
+        cycle_order_authentication=frozen["cycle_order_authentication"],
         input_order_authentication=(
             "recorded_before"
             if _instant(frozen["completion_observation"]["observed_at"])
@@ -730,6 +731,16 @@ def verify_forecast_prediction(ledger, paper, *, intent_id, prediction_id):
                 and intent["input_order_authentication"] == "recorded_before"
                 else "late"
                 if status == "after_deadline"
+                else "unknown"
+            ),
+            cycle_order_authentication=intent["cycle_order_authentication"],
+            authenticated_timing_score_eligibility=(
+                "late"
+                if status == "after_deadline"
+                else "eligible_if_other_checks_pass"
+                if order == "recorded_before"
+                and intent["input_order_authentication"] == "recorded_before"
+                and intent["cycle_order_authentication"] == "recorded_before"
                 else "unknown"
             ),
             source_authentication="unknown",

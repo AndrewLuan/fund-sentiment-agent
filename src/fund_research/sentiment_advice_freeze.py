@@ -295,6 +295,7 @@ def _verified(ledger, paper, event, completion, *, db=None):
         completion=completion,
         advice=advice,
         forecast=linked,
+        cycle_order_authentication=linked["cycle_order_authentication"],
         source_authentication="unknown",
         inference_authentication="caller_declared",
         persistence_order=(

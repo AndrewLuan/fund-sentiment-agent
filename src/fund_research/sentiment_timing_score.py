@@ -7,6 +7,7 @@
 # observed_at 位于只读事务内全部依赖复验之后，结果描述该受检快照；释放后的改变不计入。
 
 import json
+import math
 import sqlite3
 import stat
 from collections import Counter
@@ -33,12 +34,96 @@ def _paper_identity(paper):
     return path, (info.st_dev, info.st_ino)
 
 
+def _validate_accounts_schema(db):
+    """核对 PaperStore 账户表及主键；传入连接需处于调用者的 SQLite 快照中。"""
+    table = db.execute("SELECT type,sql FROM main.sqlite_master WHERE name='accounts'").fetchone()
+    expected_ddl = "CREATETABLEACCOUNTS(IDTEXTPRIMARYKEY,STATETEXTNOTNULL)"
+    columns = db.execute("PRAGMA main.table_xinfo('accounts')").fetchall()
+    indexes = db.execute("PRAGMA main.index_list('accounts')").fetchall()
+    primary = [row for row in indexes if len(row) >= 5 and row[3] == "pk"]
+    if (
+        table is None
+        or table[0] != "table"
+        or not isinstance(table[1], str)
+        or "".join(table[1].split()).upper() != expected_ddl
+        or columns != [(0, "id", "TEXT", 0, None, 1, 0), (1, "state", "TEXT", 1, None, 0, 0)]
+        or db.execute(
+            "SELECT 1 FROM main.sqlite_master WHERE type='trigger' "
+            "AND tbl_name='accounts' COLLATE NOCASE LIMIT 1"
+        ).fetchone()
+        or db.execute("PRAGMA main.foreign_key_list('accounts')").fetchall()
+        or len(primary) != 1
+        or primary[0][2] != 1
+        or primary[0][4] != 0
+    ):
+        raise ValueError("paper accounts schema or primary key mismatch")
+    parts = db.execute("SELECT * FROM pragma_index_xinfo(?)", (primary[0][1],)).fetchall()
+    if [(r[2], r[3], r[4]) for r in parts if r[5] == 1] != [("id", 0, "BINARY")]:
+        raise ValueError("paper accounts schema or primary key mismatch")
+    for index in indexes:
+        if len(index) < 5:
+            raise ValueError("paper accounts schema or primary key mismatch")
+        if not index[2] or index[3] == "pk":
+            continue
+        parts = db.execute("SELECT * FROM pragma_index_xinfo(?)", (index[1],)).fetchall()
+        keys = [row for row in parts if row[5] == 1]
+        if (
+            index[4] != 0
+            or not keys
+            or any(row[1] < 0 or row[2] not in {"id", "state"} for row in keys)
+            or ("id", "BINARY") not in {(row[2], row[4]) for row in keys}
+        ):
+            raise ValueError("paper accounts schema or primary key mismatch")
+
+
+def _account_state(raw):
+    """只接受无重复键、无非有限数字的账户状态 JSON。"""
+    if not isinstance(raw, str):
+        raise ValueError("paper account state unavailable")
+
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("duplicate paper account JSON key")
+            result[key] = value
+        return result
+
+    def invalid_constant(_value):
+        raise ValueError("nonfinite paper account JSON value")
+
+    def finite_float(value):
+        result = float(value)
+        if not math.isfinite(result):
+            raise ValueError("nonfinite paper account JSON value")
+        return result
+
+    state = json.loads(
+        raw, object_pairs_hook=pairs, parse_constant=invalid_constant, parse_float=finite_float
+    )
+    if not isinstance(state, dict):
+        raise ValueError("paper account state unavailable")
+    return state
+
+
 def _account_view(db):
+    _validate_accounts_schema(db)
     accounts = db.execute("SELECT id, state FROM accounts ORDER BY id").fetchall()
     requests = db.execute(
         "SELECT account, request, payload, order_id FROM requests ORDER BY account, request"
     ).fetchall()
-    if sum(row[0] == "sentiment" for row in accounts) != 1:
+    seen = set()
+    for account_id, raw in accounts:
+        if (
+            not isinstance(account_id, str)
+            or not account_id.strip()
+            or account_id != account_id.strip()
+            or account_id in seen
+            or _account_state(raw).get("account_id") != account_id
+        ):
+            raise ValueError("paper account identity unavailable or ambiguous")
+        seen.add(account_id)
+    if "sentiment" not in seen:
         raise ValueError("sentiment account unavailable")
     return accounts, requests
 
@@ -51,14 +136,12 @@ def _check_account_cycle(view, cycle):
     accounts, _ = view
     states = dict(accounts)
     try:
-        state = json.loads(states["sentiment"])
+        state = _account_state(states["sentiment"])
         policy = state["policy"]
         context = cycle["context"]
         guard = cycle["event"]["guard"]
         guard_accounts_valid = all(
-            isinstance(json.loads(states[key]), dict)
-            and json.loads(states[key]).get("account_id") == key
-            for key in guard["account_ids"]
+            _account_state(states[key]).get("account_id") == key for key in guard["account_ids"]
         )
         if (
             not isinstance(state, dict)
@@ -127,7 +210,12 @@ def score_sentiment_timing(session):
         ) as db:
             version = db.execute("PRAGMA data_version").fetchone()[0]
             db.execute("BEGIN")
-            before = _account_view(db)
+            try:
+                before = _account_view(db)
+                account_error = None
+            except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+                before = None
+                account_error = str(exc) or type(exc).__name__
             raw = ledger.forecast_report()
             methods = ledger.records("methods")
             method_counts = Counter(row["method_id"] for row in methods)
@@ -149,9 +237,16 @@ def score_sentiment_timing(session):
                 ):
                     continue
                 ids = [] if event_keys is None else event_keys.get(_logical_key(prediction), [])
-                status, reason = "unknown", "forecast intent unavailable or ambiguous"
+                status, reason = (
+                    "unknown",
+                    account_error or "forecast intent unavailable or ambiguous",
+                )
                 proof = None
-                if method_counts[prediction.method_id] == 1 and len(ids) == 1:
+                if (
+                    before is not None
+                    and method_counts[prediction.method_id] == 1
+                    and len(ids) == 1
+                ):
                     try:
                         if prediction.snapshot_parser is None:
                             raise ValueError("forecast parser identity unavailable")
@@ -161,7 +256,7 @@ def score_sentiment_timing(session):
                         )
                         cycle = cycles.read_cycle(ledger, proof["intent"]["event"]["cycle_id"])
                         _check_account_cycle(before, cycle)
-                        verdict = proof["timing_score_eligibility"]
+                        verdict = proof["authenticated_timing_score_eligibility"]
                         if verdict == "late":
                             status, reason = "late", "forecast persistence after deadline"
                         elif verdict == "eligible_if_other_checks_pass":
@@ -172,7 +267,10 @@ def score_sentiment_timing(session):
                                     "forecast and persistence strict order unavailable"
                                 )
                             input_started = proof["intent"]["input_bundle"]["event"]["recorded_at"]
-                            if _instant(cycle["proof"]["completed_at"]) >= _instant(input_started):
+                            if (
+                                cycles.cycle_order_authentication(cycle, input_started)
+                                != "recorded_before"
+                            ):
                                 raise ValueError("cycle and input strict order unavailable")
                             outcome = case["latest_outcome"]
                             if (
@@ -184,7 +282,7 @@ def score_sentiment_timing(session):
                             status, reason = "eligible", None
                             verified_cases.append(case)
                         else:
-                            reason = "strict time order or persistence unavailable"
+                            reason = "cycle and input strict order or persistence unavailable"
                         checks.append((ids[0], prediction.prediction_id, proof))
                     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                         reason = str(exc) or type(exc).__name__
@@ -241,7 +339,10 @@ def score_sentiment_timing(session):
                     )
                     if case in verified_cases:
                         verified_cases.remove(case)
-            account_unchanged = _account_view(db) == before
+            try:
+                account_unchanged = before is not None and _account_view(db) == before
+            except (sqlite3.Error, ValueError, TypeError, KeyError):
+                account_unchanged = False
             try:
                 account_unchanged = account_unchanged and _paper_identity(paper) == (path, identity)
             except (OSError, ValueError):

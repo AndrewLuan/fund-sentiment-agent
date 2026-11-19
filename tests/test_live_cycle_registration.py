@@ -137,7 +137,7 @@ def test_registration_crossing_deadline_creates_no_prediction_or_order(rig, monk
     assert not live.ledger.records("predictions")
     assert not live.ledger._read(registry._PROOFS)
     assert all(not live.paper.report(account, [])["orders"] for account in live.paper.accounts())
-    assert registry.cycle_registration_status(live.ledger, "2025-03-04")["status"] == "incomplete"
+    assert registry.cycle_registration_status(live.ledger, "2025-03-04")["status"] == "expired"
 
 
 def test_prediction_timestamp_before_proof_is_rejected(rig):
@@ -216,7 +216,7 @@ def test_missing_proof_prevents_all_sentiment_apply_paths(rig):
     assert not live.paper.report("sentiment", [])["advices"]
 
 
-def test_unproven_expired_cycle_archives_without_fabricating_advice(rig, monkeypatch):
+def test_corrupt_expired_v2_cycle_blocks_new_cycle_without_registry_writes(rig, monkeypatch):
     live, clock, state = rig
     original = live._record_strategy_intents
     monkeypatch.setattr(
@@ -227,16 +227,39 @@ def test_unproven_expired_cycle_archives_without_fabricating_advice(rig, monkeyp
     monkeypatch.setattr(live, "_record_strategy_intents", original)
     old = (live.root / "cycle-latest.json").read_bytes()
     (live.ledger.root / f"{registry._PROOFS}.jsonl").unlink()
+    ledger_names = (
+        registry._EVENTS,
+        registry._RECEIPTS,
+        registry._PROOFS,
+        registry._V2_OBSERVATIONS,
+        registry._V2_EXPIRIES,
+        registry._V2_EXPIRY_ANCHORS,
+    )
+
+    def contents():
+        return {
+            name: path.read_bytes()
+            if (path := live.ledger.root / f"{name}.jsonl").exists()
+            else None
+            for name in ledger_names
+        }
+
+    before = contents()
+    predictions = live.ledger.records("predictions")
+    accounts = {account: live.paper.report(account, []) for account in live.paper.accounts()}
     clock[0] += timedelta(days=1)
     state["last"] = date(2025, 3, 4)
-    report = live.cycle()
-    cycle = json.loads((live.root / "cycle-latest.json").read_bytes())
-    archive = live.root / cycle["previous_incomplete"]["path"]
-    assert archive.read_bytes() == old
-    assert cycle["previous_incomplete"]["registry"]["status"] == "unknown"
-    assert report["cycle_status"]["registry"]["status"] == "complete"
-    advices = live.paper.report("frequency", [])["advices"]
-    assert all(a["intent"]["execution_date"] == "2025-03-05" for a in advices)
+    with pytest.raises(ValueError, match="invalid cycle proof observation"):
+        live.cycle()
+    assert (live.root / "cycle-latest.json").read_bytes() == old
+    assert contents() == before
+    assert live.ledger.records("predictions") == predictions
+    assert {
+        account: live.paper.report(account, []) for account in live.paper.accounts()
+    } == accounts
+    report = json.loads((live.root / "report.json").read_bytes())
+    assert report["status"] == "data_error"
+    assert "invalid cycle proof observation" in report["error"]
 
 
 def test_absent_marker_with_existing_registry_fails_closed(rig):

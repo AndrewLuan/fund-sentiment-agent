@@ -277,10 +277,10 @@ def test_fsync_failure_cannot_create_proof_until_recovery(rig, monkeypatch):
     original = registry._sync_registry
     failure = [True]
 
-    def interrupted(target, check):
+    def interrupted(target, check, *, include_v2=False):
         if failure[0] and (target.root / f"{registry._RECEIPTS}.jsonl").exists():
             raise OSError("synthetic receipt fsync failure")
-        return original(target, check)
+        return original(target, check, include_v2=include_v2)
 
     monkeypatch.setattr(registry, "_sync_registry", interrupted)
     with pytest.raises(OSError, match="receipt fsync"):

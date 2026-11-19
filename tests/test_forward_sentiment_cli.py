@@ -83,6 +83,7 @@ def test_cli_freezes_and_registers_prediction_after_real_cutoff(rig, tmp_path):
     assert result.exit_code == 0, result.output
     frozen = json.loads(result.stdout)
     assert frozen["created"] and frozen["source_authentication"] == "unknown"
+    assert frozen["cycle_order_authentication"] == "unknown"
     assert (
         ledger.root / "sentiment-input-artifacts" / f"{sha256(raw).hexdigest()}.bin"
     ).read_bytes() == raw
@@ -110,6 +111,7 @@ def test_cli_freezes_and_registers_prediction_after_real_cutoff(rig, tmp_path):
     assert result.exit_code == 0, result.output
     intent = json.loads(result.stdout)
     assert intent["input_order_authentication"] == "recorded_before"
+    assert intent["cycle_order_authentication"] == "unknown"
     assert intent["completion_observation_ack"]
     assert intent["clock_assumption"] == "controlled_local_clock"
     assert intent["clock_authentication"] == "caller_declared"
@@ -135,6 +137,8 @@ def test_cli_freezes_and_registers_prediction_after_real_cutoff(rig, tmp_path):
     assert reported["prediction"]["fund_code"] == "000001"
     assert reported["prediction_persistence_status"] == "within_deadline"
     assert reported["timing_score_eligibility"] == "eligible_if_other_checks_pass"
+    assert reported["cycle_order_authentication"] == "unknown"
+    assert reported["authenticated_timing_score_eligibility"] == "unknown"
     assert reported["clock_assumption"] == "controlled_local_clock"
     assert reported["clock_authentication"] == "caller_declared"
     assert reported["independent_time_authentication"] == "unknown"

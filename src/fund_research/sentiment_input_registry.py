@@ -413,6 +413,7 @@ def read_sentiment_inputs(ledger, paper, bundle_id):
             raise ValueError("input proof unavailable")
         event = matches[0]
         cycle = cycles.read_cycle(ledger, event["cycle_id"])
+        cycle_order = cycles.cycle_order_authentication(cycle, event["recorded_at"])
         if _guard(paper, cycle) != event["guard"]:
             raise ValueError("cycle guard changed")
         artifacts = _artifact_root(ledger, create=False)
@@ -464,6 +465,7 @@ def read_sentiment_inputs(ledger, paper, bundle_id):
                 source_authentication="unknown",
                 inference_authentication="caller_declared",
                 prediction_order_authentication="unknown",
+                cycle_order_authentication=cycle_order,
             )
 
 
@@ -517,6 +519,7 @@ def freeze_sentiment_inputs(
         started = _instant(ledger.clock())
         events, receipts, proofs, completions, observations = _registry(ledger, started)
         cycle = cycles.read_cycle(ledger, cycle_id)
+        lower_bound = cycles.cycle_proof_lower_bound(cycle)
         guard = _guard(paper, cycle)
         ctx = cycle["context"]
         if (
@@ -524,6 +527,7 @@ def freeze_sentiment_inputs(
             or cutoff > _instant(ctx["deadline"])
             or method_id == ctx["method_id"]
             or _instant(cycle["proof"]["completed_at"]) > min(started, cutoff)
+            or (lower_bound is not None and lower_bound > min(started, cutoff))
         ):
             raise ValueError("fund or cutoff outside cycle")
         material = _material(

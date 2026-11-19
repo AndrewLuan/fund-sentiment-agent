@@ -482,6 +482,7 @@ def forward_sentiment_input(
                 completion=result["completion"],
                 completion_observation=result["completion_observation"],
                 completion_persistence_status=result["completion_persistence_status"],
+                cycle_order_authentication=result["cycle_order_authentication"],
                 source_authentication=result["source_authentication"],
                 inference_authentication=result["inference_authentication"],
                 prediction_order_authentication=result["prediction_order_authentication"],
@@ -518,6 +519,7 @@ def forward_sentiment_intent(
                 completion_observation=result["completion_observation"],
                 completion_observation_ack=result["completion_observation_ack"],
                 completion_persistence_status=result["completion_persistence_status"],
+                cycle_order_authentication=result["cycle_order_authentication"],
                 input_order_authentication=result["input_order_authentication"],
                 source_authentication=result["source_authentication"],
                 inference_authentication=result["inference_authentication"],
@@ -559,6 +561,10 @@ def forward_sentiment_predict(
                 prediction_persistence_status=result["prediction_persistence_status"],
                 prediction_order_authentication=result["prediction_order_authentication"],
                 timing_score_eligibility=result["timing_score_eligibility"],
+                cycle_order_authentication=result["cycle_order_authentication"],
+                authenticated_timing_score_eligibility=result[
+                    "authenticated_timing_score_eligibility"
+                ],
                 source_authentication=result["source_authentication"],
                 inference_authentication=result["inference_authentication"],
                 execution_eligibility=result["execution_eligibility"],

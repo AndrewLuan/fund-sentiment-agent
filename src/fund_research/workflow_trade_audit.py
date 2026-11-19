@@ -3,9 +3,10 @@
 # AdviceIntent、Forecast、预测依赖及行情校验；逐批核对建议、请求、订单及预测身份与时序。
 # cycle_verifier 是调用方注入的只读校验器，接收 account、prediction、intent、order；
 # 它返回 {"cycle": 已校验周期记录, "application_verified": bool} 或 None。周期记录须有
-# context、event.recorded_at、receipt.observed_at 和 proof.completed_at；舆情账户
+# context、event.recorded_at、receipt.observed_at 和 proof.completed_at；v2 周期还使用
+# proof_observation.observed_at 判断已持久化证明的本机时序，v1 认证时序保持 unknown；舆情账户
 # 还须核验当轮申请清单。买入及所有参与平仓的卖出均须分别绑定各自的证据；
-# 周期证明完成时点须严格早于预测登记，同刻不推断跨日志先后。
+# 保留调用方声明的原始关联，cycle_order_authentication 单独列出严格先后状态。
 # 代码库关系：复用 trade_cases 所采用的账户视图、依赖和行情验证入口；未连接真实提醒，
 # 周期回执认证由调用方的 verifier 负责。缺 verifier、历史原始证据或任何冲突时保留未知。
 # 输入输出与副作用：只读既有账户及账本，不采集、不交易、不通知；结果中的关联状态是
@@ -15,6 +16,7 @@ from collections import Counter
 from decimal import Decimal
 from hashlib import sha256
 
+from . import forward_cycle_registry as cycles
 from .context_adjustment import validate_adjustment
 from .daily_supervision import read_account_snapshots
 from .ledger_net_audit import audit_ledger
@@ -37,6 +39,7 @@ def _check_cycle(proof, account, prediction, intent, order, baseline, policy):
     cutoff = _instant(context["information_cutoff"])
     if not recorded <= receipt <= completed < prediction.issued_at <= prediction.deadline:
         raise ValueError("cycle proof timing mismatch")
+    cycle_order = cycles.cycle_order_authentication(cycle, prediction.issued_at)
     if (
         context["base_nav_date"] != prediction.base_nav_date.isoformat()
         or context["target_nav_date"] != prediction.target_nav_date.isoformat()
@@ -57,7 +60,11 @@ def _check_cycle(proof, account, prediction, intent, order, baseline, policy):
         raise ValueError("cycle baseline method mismatch")
     if account == "sentiment" and proof.get("application_verified") is not True:
         raise ValueError("sentiment application proof unavailable")
-    return {"cycle_id": cycle["cycle_id"], "proof_completed_at": completed.isoformat()}
+    return {
+        "cycle_id": cycle["cycle_id"],
+        "proof_completed_at": completed.isoformat(),
+        "cycle_order_authentication": cycle_order,
+    }
 
 
 def _bind_order(
