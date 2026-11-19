@@ -84,6 +84,7 @@ def _legacy_record(live, decision_id, source_bundle):
     assert old_decision["record_id"] == decision_id
     identity = copy.deepcopy(old_decision["identity"])
     identity.pop("proof_contract")
+    identity.pop("capture_declarations", None)
     identity.update(
         policy_id=policy["record_id"],
         policy_event_sha256=policy["event_sha256"],
@@ -134,6 +135,110 @@ def test_unknown_writers_and_changed_runtime_remain_unavailable(tmp_path, monkey
             },
             {"proof_contract": history._CONTRACT, "decision_source_sha256": forged},
         )
+    forged = copy.deepcopy(history._V3_DECISION_SOURCES)
+    forged["sentiment_missing_decision.py"] = "b" * 64
+    with pytest.raises(ValueError, match="contract unavailable"):
+        history._contract(
+            {
+                "proof_contract": history._CONTRACT,
+                "dependencies": {"direct_source_sha256": history._V2_POLICY_SOURCES},
+            },
+            {"proof_contract": history._CONTRACT_V3, "decision_source_sha256": forged},
+        )
+
+
+def test_published_v2_records_remain_historically_readable(tmp_path, monkeypatch):
+    live, clock, _, ids = _make_rig(tmp_path)
+    clock[0] += timedelta(minutes=5)
+    event = decisions.freeze_missing_decision(live, **ids)["event"]
+    identity = copy.deepcopy(event["identity"])
+    identity.pop("capture_declarations")
+    identity["proof_contract"] = history._CONTRACT
+    identity["decision_source_sha256"] = copy.deepcopy(history._V2_DECISION_SOURCES)
+    saved, _, _ = _rewrite_chain(
+        live.ledger, decisions._EVENTS, decisions._OBSERVATIONS, decisions._FINALS, identity
+    )
+    result = history.read_historical_missing_decision(live, saved["record_id"])
+    assert result["status"] == "recorded" and result["proof_contract"] == history._CONTRACT
+    with pytest.raises(ValueError, match="policy changed"):
+        decisions.read_missing_decision(live, saved["record_id"])
+    monkeypatch.setattr(decisions, "_verify_capture_declarations", lambda *args: None)
+    assert (
+        history.read_historical_missing_decision(live, saved["record_id"])["status"] == "recorded"
+    )
+
+
+def _capture(live, clock, ids, folder):
+    from fund_research import collection_dispatch
+    from fund_research.models import SearchRunInput
+    from fund_research.terra_handoff import record_capture
+
+    plan = collection_dispatch._read_plan(live.ledger, ids["dispatch_id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    raw = folder / "capture.txt"
+    raw.write_text("synthetic original capture")
+    run = live.ledger.add_search_run(
+        SearchRunInput(
+            provider="synthetic",
+            query="capture fixture",
+            started_at=clock[0],
+            completed_at=clock[0],
+            outcome="completed",
+            results=[{"url": "https://fixture.invalid/capture"}],
+        )
+    )
+    record_capture(
+        live.ledger,
+        plan_id=plan["handoff_plan_id"],
+        kind="search",
+        search_run_id=run.search_run_id,
+        path=raw,
+    )
+    return str(run.search_run_id), raw
+
+
+def test_v2_capture_remains_unknown_and_original_contract_still_verifies(tmp_path):
+    live, clock, _, ids = _make_rig(tmp_path)
+    run_id, _ = _capture(live, clock, ids, tmp_path / "collection" / "web")
+    clock[0] += timedelta(minutes=5)
+    event = decisions.freeze_missing_decision(live, **ids)["event"]
+    identity = copy.deepcopy(event["identity"])
+    identity.pop("capture_declarations")
+    identity["proof_contract"] = history._CONTRACT
+    identity["decision_source_sha256"] = copy.deepcopy(history._V2_DECISION_SOURCES)
+    saved, _, _ = _rewrite_chain(
+        live.ledger, decisions._EVENTS, decisions._OBSERVATIONS, decisions._FINALS, identity
+    )
+    result = history.read_historical_missing_decision(live, saved["record_id"])
+    review = result["event"]["identity"]["collection"]["material_review"]["capture_review"]
+    assert review[0]["search_run_id"] == run_id and review[0]["review_status"] == "unknown"
+
+
+def test_v3_forged_capture_declaration_stays_unknown(tmp_path):
+    live, clock, _, ids = _make_rig(tmp_path)
+    run_id, _ = _capture(live, clock, ids, tmp_path / "collection" / "web")
+    clock[0] += timedelta(minutes=5)
+    event = decisions.freeze_missing_decision(
+        live,
+        **ids,
+        capture_reviews={run_id: {"status": "reviewed", "detail": "fixture review"}},
+    )["event"]
+    identity = copy.deepcopy(event["identity"])
+    identity["capture_declarations"][0]["source_sha256"] = "a" * 64
+    saved, _, _ = _rewrite_chain(
+        live.ledger, decisions._EVENTS, decisions._OBSERVATIONS, decisions._FINALS, identity
+    )
+    with pytest.raises(ValueError, match="frozen capture review changed"):
+        history.read_historical_missing_decision(live, saved["record_id"])
+
+
+def test_v3_capture_verifier_change_stays_unknown(tmp_path, monkeypatch):
+    live, clock, _, ids = _make_rig(tmp_path)
+    clock[0] += timedelta(minutes=5)
+    event = decisions.freeze_missing_decision(live, **ids)["event"]
+    monkeypatch.setattr(decisions, "_verify_capture_declarations", lambda *args: None)
+    with pytest.raises(ValueError, match="loaded dependency"):
+        history.read_historical_missing_decision(live, event["record_id"])
 
 
 @pytest.mark.parametrize("dependency", ["_cycle_baseline", "_verify_collection"])

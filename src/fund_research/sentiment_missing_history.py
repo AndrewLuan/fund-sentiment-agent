@@ -25,12 +25,13 @@ from .models import Forecast
 from .paper import _instant, policy_sha256
 
 _CONTRACT = "sentiment_missing_proof_v2"
+_CONTRACT_V3 = "sentiment_missing_proof_v3"
 _POLICY_MODEL = policies.MissingPolicyRequest
 _POLICY_VALIDATOR = _POLICY_MODEL.__pydantic_validator__
 _POLICY_MODEL_VALIDATE = _POLICY_MODEL.model_validate.__func__
 _POLICY_SCHEMA_SHA256 = "75e422fdbac3738b82a70fbf122f2876c01556df24b61d44ae1b8aa2f4b35f9a"
 _POLICY_CLASS_AST_SHA256 = "0328cea32bd649227757325f0b529ff935dfcb08f10b0a557d177c72dedb3751"
-_HISTORY_CONFIGURATION_SHA256 = "a884e1c37d34783d9e0424893fb4f7bbbf987c72f89417e323097d63b443630c"
+_HISTORY_CONFIGURATION_SHA256 = "c03a267b919383a80765ebd3522c5ef942fdcfae699d4a98a116ec93c7d89ef3"
 _V1_POLICY_SOURCES = {
     "local_event_proofs.py": "12a94c00976e2f84eb139013b4368b4283570a1e3a428f5ab910664a80cfbdf6",
     "paired_portfolio_protocol.py": "0ba80f125484acc6daa833193859680fec95a19f40de532eee6c633c8d5ef063",
@@ -62,10 +63,15 @@ _V2_DECISION_SOURCES = {
     **_V1_DECISION_SOURCES_23,
     "sentiment_missing_decision.py": "c7b758ad758efcbdd27c33b3906eeedda6e66ce527f288e6c727ccac233e320a",
 }
+_V3_DECISION_SOURCES = {
+    **_V2_DECISION_SOURCES,
+    "sentiment_missing_decision.py": "d7e3dff9e7ad272fbba459be97ff2bada2b6c029d107cb00b0fadd126fa7a363",
+}
 _CONTRACT_SOURCES = {
     "sentiment_missing_proof_v1_known_12f9fa3": (_V1_POLICY_SOURCES, _V1_DECISION_SOURCES),
     "sentiment_missing_proof_v1_known_23d82df": (_V1_POLICY_SOURCES, _V1_DECISION_SOURCES_23),
     _CONTRACT: (_V2_POLICY_SOURCES, _V2_DECISION_SOURCES),
+    _CONTRACT_V3: (_V2_POLICY_SOURCES, _V3_DECISION_SOURCES),
 }
 _ADDITIONAL_RUNTIME_SOURCES = {
     "ledger.py": "e6a83992546e67c50273b4f9829484b7fc775e0fc8f2bc2ab1101333f126ab9d",
@@ -76,10 +82,10 @@ _ADDITIONAL_RUNTIME_SOURCES = {
 _SEMANTICS = {
     "sentiment_missing_history.py": {
         "_semantic_digest": "5576e82c1a7a1bbb5e2a6ff85358120884f1db9337dd97951b3b8743d3f88bd5",
-        "_compatible_runtime": "3dde5a69a7ba8cc4349ebe9260c9bce7a0138017274403067d89e7f6c923abe0",
-        "_contract": "991d0c506de0c9293e3039df36d616d508f0c2f3ce9369343078289f666abfa7",
+        "_compatible_runtime": "7dc6cd334555b364f2dc607aea4484dc151d909ea4927e81421855b96af1c18e",
+        "_contract": "2ce6dbdb98eac57b77481bc6c1da9c86a151152a8906fc9acbd84866be94bfcc",
         "_verify_v1_collection": "1e2b584fc433c6b88aa260e139c2400bda3e865b0ddd8b0810ce57619ed9c939",
-        "_verified": "68dd283297e4e1be043f37c978ab35b7675ccb0e6f65d51abacb8650fbe28ecf",
+        "_verified": "fdf51c2e488eb359d088c18445ded7ed8e64e3c5aa0f373d9bc23bacafe5f12a",
         "read_historical_missing_decision": "19f890fc56fd96ae904d199f38cbda4f27ad7d523f3058c4d7b6aef6e8c85929",
     },
     "sentiment_missing_decision.py": {
@@ -96,6 +102,10 @@ _SEMANTICS = {
         "LiveSession._cycle_history": "9b7d2633debc41f6c866ed215e22fd6e137b677167d546fd4d12d90db3415a33",
         "LiveSession._baseline_predictions": "9ce38da6c7feaa83e2bbcb75f45824005641001e8f2121e8b2e62bedfa77dec9",
     },
+}
+_V3_SEMANTICS = {
+    "_capture_declarations": "b65220a703b489d48902b0782782edb75bd0161e354e4b4729f0742656af3491",
+    "_verify_capture_declarations": "776773184e018440e45b2538a0a0a0834855249a657f40cdf696cee49ec81806",
 }
 _LOADED_CHECKS = {
     "ledger.py": (
@@ -150,12 +160,13 @@ def _semantic_digest(node):
     return hashlib.sha256(payload).hexdigest()
 
 
-def _compatible_runtime():
+def _compatible_runtime(version=None):
     """拒绝未经审查的验证语义，并核对已加载函数与本机源码。"""
     configuration = {
         "contracts": _CONTRACT_SOURCES,
         "runtime": _ADDITIONAL_RUNTIME_SOURCES,
         "semantics": _SEMANTICS,
+        "v3_semantics": _V3_SEMANTICS,
         "checks": _LOADED_CHECKS,
         "policy_schema": _POLICY_SCHEMA_SHA256,
         "policy_class": _POLICY_CLASS_AST_SHA256,
@@ -208,7 +219,10 @@ def _compatible_runtime():
     }
     for name in _SEMANTICS:
         exact.pop(name, None)
-    for filename in sorted(set(exact) | set(_SEMANTICS)):
+    selected = {name: dict(items) for name, items in _SEMANTICS.items()}
+    if version == _CONTRACT_V3:
+        selected["sentiment_missing_decision.py"].update(_V3_SEMANTICS)
+    for filename in sorted(set(exact) | set(selected)):
         module = importlib.import_module(f"fund_research.{filename[:-3]}")
         path = Path(module.__file__)
         raw = path.read_bytes()
@@ -223,7 +237,7 @@ def _compatible_runtime():
                 raise ValueError("historical policy model semantic version unavailable")
         compiled = compile(raw, str(path), "exec")
         checks = {name: None for name in _LOADED_CHECKS.get(filename, ())}
-        checks.update(_SEMANTICS.get(filename, {}))
+        checks.update(selected.get(filename, {}))
         for qualified, expected in checks.items():
             node, code, loaded = tree, compiled, module
             for part in qualified.split("."):
@@ -249,9 +263,11 @@ def _contract(policy_identity, decision_identity):
     decision_sources = decision_identity["decision_source_sha256"]
 
     for version, (expected_policy, expected_decision) in _CONTRACT_SOURCES.items():
-        marker = _CONTRACT if version == _CONTRACT else None
+        policy_marker = _CONTRACT if version in {_CONTRACT, _CONTRACT_V3} else None
+        decision_marker = version if policy_marker is not None else None
         if (
-            policy_version == decision_version == marker
+            policy_version == policy_marker
+            and decision_version == decision_marker
             and policy_sources == expected_policy
             and decision_sources == expected_decision
         ):
@@ -346,6 +362,7 @@ def _verified(session, db, decision_id):
         raise ValueError("historical missing policy proof unavailable")
     policy_identity = policy_event["identity"]
     version = _contract(policy_identity, identity)
+    _compatible_runtime(version)
     spec = policies.MissingPolicyRequest.model_validate(policy_identity["spec"])
     deps = policy_identity["dependencies"]
     cycle, _, baseline = decisions._cycle_baseline(
@@ -412,13 +429,19 @@ def _verified(session, db, decision_id):
             and prediction.method_id != context["method_id"]
         ):
             raise ValueError("historical sentiment prediction conflicts with fallback")
-    if version == _CONTRACT:
+    if version in {_CONTRACT, _CONTRACT_V3}:
         decisions._verify_collection(session, cycle, identity)
+        if version == _CONTRACT_V3:
+            decisions._verify_capture_declarations(identity)
+        elif "capture_declarations" in identity:
+            raise ValueError("capture declarations unavailable in prior contract")
     else:
+        if "capture_declarations" in identity:
+            raise ValueError("capture declarations unavailable in prior contract")
         _verify_v1_collection(session, cycle, identity)
     if _instant(session.clock()) < now:
         raise ValueError("historical missing decision clock moved backwards")
-    _compatible_runtime()
+    _compatible_runtime(version)
     return {
         "status": "recorded",
         "event": event,

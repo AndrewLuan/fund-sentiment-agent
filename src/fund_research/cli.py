@@ -482,6 +482,7 @@ class MissingDecisionRequest(BaseModel):
     dispatch_id: str
     rejected_evidence: dict[str, dict[str, str]] | None = None
     direct_evidence_ids: list[str] = Field(default_factory=list)
+    capture_reviews: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 @app.command("forward-missing-prepare")

@@ -20,7 +20,7 @@
 
 需要明确指定窗口时，也可准备 JSON 政策，例如 `{"start_at":"2026-11-23T20:00:00+08:00","end_at":"2026-12-01T00:00:00+08:00","action":"baseline"}`，用 `forward-missing-policy-register 政策.json --live-config config/forward.json` 登记并保存 `event.record_id`。日期按实际未来窗口设置；基线使用同周期上涨频率及冻结阈值。政策及账户依赖变化后按当前业务结果处理。
 
-本轮采集汇合后，逐基金检查已记录的派发结果和直接材料。对于截止前未取得可用材料的基金，准备请求 JSON，填写 `policy_id`、`cycle_id`、`fund_code`、`dispatch_id`；有直接材料时在 `direct_evidence_ids` 中列出 ID，并在 `rejected_evidence` 中逐 ID 填写 `{"reason":"outside_horizon","detail":"实际审阅理由"}` 等真实审阅结果。调用 `forward-missing-decision 请求.json`，随后使用返回的 `event.record_id` 调用 `forward-missing-decision-read` 和 `forward-missing-apply`。申请以实际截止时间和共享账户状态为准；逾期保留原状态。正常舆情决策与缺证决策共用同基金、目标日互斥身份。`evidence_status=missing_for_current_round` 的范围是本轮已记录派发和声明的直接材料；语义审阅为 `caller_declared`。缺证结果保留基线回退身份，账户已到账净收益可进入模拟胜率，缺证案例不作为舆情训练成功样本。
+本轮采集汇合后，逐基金检查已记录的派发结果和直接材料。对于截止前未取得可用材料的基金，准备请求 JSON，填写 `policy_id`、`cycle_id`、`fund_code`、`dispatch_id`；有直接材料时在 `direct_evidence_ids` 中列出 ID，并在 `rejected_evidence` 中逐 ID 填写 `{"reason":"outside_horizon","detail":"实际审阅理由"}` 等真实审阅结果。对于已核查的原始 capture，在 `capture_reviews` 中按实际 `search_run_id` 填写 `{"status":"reviewed","detail":"实际审阅说明"}`；无法解析的原件使用 `status="unreadable"` 并说明原因。声明绑定保存的原件哈希，未声明的原件保持 `unknown`；审阅状态为 `caller_declared`。`material_review.capture_review` 保留原件阶段状态，最终声明见 `capture_declarations`。调用 `forward-missing-decision 请求.json`，随后使用返回的 `event.record_id` 调用 `forward-missing-decision-read` 和 `forward-missing-apply`。申请以实际截止时间和共享账户状态为准；逾期保留原状态。正常舆情决策与缺证决策共用同基金、目标日互斥身份。`evidence_status=missing_for_current_round` 的范围是本轮已记录派发和声明的直接材料；语义审阅为 `caller_declared`。缺证结果保留基线回退身份，账户已到账净收益可进入模拟胜率，缺证案例不作为舆情训练成功样本。
 
 中断后先执行 `forward-missing-list` 查找已登记政策及决策，再用各自的 `read` 命令复验证明和模拟订单。发现记录仅提供当前状态及原身份，实际订单状态以业务入口为准；未知、缺失或逾期状态保留原因及真实时间。
 

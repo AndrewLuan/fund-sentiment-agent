@@ -83,6 +83,54 @@ def test_missing_cli_freezes_recovers_and_applies_once(tmp_path, monkeypatch):
     assert len(live.paper.report("sentiment", [])["orders"]) == 1
 
 
+def test_missing_cli_saves_capture_review_declaration(tmp_path, monkeypatch):
+    from fund_research import collection_dispatch
+    from fund_research.models import SearchRunInput
+    from fund_research.terra_handoff import record_capture
+
+    live, clock, _, ids = _make_rig(tmp_path)
+    _session(monkeypatch, live)
+    plan = collection_dispatch._read_plan(live.ledger, ids["dispatch_id"])
+    folder = tmp_path / "collection" / "web"
+    folder.mkdir(parents=True, exist_ok=True)
+    raw = folder / "capture.txt"
+    raw.write_text("synthetic raw data")
+    run = live.ledger.add_search_run(
+        SearchRunInput(
+            provider="synthetic",
+            query="fixture",
+            started_at=clock[0],
+            completed_at=clock[0],
+            outcome="completed",
+            results=[{"url": "https://fixture.invalid/item"}],
+        )
+    )
+    record_capture(
+        live.ledger,
+        plan_id=plan["handoff_plan_id"],
+        kind="search",
+        search_run_id=run.search_run_id,
+        path=raw,
+    )
+    clock[0] += timedelta(minutes=5)
+    request = tmp_path / "capture-decision.json"
+    request.write_text(
+        json.dumps(
+            {
+                **ids,
+                "capture_reviews": {
+                    str(run.search_run_id): {"status": "unreadable", "detail": "fixture error"}
+                },
+            }
+        )
+    )
+    saved = _call("forward-missing-decision", str(request))
+    declaration = saved["event"]["identity"]["capture_declarations"][0]
+    assert declaration["status"] == "unreadable"
+    assert declaration["authentication"] == "caller_declared"
+    assert declaration["search_run_id"] == str(run.search_run_id)
+
+
 def test_discovery_preserves_unverified_record(tmp_path, monkeypatch):
     live, clock, _, ids = _make_rig(tmp_path)
     _session(monkeypatch, live)

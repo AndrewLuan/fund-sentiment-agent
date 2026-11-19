@@ -10,6 +10,7 @@ import hashlib
 import json
 import types
 from contextlib import closing
+from copy import deepcopy
 from datetime import datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -87,6 +88,8 @@ def _decision_source():
         "_collection_snapshot",
         "_collection",
         "_verify_collection",
+        "_capture_declarations",
+        "_verify_capture_declarations",
         "assert_no_competing_decision",
         "_no_normal_claim",
         "freeze_missing_decision",
@@ -328,6 +331,58 @@ def _verify_collection(session, cycle, identity):
         raise ValueError("missing-evidence material review changed")
 
 
+def _capture_declarations(collection, declarations):
+    """按冻结原件补齐调用方声明；未声明原件的审阅状态保持未知。"""
+    if not isinstance(declarations, dict):
+        raise ValueError("invalid capture review declarations")
+    captures = collection["material_review"]["capture_review"]
+    rows = {item["search_run_id"]: item for item in captures}
+    if len(rows) != len(captures) or set(declarations) - set(rows):
+        raise ValueError("capture review identity unavailable or duplicated")
+    result = []
+    for key in sorted(rows):
+        item = declarations.get(key)
+        if item is None and key in declarations:
+            raise ValueError("invalid capture review declaration")
+        if item is not None and (
+            not isinstance(item, dict)
+            or set(item) != {"status", "detail"}
+            or not isinstance(item["status"], str)
+            or item["status"] not in {"reviewed", "unreadable"}
+            or not isinstance(item["detail"], str)
+            or not item["detail"].strip()
+        ):
+            raise ValueError("invalid capture review declaration")
+        result.append(
+            {
+                "search_run_id": key,
+                "source_sha256": rows[key]["source_sha256"],
+                "status": item["status"] if item else "unknown",
+                "detail": item["detail"] if item else None,
+                "authentication": "caller_declared" if item else "unknown",
+            }
+        )
+    return result
+
+
+def _verify_capture_declarations(identity):
+    rows = identity["capture_declarations"]
+    if not isinstance(rows, list) or any(not isinstance(item, dict) for item in rows):
+        raise ValueError("invalid frozen capture reviews")
+    try:
+        declared = {
+            item["search_run_id"]: {"status": item["status"], "detail": item["detail"]}
+            for item in rows
+            if item["status"] != "unknown"
+        }
+        if len({item["search_run_id"] for item in rows}) != len(rows):
+            raise ValueError("duplicate frozen capture review")
+        if _capture_declarations(identity["collection"], declared) != rows:
+            raise ValueError("frozen capture review changed")
+    except (KeyError, TypeError) as exc:
+        raise ValueError("invalid frozen capture reviews") from exc
+
+
 def assert_no_competing_decision(ledger, fund_code, target_date, *, allowed_id=None):
     """已有缺证事件即占用基金目标日，未完成事件也保留阻断。"""
     for event in ledger._read(_EVENTS):
@@ -376,10 +431,12 @@ def freeze_missing_decision(
     dispatch_id,
     rejected_evidence=None,
     direct_evidence_ids=(),
+    capture_reviews=None,
 ):
     """固定本轮缺证声明及原基线动作；调用方只声明经检查材料的取舍。"""
     rejected = rejected_evidence if rejected_evidence is not None else {}
     direct = list(direct_evidence_ids)
+    capture_claims = deepcopy(capture_reviews) if capture_reviews is not None else {}
     with session.lock, session.ledger.lock, directories._pinned_root(session.ledger) as check:
         policy_proof = policies.read_missing_policy(session, policy_id)
         if policy_proof.get("status") != "registered":
@@ -439,6 +496,9 @@ def freeze_missing_decision(
                 or identity["rejected_evidence"] != rejected
                 or identity["direct_evidence_ids"] != sorted(direct)
                 or identity["decision_source_sha256"] != source
+                or identity.get("proof_contract") != "sentiment_missing_proof_v3"
+                or identity.get("capture_declarations")
+                != _capture_declarations(identity["collection"], capture_claims)
             ):
                 raise ValueError("existing missing-evidence decision conflicts")
         else:
@@ -452,7 +512,7 @@ def freeze_missing_decision(
             )
             identity = {
                 "schema": _SCHEMA,
-                "proof_contract": "sentiment_missing_proof_v2",
+                "proof_contract": "sentiment_missing_proof_v3",
                 "policy_id": policy_id,
                 "fund_code": fund_code,
                 "target_date": context["target_nav_date"],
@@ -468,6 +528,7 @@ def freeze_missing_decision(
                 "action": action,
                 "mode": spec["action"],
                 "collection": collection,
+                "capture_declarations": _capture_declarations(collection, capture_claims),
                 "label_scope": "frequency_baseline_fallback",
                 "sentiment_success_eligible": False,
                 "rejected_evidence": rejected,
@@ -595,6 +656,8 @@ def read_missing_decision(session, decision_id):
         ):
             raise ValueError("missing-evidence action or label changed")
         _verify_collection(session, cycle, identity)
+        if identity.get("proof_contract") == "sentiment_missing_proof_v3":
+            _verify_capture_declarations(identity)
         if _instant(session.clock()) < now:
             raise ValueError("missing-evidence clock moved backwards")
         sync_rows = [

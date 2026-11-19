@@ -231,6 +231,78 @@ def test_capture_without_registered_evidence_remains_unreviewed(missing_rig, tmp
     assert missing.read_missing_decision(live, result["event"]["record_id"])["status"] == "recorded"
 
 
+@pytest.mark.parametrize("second_status", [None, "unreadable"])
+def test_capture_reviews_bind_each_raw_source_and_preserve_unknown(
+    missing_rig, tmp_path, second_status
+):
+    from fund_research.models import SearchRunInput
+    from fund_research.terra_handoff import record_capture
+
+    live, clock, _, ids = missing_rig
+    plan = collection_dispatch._read_plan(live.ledger, ids["dispatch_id"])
+    folder = tmp_path / "collection" / "web"
+    folder.mkdir(parents=True, exist_ok=True)
+    run_ids = []
+    for index in range(2):
+        raw = folder / f"capture-{index}.txt"
+        raw.write_text(f"synthetic raw {index}")
+        run = live.ledger.add_search_run(
+            SearchRunInput(
+                provider="synthetic",
+                query=f"market {index}",
+                started_at=clock[0],
+                completed_at=clock[0],
+                outcome="completed",
+                results=[{"url": f"https://fixture.invalid/{index}"}],
+            )
+        )
+        record_capture(
+            live.ledger,
+            plan_id=plan["handoff_plan_id"],
+            kind="search",
+            search_run_id=run.search_run_id,
+            path=raw,
+        )
+        run_ids.append(str(run.search_run_id))
+    claims = {run_ids[0]: {"status": "reviewed", "detail": "read the saved result"}}
+    if second_status:
+        claims[run_ids[1]] = {"status": second_status, "detail": "source could not be parsed"}
+    clock[0] += timedelta(minutes=5)
+    result = missing.freeze_missing_decision(live, **ids, capture_reviews=claims)
+    identity = result["event"]["identity"]
+    assert identity["proof_contract"] == "sentiment_missing_proof_v3"
+    rows = {row["search_run_id"]: row for row in identity["capture_declarations"]}
+    assert rows[run_ids[0]]["status"] == "reviewed"
+    assert rows[run_ids[0]]["authentication"] == "caller_declared"
+    assert rows[run_ids[1]]["status"] == (second_status or "unknown")
+    assert rows[run_ids[1]]["authentication"] == ("caller_declared" if second_status else "unknown")
+    assert all(len(row["source_sha256"]) == 64 for row in rows.values())
+    assert missing.read_missing_decision(live, result["event"]["record_id"])["status"] == "recorded"
+    assert not missing.freeze_missing_decision(live, **ids, capture_reviews=claims)["created"]
+    claims[run_ids[1]] = {"status": "reviewed", "detail": "changed review"}
+    with pytest.raises(ValueError, match="decision conflicts"):
+        missing.freeze_missing_decision(live, **ids, capture_reviews=claims)
+    (folder / "capture-0.txt").write_text("changed original capture")
+    with pytest.raises(ValueError, match="collection source changed"):
+        missing.read_missing_decision(live, result["event"]["record_id"])
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"missing": {"status": "reviewed", "detail": "read"}},
+        {"missing": {"status": "unknown", "detail": "unknown"}},
+        {"missing": {"status": "unreadable", "detail": ""}},
+    ],
+)
+def test_capture_review_requires_frozen_capture_identity(missing_rig, claims):
+    live, clock, _, ids = missing_rig
+    clock[0] += timedelta(minutes=5)
+    with pytest.raises(ValueError, match="capture review"):
+        missing.freeze_missing_decision(live, **ids, capture_reviews=claims)
+    assert not live.ledger._read(missing._EVENTS)
+
+
 def test_missing_decision_requires_unchanged_baseline_snapshot(missing_rig):
     from pathlib import Path
 
