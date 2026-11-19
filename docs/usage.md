@@ -1208,3 +1208,11 @@ Python 函数 `versioned_nav_handoff.handoff_snapshots(ledger, sources, allowed_
 前向刷新将逐基金快照固定在配置对应的 `nav-captures/snapshots`，批次清单与各次尝试分别保存。相同观察在相同采集根目录下复用快照和原账本回执；不同采集根目录的相同观察会产生身份冲突。已保存批次可供审阅，账户推进中断后，当前刷新会进行新一轮采集。
 
 调用方可以用 `{"fund_code": "000001", "failure": {"stage": "fetch", "reason": "实际失败原因", "started_at": "带时区的开始时间", "completed_at": "带时区的结束时间", "source": "实际来源", "parameters": {}}}` 交接已知失败。返回值保留声明原文、参数和时间，并标记 `failure_time_authentication="caller_declared"`；失败不创建净值事件。调用方负责保存包含失败的返回值。登记失败后，返回值记录恢复状态及尾事件身份；只有完整校验通过的缺回执尾事件可以追加弃用终态。恢复失败时后续基金的登记保持未知，并保留实际错误供排查。
+
+### 前向证据链开发入口
+
+`forward_cycle_registry.freeze_cycle(ledger, paper, context)` 固定周期上下文，`read_cycle` 和 `read_cycle_for_target` 核验已完成登记。登记要求在目标基金相关预测、建议和订单之前完成，并保存事件、同步回执和完成时点证明。现有 `forward-cycle` 尚未接入该入口；历史周期按原有记录核验。
+
+`settlement_input_registry.register_settlement_input(ledger, payload)` 固定候选净值 CSV 字节、解析器依赖源码和运行环境；`read_settlement_input` 重验登记和文件。登记时点描述输入持久化，不证明 Outcome 已使用该输入。正式结算绑定和旧结果迁移仍待实现。
+
+`workflow_trade_audit.audit_workflow(session, account_id, cycle_verifier=...)` 将已结清的本地账本批次与买入及每笔参与平仓的卖出建议、请求、订单、预测和周期声明关联。验证器由调用方提供，结果标为 `caller_declared`；当前申请清单及证据只能核验现存内容，账户总额守恒、行情来源及公司行为覆盖保持待核验。该入口尚未接入日程或提醒，`alert_authorized` 保持关闭。
