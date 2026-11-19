@@ -1352,11 +1352,14 @@ class LiveSession:
         *,
         only_selected=False,
         thresholds=None,
+        proven_advice=None,
     ):
         report = self.paper.report(account_id, self._paper_history(history))
         known = {p.fund_code: p for p in predictions}
         budget = Decimal(str(self.settings.initial_cash)) / len(self.funds)
-        if account_id == "buy_hold":
+        if proven_advice is not None:
+            advices = proven_advice
+        elif account_id == "buy_hold":
             advices = {}
         elif thresholds is None:
             advices = self._record_strategy_intents(account_id, predictions, target, deadline)
@@ -1421,7 +1424,13 @@ class LiveSession:
 
             def submit(**order_args):
                 try:
-                    order = self.paper.submit_order(**kwargs, **order_args)
+                    if proven_advice is None:
+                        order = self.paper.submit_order(**kwargs, **order_args)
+                    else:
+                        order = self._proven_advice_transaction(
+                            proven_advice[request]["freeze"],
+                            lambda db: self.paper._submit_order_tx(db, **kwargs, **order_args),
+                        )
                 except ValueError as exc:
                     reasons = {
                         "fund is closed to this transaction": "transaction_closed",
@@ -1464,6 +1473,80 @@ class LiveSession:
                 else:
                     blocked("already_holding" if action == "buy" else "no_available_units")
 
+    def _freeze_sentiment_advice(self, cycle, prediction, expected_intent):
+        """为当前预测找到唯一完整意图，并在首次账户操作前冻结建议。"""
+        from . import sentiment_advice_freeze as freezes
+        from . import sentiment_forecast_intent as forecasts
+        from .models import ForecastInput
+
+        with self.ledger.lock:
+            events, _ = forecasts._rows(self.ledger, _instant(self.clock()))
+            request = prediction.model_dump(include=set(ForecastInput.model_fields), mode="json")
+            candidates = [
+                event["intent_id"]
+                for event in events.values()
+                if event["cycle_id"] == cycle["registry"]["cycle_id"]
+                and event["request"] == request
+            ]
+            if len(candidates) != 1:
+                raise ValueError("该基金缺少唯一完整预测冻结意图")
+            frozen = freezes.freeze_advice(
+                self.ledger,
+                self.paper,
+                forecast_intent_id=candidates[0],
+                prediction_id=prediction.prediction_id,
+                advice=expected_intent,
+            )
+            if (
+                frozen.get("status") != "complete"
+                or frozen.get("provisional_execution_eligibility")
+                != "provisional_under_controlled_clock"
+                or frozen.get("advice").model_dump(mode="json") != expected_intent
+            ):
+                raise ValueError("建议冻结尚未完成或不满足本机模拟条件")
+            return frozen
+
+    def _proven_advice_transaction(self, frozen, operation):
+        """在账户写事务内重验周期账户、建议身份与当前截止时间。"""
+        from . import forward_cycle_registry as cycles
+        from . import sentiment_advice_freeze as freezes
+
+        freeze_id = frozen["event"]["freeze_id"]
+        with self.ledger.lock:
+            current = freezes.read_advice_freeze(self.ledger, self.paper, freeze_id)
+            if (
+                current.get("provisional_execution_eligibility")
+                != "provisional_under_controlled_clock"
+                or current.get("event") != frozen["event"]
+                or current.get("completion_receipt") != frozen["completion_receipt"]
+            ):
+                raise ValueError("建议冻结或本机模拟条件已改变")
+            cycle = cycles.read_cycle(self.ledger, current["event"]["cycle_id"])
+            with closing(self.paper._connect()) as db:
+                db.execute("BEGIN IMMEDIATE")
+                now = _instant(self.clock())
+                if now > _instant(current["advice"].deadline) or now <= _instant(
+                    current["completion_receipt"]["observed_at"]
+                ):
+                    raise ValueError("建议冻结时序或执行截止时间无效")
+                guard = cycle["event"]["guard"]
+                if cycles._paper_guard(self.paper, db) != guard:
+                    raise ValueError("周期账户数据库身份已改变")
+                cycles._verify_v2_accounts(
+                    self.ledger, self.paper, db, cycles._cycle_context(cycle["context"]), guard
+                )
+                cycles._validate_requests_orders(db, self.paper, guard["account_ids"])
+                if (
+                    freezes._account_identity(self.paper, db, cycle)
+                    != current["event"]["account_identity"]
+                ):
+                    raise ValueError("建议冻结账户身份已改变")
+                result = operation(db)
+                if _instant(self.clock()) > _instant(current["advice"].deadline):
+                    raise ValueError("建议执行事务已超过截止时间")
+                db.commit()
+                return result
+
     def apply_sentiment(self, method_id, fund_code=None):
         """只消费已存的完整、准时前向预测，不用基线冒充缺失的舆情判断。"""
         if not self.settings.enabled:
@@ -1474,7 +1557,19 @@ class LiveSession:
             try:
                 if fund_code is not None:
                     return self._apply_sentiment_one(method_id, fund_code)
-                return self._apply_sentiment(method_id)
+                cycle = json.loads((self.root / "cycle-latest.json").read_bytes())
+                if cycle.get("registry", {}).get("schema") != "forward_cycle_registry_v2":
+                    return self._legacy_application_report(cycle, method_id, None)
+                errors = []
+                result = None
+                for code in self.funds:
+                    try:
+                        result = self._apply_sentiment_one(method_id, code)
+                    except (ValueError, OSError, KeyError, TypeError) as exc:
+                        errors.append(f"{code}: {exc}")
+                if errors:
+                    raise ValueError("逐基金申请未完成：" + "; ".join(errors))
+                return result
             except Exception as exc:
                 try:
                     self.write_report(None, error=str(exc))
@@ -1555,7 +1650,10 @@ class LiveSession:
         if cycle.get("baseline_status", "ready") != "ready":
             raise ValueError("周期基线尚未准备完成")
         registration = self._cycle_registry_gate(cycle)
-        if registration["status"] == "legacy_unverified":
+        if (
+            registration["status"] == "legacy_unverified"
+            or cycle.get("registry", {}).get("schema") != "forward_cycle_registry_v2"
+        ):
             return self._legacy_application_report(cycle, method_id, fund_code)
         self.initialize()
         deadline = datetime.fromisoformat(cycle["deadline"])
@@ -1608,6 +1706,19 @@ class LiveSession:
                 item["status"] = self._partial_advice_outcome(expected_intent, missing_expired=True)
                 atomic_json(path, app)
             return self.write_report(history)
+        if item is not None and item["status"] == "planned":
+            # 历史申请可能已提交订单，恢复其结果无需创建新的建议或订单。
+            existing = self.paper.find_order_by_request("sentiment", expected_intent["request_id"])
+            if existing is not None:
+                self.paper.reconcile_advice("sentiment", expected_intent)
+                item["status"] = self._partial_advice_outcome(expected_intent)
+                atomic_json(path, app)
+        if item is not None and item["status"] == "applied":
+            self._run_shadow(cycle, "sentiment", method_id, fund_code=fund_code)
+            return self.write_report(history)
+        if item is not None and item["status"] == "expired":
+            raise ValueError("该基金申请已经过期")
+        frozen = self._freeze_sentiment_advice(cycle, p, expected_intent)
         if app is None:
             app = dict(
                 schema_version=2,
@@ -1627,12 +1738,12 @@ class LiveSession:
             }
             app["funds"][fund_code] = item
             atomic_json(path, app)
-        if item["status"] == "expired":
-            raise ValueError("该基金申请已经过期")
         if item["status"] == "planned":
-            self._record_strategy_intents(
-                "sentiment", [p], target, deadline, reject_expired=True, thresholds=thresholds
+            recorded = self._proven_advice_transaction(
+                frozen,
+                lambda db: self.paper._record_advice_batch_tx(db, "sentiment", [expected_intent]),
             )
+            proven = {request: {**value, "freeze": frozen} for request, value in recorded.items()}
             if self.clock() > deadline:
                 raise ValueError("已超过本轮固定截止时间，不能生成新订单")
             self._orders(
@@ -1643,100 +1754,11 @@ class LiveSession:
                 deadline,
                 only_selected=True,
                 thresholds=thresholds,
+                proven_advice=proven,
             )
             item["status"] = self._partial_advice_outcome(expected_intent)
             atomic_json(path, app)
         self._run_shadow(cycle, "sentiment", method_id, fund_code=fund_code)
-        return self.write_report(history)
-
-    def _apply_sentiment(self, method_id):
-        from .context_adjustment import validate_adjustment
-        from .models import Forecast, Method
-
-        cycle = json.loads((self.root / "cycle-latest.json").read_bytes())
-        if cycle.get("baseline_status", "ready") != "ready":
-            raise ValueError("周期基线尚未准备完成")
-        registration = self._cycle_registry_gate(cycle)
-        if registration["status"] == "legacy_unverified":
-            return self._legacy_application_report(cycle, method_id, None)
-        self.initialize()
-        base, target = valuation_dates(self.settings, self.clock())
-        deadline = datetime.fromisoformat(cycle["deadline"])
-        if (
-            cycle["target_nav_date"] != str(target)
-            or cycle["base_nav_date"] != str(base)
-            or self.clock() > deadline
-        ):
-            raise ValueError("没有同目标日有效运行窗口，或已超过截止")
-        methods = {m["method_id"]: m for m in self.ledger.records("methods")}
-        if method_id not in methods or methods[method_id]["name"] == "pooled_recent_up_frequency":
-            raise ValueError("需要明确的Codex舆情预测方法")
-        predictions = [
-            Forecast.model_validate(p)
-            for p in self.ledger.records("predictions")
-            if p["mode"] == "forward"
-            and p["method_id"] == method_id
-            and p["target_nav_date"] == str(target)
-        ]
-        if {p.fund_code for p in predictions} != set(self.funds) or len(predictions) != len(
-            self.funds
-        ):
-            raise ValueError("本轮舆情预测基金不完整")
-        if any(
-            p.base_nav_date != base or p.late or not p.evidence_ids or p.deadline != deadline
-            for p in predictions
-        ):
-            raise ValueError("舆情预测须准时、基础日期匹配且引用实际证据")
-        cycle_path, history = self._cycle_history(cycle)
-        cycle_digest = sha256(cycle_path.read_bytes()).hexdigest()
-        baselines = self._baseline_predictions(cycle, cycle_digest)
-        if any(p.data_snapshot_sha256 != cycle_digest for p in predictions):
-            raise ValueError("舆情预测须使用本轮基线冻结的行情快照")
-        for prediction in predictions:
-            validate_adjustment(
-                prediction,
-                methods={key: Method.model_validate(value) for key, value in methods.items()},
-                baselines=baselines,
-            )
-        application = self.root / "applications" / f"{target}.json"
-        identity = {
-            "method_id": method_id,
-            "prediction_ids": [p.prediction_id for p in predictions],
-        }
-        completed = False
-        if application.exists():
-            prior = json.loads(application.read_bytes())
-            if prior.get("status") not in ("planned", "applied") or prior.get(
-                "target_nav_date"
-            ) != str(target):
-                raise ValueError("已有舆情应用记录状态或目标日无效")
-            if any(prior[k] != v for k, v in identity.items()):
-                raise ValueError("该目标日已有其它舆情方法应用，不能改写策略身份")
-            completed = prior["status"] == "applied"
-        if not completed:
-            self.ledger.validate_forecast_dependencies(predictions)
-            self._record_strategy_intents("sentiment", predictions, target, deadline)
-        if not application.exists():
-            atomic_json(
-                application, {**identity, "status": "planned", "target_nav_date": str(target)}
-            )
-        if self.clock() > deadline:
-            raise ValueError("已超过本轮固定截止时间，不能生成新订单")
-        if not completed:
-            self._orders("sentiment", predictions, history, target, deadline)
-            atomic_json(
-                application, {**identity, "status": "applied", "target_nav_date": str(target)}
-            )
-        atomic_json(
-            self.root / "sentiment-latest.json",
-            {
-                "method_id": method_id,
-                "target_nav_date": str(target),
-                "applied_at": self.clock().isoformat(),
-                "prediction_ids": [p.prediction_id for p in predictions],
-            },
-        )
-        self._run_shadow(cycle, "sentiment", method_id)
         return self.write_report(history)
 
     def _freeze_shadow_sell_assumptions(self, history, target, cutoff):

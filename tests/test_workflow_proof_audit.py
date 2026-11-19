@@ -33,13 +33,6 @@ def frozen_trades(tmp_path, monkeypatch, request):
     same_cycle_time = parameter == "same_cycle_time"
     live.initialize()
 
-    # 该合成适配器只用于测试；生产 LiveSession 的 v2 接线另行实现。
-    def test_cycle_gate(cycle, *, register=False):
-        proof = cycles.read_cycle(live.ledger, cycle["registry"]["cycle_id"])
-        assert proof["context"].get("schema_version", 1) == (1 if legacy else 2)
-        return {"status": "complete", "cycle_id": proof["cycle_id"]}
-
-    monkeypatch.setattr(live, "_cycle_registry_gate", test_cycle_gate)
     baseline_method = register_forward_method(
         live.ledger, fund_codes=list(live.funds), lookback_dates=3
     )
@@ -102,7 +95,15 @@ def frozen_trades(tmp_path, monkeypatch, request):
                 bootstrap=False,
                 information_cutoff=start.isoformat(),
                 baseline_status="ready",
-                registry={"schema": "forward_cycle_registry_v1", "cycle_id": cycle["cycle_id"]},
+                registry=(
+                    {"schema": "forward_cycle_registry_v1", "cycle_id": cycle["cycle_id"]}
+                    if legacy
+                    else {
+                        "schema": "forward_cycle_registry_v2",
+                        "cycle_id": cycle["cycle_id"],
+                        "context": cycle["context"],
+                    }
+                ),
                 shadow_config={"enabled": False},
             ),
         )
@@ -193,16 +194,59 @@ def frozen_trades(tmp_path, monkeypatch, request):
         assert frozen_advice["status"] == "complete"
         monkeypatch.setattr(live.ledger, "_append", original_append)
         clock[0] += timedelta(seconds=1)
-        original_record = live.paper.record_advice_batch
+        if legacy or same_cycle_time:
+            # 在隔离的合成账本直接构造旧行为，供审计识别历史时序未知。
+            original_record = live.paper.record_advice_batch
 
-        def record_then_advance(*args, **kwargs):
-            result = original_record(*args, **kwargs)
-            clock[0] += timedelta(seconds=1)
-            return result
+            def record_then_advance(*args, **kwargs):
+                result = original_record(*args, **kwargs)
+                clock[0] += timedelta(seconds=1)
+                return result
 
-        monkeypatch.setattr(live.paper, "record_advice_batch", record_then_advance)
-        live.apply_sentiment(sentiment_method.method_id, fund_code="000001")
-        monkeypatch.setattr(live.paper, "record_advice_batch", original_record)
+            monkeypatch.setattr(live.paper, "record_advice_batch", record_then_advance)
+            _, history = live._cycle_history(
+                json.loads((live.root / "cycle-latest.json").read_bytes())
+            )
+            live._orders(
+                "sentiment",
+                [prediction],
+                history,
+                target,
+                deadline,
+                only_selected=True,
+                thresholds=thresholds,
+            )
+            monkeypatch.setattr(live.paper, "record_advice_batch", original_record)
+            atomic_json(
+                live.root / "applications" / f"{target}.json",
+                dict(
+                    schema_version=2,
+                    target_nav_date=str(target),
+                    base_nav_date=str(base),
+                    deadline=deadline.isoformat(),
+                    snapshot_sha256=digest,
+                    method_id=sentiment_method.method_id,
+                    thresholds=thresholds,
+                    funds={
+                        "000001": {
+                            "prediction_id": prediction.prediction_id,
+                            "status": "applied",
+                            "intent": advice,
+                        }
+                    },
+                ),
+            )
+        else:
+            original_record = live.paper._record_advice_batch_tx
+
+            def record_then_advance(*args, **kwargs):
+                result = original_record(*args, **kwargs)
+                clock[0] += timedelta(seconds=1)
+                return result
+
+            monkeypatch.setattr(live.paper, "_record_advice_batch_tx", record_then_advance)
+            live.apply_sentiment(sentiment_method.method_id, fund_code="000001")
+            monkeypatch.setattr(live.paper, "_record_advice_batch_tx", original_record)
         return frozen_advice, prediction
 
     buy = issue(date(2025, 3, 4), False)
@@ -214,7 +258,7 @@ def frozen_trades(tmp_path, monkeypatch, request):
     clock[0] = datetime(2025, 3, 5, 20, 31, tzinfo=ZoneInfo("Asia/Shanghai"))
     live.paper.advance(rows)
     market["last"] = date(2025, 3, 5)
-    original_submit = live.paper.submit_order
+    original_submit = live.paper._submit_order_tx
     if two_sales:
 
         def half_sale(*args, **kwargs):
@@ -222,9 +266,9 @@ def frozen_trades(tmp_path, monkeypatch, request):
                 kwargs["units"] = str(Decimal(str(kwargs["units"])) / 2)
             return original_submit(*args, **kwargs)
 
-        monkeypatch.setattr(live.paper, "submit_order", half_sale)
+        monkeypatch.setattr(live.paper, "_submit_order_tx", half_sale)
     sell = issue(date(2025, 3, 6), True)
-    monkeypatch.setattr(live.paper, "submit_order", original_submit)
+    monkeypatch.setattr(live.paper, "_submit_order_tx", original_submit)
     clock[0] = datetime(2025, 3, 6, 20, 31, tzinfo=ZoneInfo("Asia/Shanghai"))
     rows.append(
         dict(fund_code="000001", nav_date="2025-03-06", nav="1.2", observed_at=clock[0].isoformat())

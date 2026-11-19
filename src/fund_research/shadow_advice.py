@@ -2,8 +2,10 @@
 
 find_verified_order 只读核验场景、持仓、请求与订单关联；prepare 接收 AdviceIntent、可信策略账户和方法、周期快照路径及其 SHA256、规则和
 显式资金或持仓假设。它先核验文件字节，再在影子 SQLite 记录冻结输入及结果，
-复用 ShadowStore 的稳定身份；提供 LiveSession 时核对冻结周期、已登记预测及依赖，
-通过后创建场景。证据不足保持待核验状态；重复调用核对冻结输入，
+复用 ShadowStore 的稳定身份；提供 LiveSession 时核对冻结周期、已登记预测及依赖。
+基线预测沿用周期截止时间；舆情预测复用输入包、预测意图和建议完成回执，
+核验其独立截止时间、账户、基金及建议身份后创建场景。冻结链写后顺序采用受控
+本机时钟，独立时间与来源认证保持未知。证据不足保持待核验状态；重复调用核对冻结输入，
 hold、关停、过期和缺少卖出假设均有明确状态。本模块不访问主账户或接入调度；
 调用者负责认证建议、周期内容和策略身份的对应关系。
 """
@@ -325,7 +327,6 @@ def _prepare_locked(
                 or str(prediction.base_nav_date) != cycle["base_nav_date"]
                 or str(prediction.target_nav_date) != cycle["target_nav_date"]
                 or prediction.deadline != _instant(cycle["deadline"])
-                or prediction.information_cutoff != _instant(cycle["information_cutoff"])
                 or prediction.data_snapshot_sha256 != snapshot_sha256
                 or prediction.mode != "forward"
                 or prediction.late
@@ -334,10 +335,41 @@ def _prepare_locked(
             ):
                 raise ValueError("prediction does not match frozen cycle and advice")
             live_session.ledger.validate_forecast_dependencies([prediction])
-            if method_id != cycle["frequency_method_id"]:
+            baseline = method_id == cycle["frequency_method_id"]
+            advice_freeze = None
+            if baseline:
+                if strategy_account != "frequency" or prediction.information_cutoff != _instant(
+                    cycle["information_cutoff"]
+                ):
+                    raise ValueError("baseline prediction cutoff or account mismatch")
+            else:
                 if not prediction.evidence_ids:
                     raise ValueError("sentiment forecast requires evidence")
+                if strategy_account != "sentiment":
+                    raise ValueError("sentiment account mismatch")
                 validate_adjustment(prediction, methods=methods, baselines=baselines)
+                from . import sentiment_advice_freeze as freezes
+
+                events, _, _ = freezes._records(live_session.ledger, _instant(store.clock()))
+                candidates = [
+                    event
+                    for event in events.values()
+                    if event["prediction_id"] == prediction.prediction_id
+                    and event["cycle_id"] == cycle.get("registry", {}).get("cycle_id")
+                ]
+                if len(candidates) != 1:
+                    raise ValueError("sentiment advice freeze unavailable or ambiguous")
+                advice_freeze = freezes.read_advice_freeze(
+                    live_session.ledger, live_session.paper, candidates[0]["freeze_id"]
+                )
+                if (
+                    advice_freeze.get("provisional_execution_eligibility")
+                    != "provisional_under_controlled_clock"
+                    or advice_freeze.get("advice") != intent
+                    or _instant(advice_freeze["completion_receipt"]["observed_at"])
+                    >= _instant(store.clock())
+                ):
+                    raise ValueError("sentiment advice freeze identity or timing unavailable")
             with closing(live_session.paper._connect()) as db:
                 state = live_session.paper._load(db, strategy_account)
             found = [
@@ -405,6 +437,15 @@ def _prepare_locked(
                     sentiment_snapshots=sentiment_snapshots,
                     annotations=annotations,
                     original_advice=found[0],
+                    sentiment_advice_freeze=(
+                        {
+                            "event": advice_freeze["event"],
+                            "completion": advice_freeze["completion"],
+                            "completion_receipt": advice_freeze["completion_receipt"],
+                        }
+                        if advice_freeze is not None
+                        else None
+                    ),
                     settings=dict(
                         buy_threshold=live_session.settings.buy_threshold,
                         sell_threshold=live_session.settings.sell_threshold,

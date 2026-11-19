@@ -256,8 +256,42 @@ def sentiment_cycles(tmp_path):
             },
         )
         prediction = live.ledger.add_forecast(ForecastInput.model_validate(request), snapshot=path)
-        report = live.apply_sentiment(sentiment.method_id, fund_code="000001")
-        assert report["cycle_status"]["application"]["funds"]["000001"]["status"] == "applied"
+        # 构造旧版本已执行申请，供历史账本审计；当前入口只读取旧周期。
+        expected = live._partial_intent(
+            prediction,
+            {"target_nav_date": str(target), "deadline": deadline.isoformat()},
+            thresholds,
+        )
+        application = {
+            "schema_version": 2,
+            "target_nav_date": str(target),
+            "base_nav_date": str(base),
+            "deadline": deadline.isoformat(),
+            "snapshot_sha256": digest,
+            "method_id": sentiment.method_id,
+            "thresholds": thresholds,
+            "funds": {
+                "000001": {
+                    "prediction_id": prediction.prediction_id,
+                    "status": "planned",
+                    "intent": expected,
+                }
+            },
+        }
+        application_path = live.root / "applications" / f"{target}.json"
+        atomic_json(application_path, application)
+        history = validate_history(pd.read_csv(path, dtype={"fund_code": str}), clock[0])
+        live._orders(
+            "sentiment",
+            [prediction],
+            history,
+            target,
+            deadline,
+            only_selected=True,
+            thresholds=thresholds,
+        )
+        application["funds"]["000001"]["status"] = live._partial_advice_outcome(expected)
+        atomic_json(application_path, application)
         return frozen, prediction
 
     first, buy = issue(date(2025, 3, 4), downward=False)

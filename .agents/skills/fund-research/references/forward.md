@@ -13,12 +13,14 @@
 3. 在项目目录执行 `.venv/bin/fund-research forward-cycle`。它实际取得净值、保存快照、确认旧订单、结算旧预测、登记上涨频率基线，并按固定规则产生基线及买入持有模拟申请。缺失当天净值或超过截止时停止新预测；不回填、伪造观察时间或循环重试。`--bootstrap` 只用于已经完成的首次启动，以后不使用。
 4. 读取 `data/forward/cycle-latest.json`，固定其中的 base/target/deadline/snapshot。用当前 Codex 跨平台、小批次采集与三个基金实际投资对象有关的近期材料。新浪财经、知乎、bilibili 是起点；必要时扩展到其他可读入口。保留重复、反对意见、失败和旧日期；搜索摘要与可读正文分开，不将少数文章当作人群比例。
 5. 把实际工具返回及时存入 `data/forward/research/日期/`。复用 `prepare-web-capture` / `inspect-web-response` 和账本 `search-run`、`evidence` 入口。所有通用账本命令显式加 `--data-dir data/forward/ledger`，例如 `.venv/bin/fund-research --data-dir data/forward/ledger records predictions`，不能误写默认研究账本。先用 `--help` 核对具体参数；未知发布时间留空。
-6. 依据已冻结的舆情方法逐基金判断。当前 `codex_context_bounded_adjustment` 方法同时登记 `config/forward-sentiment-method.md`、`config/context-adjustment-policy.json` 和 `src/fund_research/context_adjustment.py` 全文；旧方法记录继续留存，新预测引用这次完整登记的身份。每条填写 `context_adjustment.baseline_prediction_id/delta/support`，基线ID取第4步周期的同基金频率预测。方向支持不足时填 `support="insufficient"`、`delta=0`；最终概率复用 `adjusted_probability` 的策略截断，理由说明原文与调整依据。登记方法及证据后才固定实际 information_cutoff。使用 `Ledger(Path('data/forward/ledger'))`、`add_method` 和 `add_forecast(ForecastInput(...), snapshot=...)` 或相应 CLI；引用原快照 SHA256，目标/基础日期及 deadline 使用第 4 步值，每只基金引用实际证据，mode=forward。材料或时间不足时记录缺失；已登记预测及同轮成功部分保留。其他候选模型沿用其自身登记方法及通用预测入口。
+6. 依据已冻结的舆情方法逐基金判断。当前 `codex_context_bounded_adjustment` 方法同时登记 `config/forward-sentiment-method.md`、`config/context-adjustment-policy.json` 和 `src/fund_research/context_adjustment.py` 全文；旧方法记录继续留存，新预测引用这次完整登记的身份。每条填写 `context_adjustment.baseline_prediction_id/delta/support`，基线 ID 取第 4 步周期的同基金频率预测。方向支持不足时填 `support="insufficient"`、`delta=0`；最终概率复用 `adjusted_probability` 的策略截断，理由说明原文与调整依据。登记方法及证据后，按[逐基金登记说明](../../../../docs/usage.md#逐基金登记舆情预测)依次执行 `forward-sentiment-input`、`forward-sentiment-intent` 和 `forward-sentiment-predict`。先选定带时区的信息截止时间，留足完成输入与意图冻结的时间；实际时钟到达该时间后登记预测，并留足申请时间。请求引用本轮周期 ID、行情快照 SHA256、目标及基础日期、deadline 和实际证据，mode=forward。材料或时间不足时记录缺失；已登记预测及同轮成功部分保留。
 7. 每只基金的舆情预测登记完成后，在截止前执行 `.venv/bin/fund-research forward-apply METHOD_ID --fund-code 003096`，基金代码按实际预测替换。单基金申请固定预测、概率、动作及账户门限；其他基金可在同一方法下分别申请。也可在三只预测齐备后沿用不带 `--fund-code` 的全量入口；同一目标日采用一种申请方式和一个方法。重复执行复用已核验的建议与订单；截止后只恢复既有申请的结果。账户在无交易信号时持有现金或原持仓，这是正常决策。核对 `applications/目标日.json`、`report.json` 和订单状态后才报告成功。
 
 ## 净值更新与复盘
 
 08:30 / 22:30 执行 `.venv/bin/fund-research forward-refresh`。它只取得真实数据并推进已存在的订单、结算和报告，不产生新订单。逐基金核对本轮采集状态、净值日期、版本交接和错误：成功基金可继续结算，失败基金保持未知，受影响持仓不计算总权益，本批暂停权益曲线。全部取数失败时，已有成交的确认、到账及已登记分红仍按模拟规则推进，命令保留错误。原完整行情快照继续留存；已保存批次及其观察时间可供审阅，账户推进中断后的新一轮刷新重新采集。刷新不代表所有订单已成交。
+
+刷新后由一个运行子会话执行 `.venv/bin/fund-research forward-provisional-alert-refresh --live-config config/forward.json` 并处理事件。读取 `pending_events`：首次达到至少 20 笔已完成买卖且到账、扣模拟费用后盈利笔数超过一半时，向用户报告暂定胜率及样本数；历史交易结果修订时关联原事件报告更正。报告中说明模拟账本口径及返回的来源、公司行为等未核验状态。事件交接后，用 `forward-provisional-alert-ack EVENT_ID --live-config config/forward.json` 记录调用方已处理；用户实际送达状态以投递渠道回执为准。没有待处理事件时保持安静。审计失败时报告错误并保留待处理事件。
 
 官方日频净值更新后，分别看次日方向与 Brier 分数、相同日期的候选/频率对照、扣模拟费用后的账户收益。晚间申请使用未来开放日未知净值成交，买入之前的那一段涨跌不能算收益。少量正负案例只提出改进假设；新提示词/特征/非 LLM 模型另存方法，不能回写历史或直接宣称有效。只用已结算且早于当前预测的资料研究改进。
 

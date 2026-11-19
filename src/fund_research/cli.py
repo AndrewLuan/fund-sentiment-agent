@@ -7,6 +7,10 @@ forward-cycle/refresh/apply 通过 LiveSession 读显式前向配置，分别登
 forward-apply 可显式选择单只基金，同轮清单保留方法及行情身份并支持幂等恢复。
 forward-sentiment-input/intent/predict 使用显式 JSON 请求和既有账户、前向账本，
 分别冻结舆情材料、完整预测请求、登记并核验预测；实际时钟和原始附件字节由本地读取。
+forward-provisional-decision 读取舆情账户的交易与冻结证明，输出完整审计及暂定胜率；
+该入口使用项目锁协调读取，保留各项未核验状态，不更新账户或发送通知。
+forward-provisional-alert-refresh/ack 分别持久化暂定门槛观察及确认调用方已处理事件；
+事件交接保留用户送达状态未知，由外部运行会话按实际投递结果决定何时确认。
 forward-trade-research 在现有前向账本中冻结可信交易案例并运行离线开发折，
 该入口注入只读账户访问器，禁止在预检后创建或改写账户库。
 只写案例和研究归档，不取数或提交订单；数据不足保留状态。
@@ -713,6 +717,65 @@ def forward_daily_decision(
     ) as session:
         result = decide_live(session, account[0])
     output(result)
+
+
+@app.command("forward-provisional-decision")
+@friendly_errors
+def forward_provisional_decision(
+    ctx: typer.Context,
+    live_config: Path = Path("config/forward.json"),
+):
+    """只读核对舆情账户已完成交易及暂定胜率门槛。"""
+    from .provisional_workflow_win_rate import decide_provisional_win_rate
+    from .workflow_proof_audit import audit_proven_workflow
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        audit = audit_proven_workflow(session, "sentiment")
+        decision = decide_provisional_win_rate(audit)
+    output({"decision": decision, "audit": audit})
+
+
+@app.command("forward-provisional-alert-refresh")
+@friendly_errors
+def forward_provisional_alert_refresh(
+    ctx: typer.Context,
+    live_config: Path = Path("config/forward.json"),
+):
+    """登记当前暂定门槛观察并列出待处理提醒事件。"""
+    from .provisional_alert_outbox import pending_events, record_live_observation
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        with session.lock:
+            result = record_live_observation(session)
+            pending = pending_events(session.root / "provisional-alerts.sqlite3")
+    output({**result, "pending_events": pending})
+
+
+@app.command("forward-provisional-alert-ack")
+@friendly_errors
+def forward_provisional_alert_ack(
+    ctx: typer.Context,
+    event_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """标记调用方已处理提醒事件，用户送达状态由投递渠道确认。"""
+    from .provisional_alert_outbox import acknowledge_event
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        with session.lock:
+            path = session.root / "provisional-alerts.sqlite3"
+            if not path.is_file():
+                raise ValueError("提醒事件记录不存在")
+            acknowledge_event(path, event_id)
+    output(
+        {"event_id": event_id, "acknowledgement": "caller_processed", "delivery_status": "unknown"}
+    )
 
 
 def _check_research_accounts(session, run_id, account):

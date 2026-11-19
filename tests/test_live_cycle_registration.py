@@ -9,6 +9,7 @@ from datetime import date, timedelta
 
 import pytest
 import test_live
+from live_proof_fixtures import add_proven_forecast
 
 from fund_research import forward_cycle_registry as registry
 from fund_research.models import EvidenceInput, Forecast, ForecastInput
@@ -508,9 +509,7 @@ def test_legacy_apply_only_reuses_completed_application_read_only(rig):
             information_cutoff=clock[0],
             rationale="synthetic",
         )
-        live.ledger.add_forecast(
-            ForecastInput.model_validate(request), snapshot=path.parent / cycle["snapshot"]
-        )
+        add_proven_forecast(live, clock, cycle, request)
     live.apply_sentiment(method.method_id)
     before = live.paper.report("sentiment", [])
     del cycle["registry"]

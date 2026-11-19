@@ -1039,7 +1039,7 @@ PYTHONPATH=src .venv/bin/python autoresearch/classic-261028-2237/run_current_coh
 
 前向策略在生成频率或舆情订单前，将每只已有预测转换为买入、卖出或持有意图，并在模拟账户中保存 `advices`。每条意图保留预测 ID、基金、目标日、概率、截止和稳定请求键；结果标记 `submitted`、`hold`、`blocked` 或等待处理。`submitted` 关联已有订单 ID；持仓、可用份额、资金、未决订单、交易关闭及截止等受阻原因与该意图一起保存。买入持有对照账户沿用原流程。
 
-订单提交与意图结果分两次事务；中断时按同一请求键及基金、方向、日期和预测身份恢复。刷新先在本地恢复已提交关联和过期意图，再获取行情；未完成基线周期还会在核对冻结快照与方法后补记已保存预测的意图。过期意图记录实际恢复时间，已提交订单保持原身份。报告可展示逐建议暂定价格观察及独立影子模拟；最终净收益与交易胜率提醒等待公司行为覆盖核验。
+订单提交与意图结果分两次事务；中断时按同一请求键及基金、方向、日期和预测身份恢复。刷新先在本地恢复已提交关联和过期意图，再获取行情；未完成基线周期还会在核对冻结快照与方法后补记已保存预测的意图。过期意图记录实际恢复时间，已提交订单保持原身份。报告可展示逐建议暂定价格观察及独立影子模拟；认证净收益依赖公司行为覆盖核验。
 
 ### 本地交易案例开发评价
 
@@ -1055,7 +1055,7 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 
 `forward-signal-supervision` 只读展示已冻结研究信号与指定模拟策略账户的批次关联。显式指定 `--account frequency` 或 `--account sentiment`；账户参数可重复。输出区分来源重叠、模型概率与策略使用状态，未买入、持有及待到账保持未知标签。
 
-公司行为覆盖的可信核验仍在建设中。已清仓批次目前以 `coverage_verification_unavailable` 标为未解决；交易胜率提醒等待覆盖证据链接入后计算。
+公司行为覆盖的可信核验仍在建设中。该研究监督入口的已清仓批次目前以 `coverage_verification_unavailable` 标为未解决。舆情策略的暂定账本胜率可通过下方 `forward-provisional-decision` 查看。
 
 ```bash
 uv run fund-research forward-signal-supervision --account frequency --account sentiment
@@ -1093,9 +1093,9 @@ uv run fund-research forward-freeze-signal --account frequency --prediction-id <
 uv run fund-research forward-model-evaluation --account frequency --account sentiment
 ```
 
-该结果是开发阶段模型观察；20 笔模拟交易净盈利提醒使用 `forward-trade-success` 的独立口径。
+该结果是开发阶段模型观察；模拟交易胜率使用单独的交易账本口径。
 
-开发候选筛选可显式使用 `config/trade-candidate-development-policy.json`：配对开发折外样本至少 20 笔、至少 10 个目标日、正负标签各至少 5 笔；相对同例日期等权频率基线的 Brier 分数改善至少 0.01。候选按改善幅度选择，幅度相同时依次选择 `numeric_logistic`、`char_tfidf_logistic`。该策略在研究前固定，属于暂定开发筛选；前向测试和模型推广使用独立依据。20 笔模拟交易净盈利提醒由 `forward-trade-success` 单独统计。
+开发候选筛选可显式使用 `config/trade-candidate-development-policy.json`：配对开发折外样本至少 20 笔、至少 10 个目标日、正负标签各至少 5 笔；相对同例日期等权频率基线的 Brier 分数改善至少 0.01。候选按改善幅度选择，幅度相同时依次选择 `numeric_logistic`、`char_tfidf_logistic`。该策略在研究前固定，属于暂定开发筛选；前向测试和模型推广使用独立依据。模拟交易胜率采用单独的交易账本口径。
 
 `forward-daily-decision` 读取一个指定策略账户，输出日常候选提醒门槛和覆盖状态：
 
@@ -1104,6 +1104,23 @@ uv run fund-research forward-daily-decision --account frequency
 ```
 
 当前公司行为覆盖保持待核验，输出 `notify: false`；命令只读账户和账本，并通过项目文件锁协调访问。
+
+`forward-provisional-decision` 使用舆情账户的已到账模拟买卖、逐笔冻结证明与当前申请记录，输出完整审计和暂定胜率：
+
+```bash
+.venv/bin/fund-research forward-provisional-decision
+```
+
+`decision.sample` 单列已完成、持有、待到账和关联未知的批次；已完成且成功关联的买入批次计一次，模拟净盈利为成功，零收益计入分母。至少 20 笔且盈利数严格超过一半时，`provisional_alert_eligible` 为 `true`。`audit` 保留买卖订单、预测和周期的关联身份及逐笔原因，供复核和保存。公司行为覆盖、来源和独立时间等状态保留在 `limits`；`alert_authorized` 描述正式认证口径，当前为 `false`。此只读命令输出决策。文件锁按需创建锁文件。
+
+将当前观察写入本地提醒事件库，并列出待处理事件：
+
+```bash
+.venv/bin/fund-research forward-provisional-alert-refresh
+.venv/bin/fund-research forward-provisional-alert-ack <事件ID>
+```
+
+首次达到暂定门槛时生成事件，连续达标复用待处理事件。调用方处理事件后可按 ID 确认，重复确认保持幂等；确认只记录调用方已处理，`delivery_status` 保持 `unknown`，用户送达结果由实际投递渠道确认。历史批次修订生成更正事件。提醒日程接入仍在开发。
 
 ### 日常研究交接
 
@@ -1293,10 +1310,10 @@ Codex 原生子会话可用三个命令操作已有前向周期、账本和 sent
 
 输出包含预测 ID、写后观察、`prediction_persistence_status`、原始 `timing_score_eligibility`、`cycle_order_authentication` 和 `authenticated_timing_score_eligibility`。认证资格还要求周期写后观察与后续输入具有可核验的严格先后；旧周期或同刻时保持 `unknown`。未到实际信息截止、基金不在所选配置、请求冲突、附件哈希不符或截止后新增预测均以非零退出码返回。相同请求可重试并复用已保存记录；缺少写后观察的旧预测保持未知，重试不会补造观察时间。
 
-这三个命令使用 `--live-config` 指定的已有前向目录，`--data-dir` 不改变该目录。它们持有周期锁及账本锁，并在需要时取得模拟账户 SQLite 写事务来核验既有动作。预测登记沿用周期保存的真实行情文件路径；用户需保留该文件。三个入口不创建建议或订单，也不接入 `forward-apply`、`Ledger.score` 或提醒。来源真实性保持 `unknown`，推理是否实际采用材料为 `caller_declared`。
+这三个命令使用 `--live-config` 指定的已有前向目录，`--data-dir` 不改变该目录。它们持有周期锁及账本锁，并在需要时取得模拟账户 SQLite 写事务来核验既有动作。预测登记沿用周期保存的真实行情文件路径；用户需保留该文件。`forward-apply` 使用已登记的预测意图冻结建议，并在符合当前周期和截止条件时提交模拟申请；`Ledger.score` 沿用原有评分口径。来源真实性保持 `unknown`，推理是否实际采用材料为 `caller_declared`。
 
 `sentiment_timing_score` 可单独核对舆情预测的时序并计算可验证子集评分，原始评分仍单列。它在 SQLite 只读快照内记录观察时点，账户在复核期间变化时将结果标为未知；来源真实性、实际推理采用情况及旧账户历史政策保持各自的未知或声明状态。该入口尚未接入前向日程。
 
-`sentiment_advice_freeze` 可在执行前固定逐基金建议及其预测、周期和账户策略。申请的历史持久化证明与当前执行资格分开；旧账户初始本金缺少独立历史证明时，执行资格保持未知。过期状态会记录本地水位，两个本地副本同时回滚的情况无法核验。该入口尚未接入 `forward-apply`。
+`sentiment_advice_freeze` 在逐基金申请执行前固定建议及其预测、周期和账户策略。当前周期和建议满足本机受控时钟的暂定条件时可执行模拟；历史持久化和独立时间认证分别保留各自状态。过期状态记录本地水位，同域文件整体回滚仍属于未知。
 
 `workflow_trade_audit.audit_workflow(session, account_id, cycle_verifier=...)` 将已结清的本地账本批次与买入及每笔参与平仓的卖出建议、请求、订单、预测和周期声明关联。验证器由调用方提供，结果标为 `caller_declared`；当前申请清单及证据只能核验现存内容，账户总额守恒、行情来源及公司行为覆盖保持待核验。该入口尚未接入日程或提醒，`alert_authorized` 保持关闭。

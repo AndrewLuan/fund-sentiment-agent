@@ -14,6 +14,7 @@ from threading import Event
 import pytest
 import test_live
 from filelock import Timeout
+from live_proof_fixtures import add_proven_forecast
 
 from fund_research.live import LiveSession
 from fund_research.models import EvidenceInput, ForecastInput
@@ -40,7 +41,10 @@ def prepare(rig):
     )
 
     def add(code):
-        return live.ledger.add_forecast(
+        return add_proven_forecast(
+            live,
+            clock,
+            cycle,
             ForecastInput(
                 fund_code=code,
                 base_nav_date=date.fromisoformat(cycle["base_nav_date"]),
@@ -53,7 +57,6 @@ def prepare(rig):
                 data_snapshot_sha256=sha256(snapshot.read_bytes()).hexdigest(),
                 rationale="fixture",
             ),
-            snapshot=snapshot,
         )
 
     return live, clock, cycle, method, add
@@ -89,12 +92,12 @@ def test_partial_retries_interrupted_stages(rig, monkeypatch, stage):
     from fund_research import live as live_module
 
     if stage == "intent":
-        original = live._record_strategy_intents
+        original = live.paper._record_advice_batch_tx
 
         def fail(*args, **kwargs):
             raise RuntimeError("synthetic intent failure")
 
-        monkeypatch.setattr(live, "_record_strategy_intents", fail)
+        monkeypatch.setattr(live.paper, "_record_advice_batch_tx", fail)
     elif stage == "order":
         original = live.paper.resolve_advice
 
@@ -117,7 +120,7 @@ def test_partial_retries_interrupted_stages(rig, monkeypatch, stage):
     with pytest.raises(RuntimeError, match="synthetic"):
         live.apply_sentiment(method.method_id, code)
     if stage == "intent":
-        monkeypatch.setattr(live, "_record_strategy_intents", original)
+        monkeypatch.setattr(live.paper, "_record_advice_batch_tx", original)
     elif stage == "order":
         monkeypatch.setattr(live.paper, "resolve_advice", original)
     else:
@@ -138,7 +141,7 @@ def test_expired_planned_never_creates_order_and_other_fund_is_missing(rig, monk
     def fail(*args, **kwargs):
         raise RuntimeError("synthetic intent failure")
 
-    monkeypatch.setattr(live, "_record_strategy_intents", fail)
+    monkeypatch.setattr(live.paper, "_record_advice_batch_tx", fail)
     with pytest.raises(RuntimeError):
         live.apply_sentiment(method.method_id, codes[0])
     clock[0] = datetime.fromisoformat(cycle["deadline"]) + timedelta(seconds=1)
@@ -175,14 +178,14 @@ def test_deadline_rechecked_after_database_write_lock(rig, monkeypatch):
     live, clock, cycle, method, add = prepare(rig)
     code = next(iter(live.funds))
     add(code)
-    original = live.paper.record_advice_batch
+    original = live.paper._record_advice_batch_tx
 
     def crosses_cutoff(*args, **kwargs):
         clock[0] = datetime.fromisoformat(cycle["deadline"]) + timedelta(seconds=1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(live.paper, "record_advice_batch", crosses_cutoff)
-    with pytest.raises(ValueError, match="deadline"):
+    monkeypatch.setattr(live.paper, "_record_advice_batch_tx", crosses_cutoff)
+    with pytest.raises(ValueError, match="截止"):
         live.apply_sentiment(method.method_id, code)
     assert not sentiment_orders(live)
     state = live.paper.report("sentiment", [])
@@ -195,13 +198,13 @@ def test_order_crosses_deadline_marks_expired_without_unrelated_fund_error(rig, 
     live, clock, cycle, method, add = prepare(rig)
     code = next(iter(live.funds))
     add(code)
-    original = live.paper.submit_order
+    original = live.paper._submit_order_tx
 
     def crosses_cutoff(*args, **kwargs):
         clock[0] = datetime.fromisoformat(cycle["deadline"]) + timedelta(seconds=1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(live.paper, "submit_order", crosses_cutoff)
+    monkeypatch.setattr(live.paper, "_submit_order_tx", crosses_cutoff)
     report = live.apply_sentiment(method.method_id, code)
     assert report["cycle_status"]["application"]["funds"][code]["status"] == "expired"
     assert not sentiment_orders(live)
@@ -218,7 +221,7 @@ def test_non_deadline_block_keeps_reason_and_creates_no_order(rig, monkeypatch):
     def insufficient(*args, **kwargs):
         raise ValueError("insufficient cash")
 
-    monkeypatch.setattr(live.paper, "submit_order", insufficient)
+    monkeypatch.setattr(live.paper, "_submit_order_tx", insufficient)
     report = live.apply_sentiment(method.method_id, code)
     assert report["cycle_status"]["application"]["funds"][code]["status"] == "applied"
     assert not sentiment_orders(live)
@@ -232,15 +235,15 @@ def test_conflicting_advice_cannot_be_recovered_after_cutoff(rig, monkeypatch, r
     live, clock, cycle, method, add = prepare(rig)
     code = next(iter(live.funds))
     add(code)
-    original = live._record_strategy_intents
+    original = live.paper._record_advice_batch_tx
 
     def interrupted(*args, **kwargs):
         raise RuntimeError("synthetic planned interruption")
 
-    monkeypatch.setattr(live, "_record_strategy_intents", interrupted)
+    monkeypatch.setattr(live.paper, "_record_advice_batch_tx", interrupted)
     with pytest.raises(RuntimeError):
         live.apply_sentiment(method.method_id, code)
-    monkeypatch.setattr(live, "_record_strategy_intents", original)
+    monkeypatch.setattr(live.paper, "_record_advice_batch_tx", original)
     path = live.root / "applications" / f"{cycle['target_nav_date']}.json"
     intent = json.loads(path.read_bytes())["funds"][code]["intent"]
     conflict = {**intent, "probability": 0.1, "action": "hold"}
@@ -320,13 +323,12 @@ def test_method_and_legacy_conflicts(rig):
     assert len(sentiment_orders(live)) == 1
 
 
-def test_full_application_cannot_switch_to_partial(rig):
+def test_full_application_allows_idempotent_partial_retry(rig):
     live, _, _, method, add = prepare(rig)
     for code in live.funds:
         add(code)
     live.apply_sentiment(method.method_id)
-    with pytest.raises(ValueError, match="已有全量"):
-        live.apply_sentiment(method.method_id, next(iter(live.funds)))
+    live.apply_sentiment(method.method_id, next(iter(live.funds)))
     assert len(sentiment_orders(live)) == len(live.funds)
 
 

@@ -121,6 +121,8 @@ def test_blocked_strategy_still_creates_shadow(rig, monkeypatch):
 def test_sentiment_apply_creates_shadow_and_retries(rig):
     from pathlib import Path
 
+    from live_proof_fixtures import add_proven_forecast
+
     from fund_research.context_adjustment import adjusted_probability, read_policy
     from fund_research.models import EvidenceInput, Forecast, ForecastInput
 
@@ -168,15 +170,49 @@ def test_sentiment_apply_creates_shadow_and_retries(rig):
                 "support": "directional",
             },
         )
-        live.ledger.add_forecast(
-            ForecastInput.model_validate(request), snapshot=Path(cycle["snapshot"])
-        )
+        add_proven_forecast(live, clock, cycle, ForecastInput.model_validate(request))
     report = live.apply_sentiment(method.method_id)
     scenarios = [x for x in report["shadow"]["scenarios"] if x["account_id"] == "sentiment"]
     assert len(scenarios) == 2
     assert all(x["status"] == "submitted" for x in scenarios)
     again = live.apply_sentiment(method.method_id)
     assert len(again["shadow"]["accounts"]) == 4
+
+
+def test_missing_advice_freeze_blocks_new_sentiment_shadow(rig):
+    import sqlite3
+
+    from test_live_partial_apply import prepare
+
+    from fund_research import sentiment_advice_freeze as freezes
+
+    live, _, _ = rig
+    codes = list(live.funds)
+    live.settings = live.settings.model_copy(
+        update={
+            "shadow_enabled": True,
+            "shadow_buy_amounts": {code: "100" for code in codes},
+            "shadow_buy_sources": {code: "fixture" for code in codes},
+        }
+    )
+    live, _, _, method, add = prepare(rig)
+    code = codes[0]
+    add(code)
+    original = live._run_shadow
+    live._run_shadow = lambda *args, **kwargs: None
+    live.apply_sentiment(method.method_id, code)
+    live._run_shadow = original
+    (live.ledger.root / f"{freezes._EVENTS}.jsonl").unlink()
+    report = live.apply_sentiment(method.method_id, code)
+    scenario = next(s for s in report["shadow"]["scenarios"] if s["account_id"] == "sentiment")
+    assert scenario["status"] == "dependency_verification_pending"
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM requests WHERE account=?", (scenario["id"],)
+            ).fetchone()[0]
+            == 0
+        )
 
 
 def test_refresh_advances_existing_shadow_only(rig):

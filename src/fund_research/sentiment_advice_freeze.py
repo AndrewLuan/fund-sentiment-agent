@@ -3,7 +3,10 @@
 冻结使用 Ledger 锁与 PaperStore 写事务，先检查账户行动与预测写后证明，再同步
 冻结事件及完成观察。完成观察是事件持久化的上界；相同时刻与未完成事件为未知。
 来源真实性、模型实际推理、跨存储事务及同时回滚保持未知。此模块不创建建议或订单。
-账户当前本金来自可变账户记录，历史本金认证与截止前执行资格均保持未知。
+账户当前本金来自可变账户记录，历史本金认证与正式截止前执行资格均保持未知。
+read_advice_freeze 在核验周期 v2 的账户快照、预测和完整建议后，返回受控本机时钟
+下的暂定模拟资格；freeze_advice 创建冻结并返回同一资格。下游在提交订单时仍需
+在事务中重新检查账户及截止时间；完整账本回滚、来源和独立时间认证保持未知。
 """
 
 import os
@@ -295,6 +298,7 @@ def _verified(ledger, paper, event, completion, *, db=None):
         completion=completion,
         advice=advice,
         forecast=linked,
+        cycle_schema_version=context.get("schema_version", 1),
         cycle_order_authentication=linked["cycle_order_authentication"],
         source_authentication="unknown",
         inference_authentication="caller_declared",
@@ -309,6 +313,7 @@ def _verified(ledger, paper, event, completion, *, db=None):
         initial_cash_authentication="unknown",
         historical_freeze_status="complete" if completion is not None else "unconfirmed",
         execution_eligibility="unknown",
+        provisional_execution_eligibility="unknown",
     )
 
 
@@ -336,7 +341,11 @@ def read_advice_freeze(ledger, paper, freeze_id):
         events, completions, receipts = _records(ledger, _instant(ledger.clock()))
         _expiry_records(ledger)
         if freeze_id not in events:
-            return dict(status="unknown", reason="advice_freeze_completion_unverified")
+            return dict(
+                status="unknown",
+                reason="advice_freeze_completion_unverified",
+                provisional_execution_eligibility="unknown",
+            )
         advice = AdviceIntent.model_validate(events[freeze_id]["advice"])
         expiry = _expired(ledger, advice, check)
         if freeze_id not in completions or freeze_id not in receipts:
@@ -346,19 +355,30 @@ def read_advice_freeze(ledger, paper, freeze_id):
                 if expiry
                 else "advice_freeze_completion_unverified",
                 execution_eligibility="expired" if expiry else "unknown",
+                provisional_execution_eligibility="expired" if expiry else "unknown",
             )
         try:
             result = _verified(ledger, paper, events[freeze_id], completions[freeze_id])
         except _PolicyUnavailable as exc:
-            return dict(status="unknown", reason=str(exc))
+            return dict(
+                status="unknown", reason=str(exc), provisional_execution_eligibility="unknown"
+            )
         result["completion_receipt"] = receipts[freeze_id]
+        # 核验过程可能跨过截止时间，在返回模拟资格前再次检查并写入过期水位。
+        expiry = expiry or _expired(ledger, advice, check)
         if expiry:
             result.update(
                 status="unknown",
                 reason="advice_execution_deadline_expired",
                 execution_eligibility="expired",
+                provisional_execution_eligibility="expired",
                 expiry_observation=expiry,
             )
+        elif (
+            result["cycle_schema_version"] == 2
+            and result["forecast"]["execution_eligibility"] == "provisional_under_controlled_clock"
+        ):
+            result["provisional_execution_eligibility"] = "provisional_under_controlled_clock"
         check()
         return result
 
@@ -402,6 +422,7 @@ def freeze_advice(ledger, paper, *, forecast_intent_id, prediction_id, advice):
                 status="unknown",
                 reason="advice_execution_deadline_expired",
                 execution_eligibility="expired",
+                provisional_execution_eligibility="expired",
                 expiry_observation=expiry,
             )
         if identity in receipts:
@@ -423,7 +444,11 @@ def freeze_advice(ledger, paper, *, forecast_intent_id, prediction_id, advice):
             or linked["timing_score_eligibility"] != "eligible_if_other_checks_pass"
             or _instant(proof["observed_at"]) >= now
         ):
-            return dict(status="unknown", reason="forecast_order_or_deadline_unverified")
+            return dict(
+                status="unknown",
+                reason="forecast_order_or_deadline_unverified",
+                provisional_execution_eligibility="unknown",
+            )
         guard = inputs._guard(paper, cycle)
         with closing(paper._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -432,7 +457,9 @@ def freeze_advice(ledger, paper, *, forecast_intent_id, prediction_id, advice):
             try:
                 account_identity = _account_identity(paper, db, cycle)
             except _PolicyUnavailable as exc:
-                return dict(status="unknown", reason=str(exc))
+                return dict(
+                    status="unknown", reason=str(exc), provisional_execution_eligibility="unknown"
+                )
             try:
                 _before(paper, db, cycle, advice)
             except ValueError as exc:
@@ -440,7 +467,11 @@ def freeze_advice(ledger, paper, *, forecast_intent_id, prediction_id, advice):
                     "sentiment advice already exists",
                     "sentiment order already exists",
                 }:
-                    return dict(status="unknown", reason=str(exc))
+                    return dict(
+                        status="unknown",
+                        reason=str(exc),
+                        provisional_execution_eligibility="unknown",
+                    )
                 raise
             prior = events.get(identity)
             event = prior or dict(
@@ -457,7 +488,9 @@ def freeze_advice(ledger, paper, *, forecast_intent_id, prediction_id, advice):
             try:
                 _verified(ledger, paper, event, None, db=db)
             except _PolicyUnavailable as exc:
-                return dict(status="unknown", reason=str(exc))
+                return dict(
+                    status="unknown", reason=str(exc), provisional_execution_eligibility="unknown"
+                )
             if prior is None:
                 ledger._append(_EVENTS, event)
             _sync(ledger, check)
@@ -469,6 +502,7 @@ def freeze_advice(ledger, paper, *, forecast_intent_id, prediction_id, advice):
                     status="unknown",
                     reason="advice_freeze_completion_late",
                     execution_eligibility="expired",
+                    provisional_execution_eligibility="expired",
                     expiry_observation=expiry,
                 )
             completion = completions.get(identity)
@@ -489,6 +523,7 @@ def freeze_advice(ledger, paper, *, forecast_intent_id, prediction_id, advice):
                     status="unknown",
                     reason="advice_freeze_completion_unverified",
                     execution_eligibility="expired",
+                    provisional_execution_eligibility="expired",
                     expiry_observation=expiry,
                 )
             receipt = dict(

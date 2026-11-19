@@ -227,11 +227,14 @@ def test_stale_and_windows(rig):
 def test_explicit_context_policy_checked_before_application(rig, fault):
     from pathlib import Path
 
+    from live_proof_fixtures import add_proven_forecast
+
     from fund_research.context_adjustment import adjusted_probability, read_policy
     from fund_research.models import Forecast
 
     live, clock, _ = rig
     live.cycle()
+    cycle = json.loads((live.root / "cycle-latest.json").read_bytes())
     path, _ = live._history()
     baselines = [Forecast.model_validate(row) for row in live.ledger.records("predictions")]
     evidence = live.ledger.add_evidence(
@@ -283,7 +286,10 @@ def test_explicit_context_policy_checked_before_application(rig, fault):
                 "support": "directional",
             },
         )
-        live.ledger.add_forecast(ForecastInput.model_validate(request), snapshot=path)
+        if fault is None:
+            add_proven_forecast(live, clock, cycle, request)
+        else:
+            live.ledger.add_forecast(ForecastInput.model_validate(request), snapshot=path)
 
     records = live.ledger.records("predictions")
     if fault in {"probability", "step", "support", "missing", "other_fund"}:
@@ -319,19 +325,56 @@ def test_explicit_context_policy_checked_before_application(rig, fault):
         )
 
 
+def test_sentiment_rejects_prediction_with_different_market_snapshot(rig):
+    live, clock, _ = rig
+    live.cycle()
+    cycle = json.loads((live.root / "cycle-latest.json").read_bytes())
+    snapshot, _ = live._history()
+    alternate = live.root / "alternate.csv"
+    frame = pd.read_csv(snapshot, dtype={"fund_code": str})
+    frame["unit_nav"] *= 2
+    frame.to_csv(alternate, index=False)
+    code = next(iter(live.funds))
+    evidence = live.ledger.add_evidence(
+        EvidenceInput(
+            url="https://example.org/alternate",
+            content="合成观点",
+            observed_at=clock[0],
+            query="synthetic",
+            related_funds=[code],
+        )
+    )
+    method = live.ledger.add_method(name="alternate", hypothesis="fixture", files={"x": "x"})
+    live.ledger.add_forecast(
+        ForecastInput(
+            fund_code=code,
+            base_nav_date=date.fromisoformat(cycle["base_nav_date"]),
+            target_nav_date=date.fromisoformat(cycle["target_nav_date"]),
+            information_cutoff=clock[0],
+            deadline=datetime.fromisoformat(cycle["deadline"]),
+            p_up=0.8,
+            method_id=method.method_id,
+            evidence_ids=[evidence.evidence_id],
+            data_snapshot_sha256=sha256(alternate.read_bytes()).hexdigest(),
+            rationale="合成观点",
+        ),
+        snapshot=alternate,
+    )
+    with pytest.raises(ValueError, match="周期或证据不一致"):
+        live.apply_sentiment(method.method_id, code)
+    assert not live.paper.report("sentiment", [])["advices"]
+    assert not live.paper.report("sentiment", [])["orders"]
+
+
 def test_sentiment_application_identity(rig, monkeypatch):
+    from live_proof_fixtures import add_proven_forecast
+
     live, clock, _ = rig
     live.cycle()
     cycle_path = live.root / "cycle-latest.json"
     frozen = cycle_path.read_bytes()
-    assert (
-        json.loads((live.root / "report.json").read_text())["cycle_status"]["sentiment_status"]
-        == "awaiting_codex_forecasts"
-    )
+    cycle = json.loads(frozen)
     path, _ = live._history()
-    deadline = datetime.fromisoformat(
-        json.loads((live.root / "cycle-latest.json").read_text())["deadline"]
-    )
     evidence = live.ledger.add_evidence(
         EvidenceInput(
             url="https://example.org/fixture",
@@ -341,109 +384,57 @@ def test_sentiment_application_identity(rig, monkeypatch):
             related_funds=list(live.funds),
         )
     )
-
-    def create_method(name, snapshot=path):
-        method = live.ledger.add_method(name=name, hypothesis="fixture", files={"method.txt": name})
-        for code in live.funds:
-            live.ledger.add_forecast(
-                ForecastInput(
-                    fund_code=code,
-                    base_nav_date=date(2025, 3, 3),
-                    target_nav_date=date(2025, 3, 4),
-                    information_cutoff=clock[0],
-                    deadline=deadline,
-                    p_up=0.8,
-                    method_id=method.method_id,
-                    evidence_ids=[evidence.evidence_id],
-                    data_snapshot_sha256=sha256(snapshot.read_bytes()).hexdigest(),
-                    rationale="合成测试观点",
-                ),
-                snapshot=snapshot,
-            )
-        return method.method_id
-
-    alternate = live.root / "alternate.csv"
-    frame = pd.read_csv(path, dtype={"fund_code": str})
-    frame["unit_nav"] *= 2
-    frame.to_csv(alternate, index=False)
-    mismatched = create_method("different market snapshot", alternate)
-    with pytest.raises(ValueError, match="本轮基线冻结的行情快照"):
-        live.apply_sentiment(mismatched)
-    assert not (live.root / "applications" / "2025-03-04.json").exists()
-    assert not live.paper.report("sentiment", [])["orders"]
-
-    first = create_method("sentiment fixture")
-    original_orders = live._orders
-
-    def fail_after_one(account, predictions, history, target, deadline):
-        if account == "sentiment":
-            original = live.paper.submit_order
-            calls = 0
-
-            def submit(*args, **kwargs):
-                nonlocal calls
-                calls += 1
-                if calls == 2:
-                    raise RuntimeError("synthetic order failure")
-                return original(*args, **kwargs)
-
-            with monkeypatch.context() as patch:
-                patch.setattr(live.paper, "submit_order", submit)
-                return original_orders(account, predictions, history, target, deadline)
-        return original_orders(account, predictions, history, target, deadline)
-
-    monkeypatch.setattr(live, "_orders", fail_after_one)
-    with pytest.raises(RuntimeError, match="synthetic order failure"):
-        live.apply_sentiment(first)
-    failure_report = json.loads((live.root / "report.json").read_text())
-    assert failure_report["status"] == "data_error"
-    assert failure_report["cycle_status"]["sentiment_status"] == "planned"
-    assert len(live.paper.report("sentiment", [])["orders"]) == 1
-    monkeypatch.setattr(live, "_orders", original_orders)
-    from fund_research import live as live_module
-
-    original_atomic = live_module.atomic_json
-
-    def fail_summary(path, value):
-        if path == live.root / "sentiment-latest.json":
-            raise RuntimeError("synthetic summary failure")
-        return original_atomic(path, value)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(live_module, "atomic_json", fail_summary)
-        with pytest.raises(RuntimeError, match="synthetic summary failure"):
-            live.apply_sentiment(first)
-    failure_report = json.loads((live.root / "report.json").read_text())
-    assert failure_report["status"] == "data_error"
-    assert failure_report["cycle_status"]["sentiment_status"] == "applied"
-    with monkeypatch.context() as patch:
-        patch.setattr(live_module, "atomic_json", fail_summary)
-        patch.setattr(
-            live,
-            "write_report",
-            lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("report")),
+    method = live.ledger.add_method(
+        name="sentiment fixture", hypothesis="fixture", files={"method.txt": "fixture"}
+    )
+    for code in live.funds:
+        request = ForecastInput(
+            fund_code=code,
+            base_nav_date=date(2025, 3, 3),
+            target_nav_date=date(2025, 3, 4),
+            information_cutoff=clock[0],
+            deadline=datetime.fromisoformat(cycle["deadline"]),
+            p_up=0.8,
+            method_id=method.method_id,
+            evidence_ids=[evidence.evidence_id],
+            data_snapshot_sha256=sha256(path.read_bytes()).hexdigest(),
+            rationale="合成测试观点",
         )
-        with pytest.raises(RuntimeError, match="synthetic summary failure"):
-            live.apply_sentiment(first)
+        add_proven_forecast(live, clock, cycle, request)
+
+    submit = live.paper._submit_order_tx
+    calls = 0
+
+    def fail_second(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("synthetic order failure")
+        return submit(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live.paper, "_submit_order_tx", fail_second)
+        with pytest.raises(RuntimeError, match="synthetic order failure"):
+            live.apply_sentiment(method.method_id)
+    failure = json.loads((live.root / "report.json").read_text())
+    assert failure["status"] == "data_error"
+    assert failure["cycle_status"]["sentiment_status"] == "partial"
+    assert len(live.paper.report("sentiment", [])["orders"]) == 1
     with monkeypatch.context() as patch:
         patch.setattr(
             live, "_history", lambda: (_ for _ in ()).throw(ValueError("latest unavailable"))
         )
-        report = live.apply_sentiment(first)
+        report = live.apply_sentiment(method.method_id)
     assert report["cycle_status"]["sentiment_status"] == "applied"
-    assert report["cycle_status"]["application"]["method_id"] == first
-    assert len(next(a for a in report["accounts"] if a["account_id"] == "sentiment")["orders"]) == 2
-    assert (
-        len(
-            next(
-                a for a in live.apply_sentiment(first)["accounts"] if a["account_id"] == "sentiment"
-            )["orders"]
-        )
-        == 2
-    )
-    second = create_method("another fixture")
+    assert report["cycle_status"]["application"]["method_id"] == method.method_id
+    orders = live.paper.report("sentiment", [])["orders"]
+    assert len(orders) == 2
+    live.apply_sentiment(method.method_id)
+    assert live.paper.report("sentiment", [])["orders"] == orders
+
+    other = live.ledger.add_method(name="another fixture", hypothesis="fixture", files={"x": "x"})
     with pytest.raises(ValueError, match="其它舆情方法"):
-        live.apply_sentiment(second)
+        live.apply_sentiment(other.method_id)
     monkeypatch.setattr(live, "fetcher", lambda code: pytest.fail("重复周期不能重新取数"))
     assert live.cycle()["cycle_status"]["sentiment_status"] == "applied"
     assert cycle_path.read_bytes() == frozen
@@ -454,18 +445,13 @@ def test_sentiment_application_identity(rig, monkeypatch):
     assert status["sentiment_status"] == "unknown" and status["error"]
     app.write_bytes(saved)
     changed = json.loads(saved)
-    changed["prediction_ids"][0] = "unknown"
+    changed["funds"]["000001"]["prediction_id"] = "unknown"
     app.write_text(json.dumps(changed))
     assert live.write_report(None)["cycle_status"]["sentiment_status"] == "unknown"
-    changed["prediction_ids"] = [changed["prediction_ids"][1]] * 2
-    app.write_text(json.dumps(changed))
-    assert live.write_report(None)["cycle_status"]["error"]
     app.write_bytes(saved)
-    app.write_text(json.dumps({**json.loads(saved), "status": "planned"}))
     clock[0] = clock[0].replace(hour=20, minute=46)
-    with pytest.raises(ValueError, match="超过"):
-        live.apply_sentiment(first)
-    assert live.write_report(None)["cycle_status"]["sentiment_status"] == "planned"
+    assert live.apply_sentiment(method.method_id)["cycle_status"]["sentiment_status"] == "applied"
+    assert live.paper.report("sentiment", [])["orders"] == orders
 
 
 def test_cycle_preparation_failure_reuses_frozen_context(rig, monkeypatch):

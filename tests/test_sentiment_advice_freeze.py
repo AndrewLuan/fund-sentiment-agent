@@ -8,11 +8,43 @@ import test_sentiment_forecast_intent as fixtures
 
 from fund_research import sentiment_advice_freeze as freeze
 from fund_research import sentiment_forecast_intent as forecasts
+from fund_research.forward_cycle_registry import CycleContext
 
 
 @pytest.fixture
 def setup(tmp_path):
     return fixtures.setup.__wrapped__(tmp_path)
+
+
+@pytest.fixture
+def setup_v2(tmp_path, monkeypatch):
+    cycles = forecasts.inputs.cycles
+    original = cycles.freeze_cycle
+
+    def register_v2(ledger, paper, context):
+        data = CycleContext.model_validate(context).model_dump(mode="json")
+        policy = {
+            "funds": sorted(data["funds"]),
+            **data["thresholds"],
+            "allocation": "initial_cash_equal_sleeves",
+            "rules": data["funds"],
+        }
+        with paper._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for account in ("frequency", "sentiment"):
+                state = paper._load(db, account)
+                state["policy"] = policy
+                if account == "sentiment":
+                    state["name"] = "Codex舆情策略"
+                paper._save(db, state)
+            db.commit()
+        prepared = cycles.prepare_cycle_v2(ledger, paper, context)
+        return original(ledger, paper, prepared["context"])
+
+    monkeypatch.setattr(cycles, "freeze_cycle", register_v2)
+    value = fixtures.setup.__wrapped__(tmp_path)
+    monkeypatch.setattr(cycles, "freeze_cycle", original)
+    return value
 
 
 def _ready(setup):
@@ -64,8 +96,80 @@ def test_freezes_full_advice_after_proof_and_is_idempotent(setup):
     assert result["source_authentication"] == "unknown"
     assert result["inference_authentication"] == "caller_declared"
     assert result["persistence_order"] == "unknown"
+    assert result["provisional_execution_eligibility"] == "unknown"
     assert not freeze.freeze_advice(ledger, paper, **args)["created"]
     assert len(ledger._read(freeze._EVENTS)) == len(ledger._read(freeze._COMPLETIONS)) == 1
+
+
+def test_v2_complete_freeze_supports_controlled_clock_simulation(setup_v2):
+    ledger, paper, _, now, args = _ready(setup_v2)
+    now[0] += timedelta(seconds=1)
+    result = freeze.freeze_advice(ledger, paper, **args)
+    assert result["status"] == "complete"
+    assert result["cycle_schema_version"] == 2
+    assert result["cycle_order_authentication"] == "unknown"
+    assert result["provisional_execution_eligibility"] == "provisional_under_controlled_clock"
+    assert result["execution_eligibility"] == result["initial_cash_authentication"] == "unknown"
+    reread = freeze.read_advice_freeze(ledger, paper, result["event"]["freeze_id"])
+    assert reread["provisional_execution_eligibility"] == "provisional_under_controlled_clock"
+    now[0] = args["advice"]["deadline"] + timedelta(seconds=1)
+    expired = freeze.read_advice_freeze(ledger, paper, result["event"]["freeze_id"])
+    assert expired["provisional_execution_eligibility"] == "expired"
+    now[0] -= timedelta(seconds=2)
+    assert (
+        freeze.read_advice_freeze(ledger, paper, result["event"]["freeze_id"])[
+            "provisional_execution_eligibility"
+        ]
+        == "expired"
+    )
+
+
+def test_incomplete_v2_freeze_never_grants_provisional_eligibility(setup_v2, monkeypatch):
+    ledger, paper, _, now, args = _ready(setup_v2)
+    now[0] += timedelta(seconds=1)
+    original = ledger._append
+
+    def interrupted(name, row):
+        if name == freeze._RECEIPTS:
+            raise OSError("receipt interruption")
+        return original(name, row)
+
+    monkeypatch.setattr(ledger, "_append", interrupted)
+    with pytest.raises(OSError, match="receipt interruption"):
+        freeze.freeze_advice(ledger, paper, **args)
+    freeze_id = ledger._read(freeze._EVENTS)[0]["freeze_id"]
+    result = freeze.read_advice_freeze(ledger, paper, freeze_id)
+    assert result["provisional_execution_eligibility"] == "unknown"
+
+
+def test_v2_account_change_rejects_provisional_freeze(setup_v2):
+    ledger, paper, _, now, args = _ready(setup_v2)
+    now[0] += timedelta(seconds=1)
+    result = freeze.freeze_advice(ledger, paper, **args)
+    with paper._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        state = paper._load(db, "sentiment")
+        state["initial_cash"] = "200"
+        paper._save(db, state)
+        db.commit()
+    with pytest.raises(ValueError, match="snapshot mismatch"):
+        freeze.read_advice_freeze(ledger, paper, result["event"]["freeze_id"])
+
+
+def test_v2_deadline_crossed_during_read_is_expired(setup_v2, monkeypatch):
+    ledger, paper, _, now, args = _ready(setup_v2)
+    now[0] += timedelta(seconds=1)
+    result = freeze.freeze_advice(ledger, paper, **args)
+    original = freeze._verified
+
+    def crossing(*args_, **kwargs):
+        verified = original(*args_, **kwargs)
+        now[0] = args["advice"]["deadline"] + timedelta(seconds=1)
+        return verified
+
+    monkeypatch.setattr(freeze, "_verified", crossing)
+    reread = freeze.read_advice_freeze(ledger, paper, result["event"]["freeze_id"])
+    assert reread["provisional_execution_eligibility"] == "expired"
 
 
 @pytest.mark.parametrize("stage", [freeze._EVENTS, freeze._COMPLETIONS, freeze._RECEIPTS])

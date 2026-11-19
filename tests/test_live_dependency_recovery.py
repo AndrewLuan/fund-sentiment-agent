@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import pytest
+from live_proof_fixtures import add_proven_forecast
 from test_live import rig as rig
 
 import fund_research.sentiment as sentiment
@@ -20,6 +21,7 @@ from fund_research.sentiment import AnnotationInput, SnapshotInput
 def candidate(rig):
     live, clock, _ = rig
     live.cycle()
+    cycle = json.loads((live.root / "cycle-latest.json").read_bytes())
     path, _ = live._history()
     baselines = [Forecast.model_validate(x) for x in live.ledger.records("predictions")]
     evidence = live.ledger.add_evidence(
@@ -86,7 +88,7 @@ def candidate(rig):
                 "support": "directional",
             },
         )
-        live.ledger.add_forecast(ForecastInput.model_validate(request), snapshot=path)
+        add_proven_forecast(live, clock, cycle, request)
     return live, method, feature_method
 
 
@@ -125,47 +127,57 @@ def test_dependency_damage_blocks_new_and_partial_application(
     live, method, feature_method = candidate
     application = live.root / "applications" / "2025-03-04.json"
     if state == "planned":
-        submit = live.paper.submit_order
+        submit = live.paper._submit_order_tx
         calls = 0
 
-        def fail_second(**kwargs):
+        def fail_second(*args, **kwargs):
             nonlocal calls
             calls += 1
             if calls == 2:
                 raise RuntimeError("合成第二笔失败")
-            return submit(**kwargs)
+            return submit(*args, **kwargs)
 
         with monkeypatch.context() as patch:
-            patch.setattr(live.paper, "submit_order", fail_second)
+            patch.setattr(live.paper, "_submit_order_tx", fail_second)
             with pytest.raises(RuntimeError, match="第二笔失败"):
                 live.apply_sentiment(method.method_id)
         assert len(orders(live)) == 1
-        assert json.loads(application.read_text())["status"] == "planned"
+        assert json.loads(application.read_text())["funds"]["000002"]["status"] == "planned"
     previous_orders = orders(live)
     previous_application = application.read_bytes() if application.exists() else None
     path, original = corrupt(live, feature_method, damage)
     with pytest.raises(ValueError):
         live.apply_sentiment(method.method_id)
-    assert orders(live) == previous_orders
-    assert (application.read_bytes() if application.exists() else None) == previous_application
+    current_orders = orders(live)
+    assert all(order in current_orders for order in previous_orders)
+    assert [order for order in current_orders if order["fund_code"] == "000001"] == [
+        order for order in previous_orders if order["fund_code"] == "000001"
+    ]
+    current_application = json.loads(application.read_bytes()) if application.exists() else None
+    previous_fund = (
+        json.loads(previous_application)["funds"].get("000001") if previous_application else None
+    )
+    current_fund = current_application["funds"].get("000001") if current_application else None
+    assert current_fund == previous_fund
     path.write_bytes(original)
     live.apply_sentiment(method.method_id)
     recovered = orders(live)
     assert len(recovered) == 2
     assert all(order in recovered for order in previous_orders)
-    assert json.loads(application.read_text())["status"] == "applied"
+    assert all(
+        item["status"] == "applied"
+        for item in json.loads(application.read_text())["funds"].values()
+    )
     live.apply_sentiment(method.method_id)
     assert orders(live) == recovered
 
 
-def test_applied_retry_restores_summary_with_damaged_dependency(candidate):
+def test_applied_retry_preserves_results_with_damaged_dependency(candidate):
     live, method, feature_method = candidate
     live.apply_sentiment(method.method_id)
     before = orders(live)
     assert len(before) == 2
-    summary = live.root / "sentiment-latest.json"
-    summary.unlink()
     corrupt(live, feature_method, "csv")
-    live.apply_sentiment(method.method_id)
+    with pytest.raises(ValueError):
+        live.apply_sentiment(method.method_id)
     assert orders(live) == before
-    assert json.loads(summary.read_text())["method_id"] == method.method_id

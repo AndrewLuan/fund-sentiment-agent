@@ -368,6 +368,8 @@ def test_real_sentiment_ledger_dependencies_and_corruption(tmp_path, rig, monkey
     import json
     from pathlib import Path
 
+    from live_proof_fixtures import add_proven_forecast
+
     import fund_research.sentiment as sentiment_module
     from fund_research.context_adjustment import adjusted_probability, read_policy
     from fund_research.models import EvidenceInput, Forecast, ForecastInput
@@ -439,18 +441,9 @@ def test_real_sentiment_ledger_dependencies_and_corruption(tmp_path, rig, monkey
             "support": "directional",
         },
     )
-    prediction = live.ledger.add_forecast(
-        ForecastInput.model_validate(request), snapshot=Path(cycle["snapshot"])
-    )
-    advice = dict(
-        request_id="sentiment:test",
-        fund_code=prediction.fund_code,
-        prediction_id=prediction.prediction_id,
-        execution_date=str(prediction.target_nav_date),
-        deadline=prediction.deadline.isoformat(),
-        probability=prediction.p_up,
-        action="buy",
-    )
+    prediction = add_proven_forecast(live, clock, cycle, ForecastInput.model_validate(request))
+    advice = live._partial_intent(prediction, cycle, live._cycle_strategy_thresholds(cycle))
+    live._freeze_sentiment_advice(cycle, prediction, advice)
     live.paper.record_advice_batch("sentiment", [advice])
     shadow = ShadowStore(tmp_path / "sentiment-shadow.db", lambda: clock[0])
     args = dict(
