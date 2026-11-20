@@ -1556,6 +1556,21 @@ def forward_shadow_paid_research(
     output(result)
 
 
+@app.command("forward-shadow-paid-research-cycle")
+@friendly_errors
+def forward_shadow_paid_research_cycle(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """依次推进到账研究计划、候选模型及未来对照评分。"""
+    from .paid_shadow_research_workflow import run_research_workflow
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = run_research_workflow(session, project_root=ctx.obj["root"])
+    output(result)
+
+
 @app.command("forward-shadow-paid-research-advance")
 @friendly_errors
 def forward_shadow_paid_research_advance(

@@ -86,6 +86,8 @@
 
 运行 `forward-shadow-paid-research-advance` 可发现已有计划：截止前尝试冻结评价，截止后对已冻结评价执行候选选择，并登记选中的非基线模型。已错过截止的计划保留过期状态；单个计划失败时继续处理其他计划。模型仅供后续未来对照，主账户胜率仍独立统计。
 
+完成净值刷新和影子场景推进后，也可运行 `forward-shadow-paid-research-cycle`，依次准备研究计划、推进已有研究、准备未来窗口并复核未来评分。逐阶段检查返回状态，保留等待、部分完成及异常；该入口使用已有本机研究材料，不提交交易订单。
+
 频率基线和隔离折完整时，冻结结果保留每个候选的实际状态；部分候选失败时，评价保持 `partial` 并保存失败原因。后续选择须逐候选核对全部共同验证案例和冻结门槛。频率基线、输入或分折无法核验时，冻结入口返回 `unknown`。
 
 训练截止之后，运行 `forward-shadow-paid-select PLAN_ID EVALUATION_ID`，再用 `forward-shadow-paid-selection SELECTION_ID` 核对冻结的选择。选择为候选且状态可核验时，用 `forward-shadow-paid-model-publish SELECTION_ID CANDIDATE TARGET` 拟合并登记模型；买入 `TARGET` 为 `paid_buy_net_profit`，卖出 `TARGET` 为 `paid_sell_minus_holding_control_net_profit`。`forward-shadow-paid-model MODEL_ID` 只读核对登记和模型字节哈希。选择为 `baseline` 时继续使用基线；候选登记结果用于后续影子预测与未来对照，主账户策略按独立验证结果决定。

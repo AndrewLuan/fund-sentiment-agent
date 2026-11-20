@@ -1,0 +1,53 @@
+# 功能概述：按日推进已授权的到账影子研究与未来评价准备。
+# 代码库关系：组合已有计划、研究、未来计划和评分入口；账户订单由其他入口推进。
+# 输入输出与副作用：逐阶段调用本机研究入口并返回状态；单阶段异常不遮盖其他结果。
+
+from . import (
+    paid_shadow_future_daily,
+    paid_shadow_future_defaults,
+    paid_shadow_plan_defaults,
+    paid_shadow_research_daily,
+)
+
+
+def run_research_workflow(session, *, project_root):
+    """顺序推进研究与未来评价，分别保留等待、异常和完成状态。"""
+    stages = []
+
+    def run(name, callback):
+        try:
+            result = callback()
+            if not isinstance(result, dict) or not isinstance(result.get("status"), str):
+                raise ValueError("stage result unavailable")
+        except Exception as exc:
+            result = {
+                "status": "unknown",
+                "reason": "stage_unavailable",
+                "detail": f"{type(exc).__name__}: {exc}",
+            }
+        stages.append({"stage": name, "result": result})
+
+    def prepare():
+        defaults, selection_policy = paid_shadow_plan_defaults.load_defaults(project_root)
+        return paid_shadow_plan_defaults.prepare_default_plans(
+            session, defaults=defaults, selection_policy=selection_policy
+        )
+
+    run("research_plan", prepare)
+    run("research_advance", lambda: paid_shadow_research_daily.advance_research(session))
+    run("future_plan", lambda: paid_shadow_future_defaults.prepare_future_plans(session))
+    run("future_score", lambda: paid_shadow_future_daily.score_registered(session))
+    statuses = [item["result"]["status"] for item in stages]
+    return {
+        "status": "partial"
+        if any(
+            status not in {"observed", "ready", "locally_recorded", "waiting"}
+            for status in statuses
+        )
+        else "waiting"
+        if "waiting" in statuses
+        else "observed",
+        "stages": stages,
+        "main_account_win_rate": "excluded",
+        "formal_model_authorization": False,
+    }
