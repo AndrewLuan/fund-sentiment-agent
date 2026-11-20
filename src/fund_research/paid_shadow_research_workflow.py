@@ -11,6 +11,7 @@ from . import (
     paid_shadow_future_defaults,
     paid_shadow_plan_defaults,
     paid_shadow_research_daily,
+    shadow_counterfactual_rearchive,
     workflow_alert_refresh,
 )
 
@@ -70,6 +71,7 @@ def run_research_workflow(session, *, project_root):
     run(
         "adoption_prepare_accounts", lambda: paid_shadow_adoption_prepare.prepare(session, assessed)
     )
+    run("historical_rearchive", lambda: shadow_counterfactual_rearchive.rearchive_stale(session))
     statuses = [item["result"]["status"] for item in stages]
     return {
         "status": "partial"

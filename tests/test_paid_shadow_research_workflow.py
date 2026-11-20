@@ -56,6 +56,11 @@ def test_research_workflow_continues_after_plan_error(monkeypatch, tmp_path):
         "score_registered",
         lambda value: calls.append(("score", value)) or {"status": "observed"},
     )
+    monkeypatch.setattr(
+        workflow.shadow_counterfactual_rearchive,
+        "rearchive_stale",
+        lambda value: calls.append(("rearchive", value)) or {"status": "observed"},
+    )
     result = workflow.run_research_workflow(session, project_root=tmp_path)
     assert calls == [
         ("signal", session),
@@ -66,6 +71,7 @@ def test_research_workflow_continues_after_plan_error(monkeypatch, tmp_path):
         ("research", session),
         ("prepare", session),
         ("score", session),
+        ("rearchive", session),
     ]
     assert result["status"] == "partial"
     assert (
