@@ -37,6 +37,8 @@ def _source():
             "paid_shadow_adoption_fallback.py",
             "paid_shadow_adoption_scope.py",
             "paid_shadow_adoption_cycle.py",
+            "paid_shadow_adoption_runner.py",
+            "paid_shadow_research_workflow.py",
             "provisional_paired_daily.py",
             "provisional_paired_refresh.py",
             "provisional_paired_store.py",

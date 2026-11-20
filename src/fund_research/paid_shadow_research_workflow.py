@@ -1,10 +1,11 @@
 # 功能概述：按日推进已授权的到账影子研究与未来评价准备。
 # 主要职责：run_research_workflow 按顺序准备研究、登记未来信号并评分，逐阶段保存状态。
-# 代码库关系：组合已有计划、研究、未来信号、采用政策和评分入口；账户订单由其他入口推进。
+# 代码库关系：组合已有计划、研究、未来信号、采用政策、独立配对账户和评分入口。
 # 输入输出与副作用：逐阶段调用本机研究入口并返回状态；单阶段异常不遮盖其他结果。
 
 from . import (
     paid_shadow_adoption_daily,
+    paid_shadow_adoption_runner,
     paid_shadow_future_daily,
     paid_shadow_future_defaults,
     paid_shadow_plan_defaults,
@@ -42,6 +43,8 @@ def run_research_workflow(session, *, project_root):
 
     # 已登记窗口的信号有预测截止时间，应先于可能耗时的训练和计划准备。
     run("future_signal", lambda: paid_shadow_future_daily.advance_signals(session))
+    run("adoption_accounts", lambda: paid_shadow_adoption_runner.advance_registered(session))
+    run("adoption_refresh", lambda: paid_shadow_adoption_runner.refresh_latest(session))
     run("future_plan", lambda: paid_shadow_future_defaults.prepare_future_plans(session))
     run("adoption_plan", prepare_adoption)
     run("research_plan", prepare)

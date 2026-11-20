@@ -35,6 +35,16 @@ def test_research_workflow_continues_after_plan_error(monkeypatch, tmp_path):
         lambda value: calls.append(("signal", value)) or {"status": "observed"},
     )
     monkeypatch.setattr(
+        workflow.paid_shadow_adoption_runner,
+        "advance_registered",
+        lambda value: calls.append(("accounts", value)) or {"status": "observed"},
+    )
+    monkeypatch.setattr(
+        workflow.paid_shadow_adoption_runner,
+        "refresh_latest",
+        lambda value: calls.append(("refresh", value)) or {"status": "observed"},
+    )
+    monkeypatch.setattr(
         workflow.paid_shadow_future_daily,
         "score_registered",
         lambda value: calls.append(("score", value)) or {"status": "observed"},
@@ -42,6 +52,8 @@ def test_research_workflow_continues_after_plan_error(monkeypatch, tmp_path):
     result = workflow.run_research_workflow(session, project_root=tmp_path)
     assert calls == [
         ("signal", session),
+        ("accounts", session),
+        ("refresh", session),
         ("prepare", session),
         ("research", session),
         ("prepare", session),
