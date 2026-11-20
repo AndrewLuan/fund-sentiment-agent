@@ -5,20 +5,18 @@
 # 写后观察、独立时间、跨进程持久性和非协作写入的认证范围按返回字段披露。
 
 import sqlite3
-from datetime import date
-from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 from . import local_event_proofs as proofs
 from . import paid_shadow_adoption_action as actions
 from . import paid_shadow_adoption_carrier as carriers
 from . import paid_shadow_adoption_carrier_plan as plans
+from . import paid_shadow_adoption_fallback as fallback
+from . import paid_shadow_adoption_scope as scope
 from . import paid_shadow_adoption_transaction as transaction
-from . import paired_action_rules
 from . import paired_portfolio_protocol as directories
 from . import provisional_paired_daily as daily
 from .models import Forecast
-from .paper import FundRules, _instant, _offset, _session
+from .paper import _instant
 
 
 def _result(status, **values):
@@ -36,6 +34,8 @@ def _result(status, **values):
 def _dependencies(session, binding_id, action_id):
     carrier = carriers.read_carrier(session, binding_id)
     action = actions.read_action(session, action_id, historical=True)
+    if action.get("status") == "waiting":
+        action = fallback.read_action(session, action_id, historical=True)
     if carrier.get("status") != "locally_recorded" or action.get("status") != "locally_recorded":
         raise ValueError("carrier_or_action_unavailable")
     bound = carrier["event"]["identity"]
@@ -47,7 +47,12 @@ def _dependencies(session, binding_id, action_id):
         raise ValueError("carrier_plan_unavailable")
     identity = action["event"]["identity"]
     original = identity["baseline_action"]
-    if carrier["archives_by_action"].get(original) != identity["assessment_id"]:
+    if identity.get("kind") == "baseline_fallback_v1":
+        if identity["binding_id"] != binding_id or (
+            original != "hold" and carrier["archives_by_action"].get(original) is not None
+        ):
+            raise ValueError("fallback_not_bound_to_carrier")
+    elif carrier["archives_by_action"].get(original) != identity["assessment_id"]:
         raise ValueError("action_assessment_not_bound_to_carrier")
     policy = plan["event"]["identity"]["dependencies"]["carrier"]["protocol"]
     matches = [
@@ -58,38 +63,14 @@ def _dependencies(session, binding_id, action_id):
     if len(matches) != 1:
         raise ValueError("prediction_unavailable_or_ambiguous")
     forecast = Forecast.model_validate(matches[0])
-    start = _instant(policy["start_at"])
-    decision = _instant(identity["decision"]["observed_at"])
-    deadline = _instant(forecast.deadline)
-    fund = policy["funds"][forecast.fund_code]
-    rules = FundRules.model_validate(fund["rules"])
-    zone = ZoneInfo(policy.get("timezone", "Asia/Shanghai"))
-    if (
-        forecast.method_id != policy["nav_method_id"]
-        or forecast.fund_code != identity["fund_code"]
-        or forecast.target_nav_date.isoformat() != identity["target_date"]
-        or forecast.target_nav_date > date.fromisoformat(policy["end_date"])
-        or Decimal(str(forecast.p_up)) != Decimal(identity["nav_p_up"])
-        or _instant(forecast.deadline) != _instant(identity["decision"]["deadline"])
-        or _instant(forecast.information_cutoff) < start
-        or not _instant(forecast.information_cutoff)
-        <= _instant(forecast.issued_at)
-        <= decision
-        < deadline
-        or not _session(forecast.base_nav_date, rules)
-        or _offset(forecast.base_nav_date, 1, rules) != forecast.target_nav_date
-        or _offset(decision.astimezone(zone).date(), 1, rules) != forecast.target_nav_date
-        or _offset(deadline.astimezone(zone).date(), 1, rules) != forecast.target_nav_date
-        or paired_action_rules.nav_intent(
-            forecast.p_up,
-            buy_threshold=policy["buy_threshold"],
-            sell_threshold=policy["sell_threshold"],
-        )
-        != original
-        or forecast.mode != "forward"
-        or forecast.late
-    ):
-        raise ValueError("prediction_carrier_scope_mismatch")
+    scope.match_action(forecast, identity)
+    scope.validate_forecast(
+        policy,
+        forecast,
+        decision_at=identity["decision"]["observed_at"],
+        deadline=identity["decision"]["deadline"],
+        baseline=original,
+    )
     now = _instant(session.clock())
     events, _, finals = proofs._records(session.ledger, now, *carriers._EVENTS)
     event = carrier["event"]

@@ -1755,6 +1755,24 @@ def forward_shadow_paid_adoption_execute(
     output(result)
 
 
+@app.command("forward-shadow-paid-adoption-fallback-freeze")
+@friendly_errors
+def forward_shadow_paid_adoption_fallback_freeze(
+    ctx: typer.Context,
+    binding_id: str,
+    prediction_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """为未选择归档的方向或持有建议固定基线回退动作。"""
+    from .paid_shadow_adoption_fallback import freeze_action
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = freeze_action(session, binding_id, prediction_id)
+    output(result)
+
+
 @app.command("forward-shadow-paid-plan-prepare")
 @friendly_errors
 def forward_shadow_paid_plan_prepare(

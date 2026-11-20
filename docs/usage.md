@@ -1458,7 +1458,10 @@ fund-research forward-shadow-paid-adoption-carrier-plan CARRIER_ID --buy-archive
 fund-research forward-shadow-paid-adoption-carrier-bind PLAN_ID
 fund-research forward-shadow-paid-adoption-carrier-read BINDING_ID
 fund-research forward-shadow-paid-adoption-action-freeze ARCHIVE_ID SIGNAL_ID
+fund-research forward-shadow-paid-adoption-fallback-freeze BINDING_ID PREDICTION_ID
 fund-research forward-shadow-paid-adoption-execute BINDING_ID ACTION_ID
 ```
 
-计划至少选择一个方向的归档；当前执行入口处理已选方向中基线为买入或卖出的信号，保留或执行相同方向的候选动作。尚未选择归档的方向以及基线持有不经此入口执行。`execute` 在截止前核验账户、归档、预测和冻结动作，并在独立 SQLite 事务内提交两臂；重复调用先读取已有回执。结果为 `unknown` 且 `transaction_may_have_committed` 为 `true` 时，保留原身份重试以核对回执。该路径用于独立研究，主账户和用户要求的已结清交易胜率由既有主账户入口维护。这里提供显式操作入口，日常自动编排与真实运行验证仍待完成。
+计划至少选择一个方向的归档。已选方向的买卖信号使用 `action-freeze`，候选动作可以保持原方向或持有；未选方向和基线持有使用 `fallback-freeze`，两臂保留相同基线动作。`execute` 在截止前核验账户、预测和冻结动作，并在独立 SQLite 事务内提交两臂；重复调用先读取已有回执。结果为 `unknown` 且 `transaction_may_have_committed` 为 `true` 时，保留原身份重试以核对回执。该路径用于独立研究，主账户和用户要求的已结清交易胜率由既有主账户入口维护。这里提供显式操作入口，日常自动编排与真实运行验证仍待完成。
+
+账户绑定包含执行代码指纹；相关代码变更后，旧绑定的复核返回 `unknown`。保留旧账户及原始记录供后续核对，并为新窗口事前登记新的绑定。

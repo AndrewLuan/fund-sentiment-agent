@@ -10,6 +10,7 @@ from fund_research import paid_shadow_adoption_action as actions
 from fund_research import paid_shadow_adoption_carrier as carrier
 from fund_research import paid_shadow_adoption_carrier_plan as plans
 from fund_research import paid_shadow_adoption_executor as executor
+from fund_research import paid_shadow_adoption_fallback as fallback
 
 
 def test_execution_commands_route_arguments_and_session_modes(monkeypatch):
@@ -52,6 +53,14 @@ def test_execution_commands_route_arguments_and_session_modes(monkeypatch):
         "apply_action",
         lambda s, binding, action: {"status": "observed", "args": [s is session, binding, action]},
     )
+    monkeypatch.setattr(
+        fallback,
+        "freeze_action",
+        lambda s, binding, prediction: {
+            "status": "observed",
+            "args": [s is session, binding, prediction],
+        },
+    )
     commands = [
         (
             ["forward-shadow-paid-adoption-carrier-plan", "carrier", "--buy-archive", "buy"],
@@ -76,6 +85,11 @@ def test_execution_commands_route_arguments_and_session_modes(monkeypatch):
         (
             ["forward-shadow-paid-adoption-execute", "binding", "action"],
             [True, "binding", "action"],
+            {"paper_write_lock": True},
+        ),
+        (
+            ["forward-shadow-paid-adoption-fallback-freeze", "binding", "prediction"],
+            [True, "binding", "prediction"],
             {"paper_write_lock": True},
         ),
     ]

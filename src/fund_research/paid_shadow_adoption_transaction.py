@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from . import paid_shadow_adoption_action as actions
+from . import paid_shadow_adoption_fallback as fallback
 from . import paired_portfolio_protocol as directories
 from . import provisional_paired_daily as daily
 from . import provisional_paired_store as paired
@@ -54,8 +55,12 @@ def _validate_action(verified_action):
         )
     ):
         raise ValueError("action event identity invalid")
-    actions._validate_identity(event["identity"])
-    if event["identity"]["source_hashes"] != actions._source():
+    module = fallback if event["identity"].get("kind") == "baseline_fallback_v1" else actions
+    if module is fallback:
+        fallback.validate_identity(event["identity"])
+    else:
+        actions._validate_identity(event["identity"])
+    if event["identity"]["source_hashes"] != module._source():
         raise ValueError("action source changed")
     return event
 
@@ -157,7 +162,9 @@ def apply_pair_tx(db, *, paired_path, clock, verified_action, carrier_identity_s
         "nav_p_up": float(identity["nav_p_up"]),
         "baseline_action": identity["baseline_action"],
         "candidate_action": identity["candidate_action"],
-        "candidate_reason": "paid_model_gate",
+        "candidate_reason": "baseline_fallback"
+        if identity.get("kind") == "baseline_fallback_v1"
+        else "paid_model_gate",
     }
     store = object.__new__(PaperStore)
     store.path, store.clock = str(path.resolve()), clock
