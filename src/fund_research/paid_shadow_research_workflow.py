@@ -63,8 +63,11 @@ def run_research_workflow(session, *, project_root):
             return {**result, "status": "waiting"}
         return result
 
-    # 已登记窗口的信号有预测截止时间，应先于可能耗时的训练和计划准备。
-    run("future_signal", lambda: paid_shadow_future_daily.advance_signals(session))
+    # 先处理已有绑定中的紧急信号，再绑定截止前的建议。
+    run(
+        "future_signal_urgent",
+        lambda: paid_shadow_future_daily.advance_signals(session, urgent_only=True),
+    )
     run(
         "shadow_binding_urgent",
         lambda: summarize_items(
@@ -109,7 +112,7 @@ def run_research_workflow(session, *, project_root):
         "adoption_prepare_accounts", lambda: paid_shadow_adoption_prepare.prepare(session, assessed)
     )
     run("historical_rearchive", lambda: shadow_counterfactual_rearchive.rearchive_stale(session))
-    superseded = {"future_signal", "future_signal_after_urgent_binding"}
+    superseded = {"future_signal_urgent", "future_signal_after_urgent_binding"}
     final_binding = next(item["result"] for item in stages if item["stage"] == "shadow_binding")
     statuses = [
         item["result"]["status"]

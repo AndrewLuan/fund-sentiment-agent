@@ -32,7 +32,7 @@ def test_research_workflow_continues_after_plan_error(monkeypatch, tmp_path):
     monkeypatch.setattr(
         workflow.paid_shadow_future_daily,
         "advance_signals",
-        lambda value: calls.append(("signal", value)) or {"status": "observed"},
+        lambda value, **_: calls.append(("signal", value)) or {"status": "observed"},
     )
     monkeypatch.setattr(
         workflow.shadow_v3_orchestration,
@@ -117,12 +117,12 @@ def test_new_horizon_binding_is_seen_by_second_signal_pass(monkeypatch, tmp_path
     monkeypatch.setattr(
         workflow.paid_shadow_future_daily,
         "advance_signals",
-        lambda _: passes.append(list(binding)) or {"status": "observed"},
+        lambda _, **__: passes.append(list(binding)) or {"status": "observed"},
     )
     result = workflow.run_research_workflow(session, project_root=tmp_path)
     assert passes == [[], ["binding"], ["binding", "binding"]]
     assert [stage["stage"] for stage in result["stages"][:6]] == [
-        "future_signal",
+        "future_signal_urgent",
         "shadow_binding_urgent",
         "future_signal_after_urgent_binding",
         "v3_shadow_recover",
@@ -162,9 +162,9 @@ def test_submitted_horizon_exit_remains_waiting(monkeypatch, tmp_path):
 
 
 def test_signal_retry_replaces_earlier_partial_in_final_status(monkeypatch, tmp_path):
-    states = iter([{"status": "partial"}, {"status": "partial"}, {"status": "observed"}])
+    states = iter([{"status": "observed"}, {"status": "partial"}, {"status": "observed"}])
     monkeypatch.setattr(
-        workflow.paid_shadow_future_daily, "advance_signals", lambda _: next(states)
+        workflow.paid_shadow_future_daily, "advance_signals", lambda _, **__: next(states)
     )
     for module, name in [
         (workflow.shadow_v3_orchestration, "scan_actions"),
@@ -201,7 +201,14 @@ def test_signal_retry_replaces_earlier_partial_in_final_status(monkeypatch, tmp_
     )
     result = workflow.run_research_workflow(object(), project_root=tmp_path)
     assert result["status"] == "observed"
-    assert result["stages"][0]["result"]["status"] == "partial"
+    assert (
+        next(
+            stage
+            for stage in result["stages"]
+            if stage["stage"] == "future_signal_after_urgent_binding"
+        )["result"]["status"]
+        == "partial"
+    )
 
 
 def test_research_workflow_cli_uses_existing_accounts(monkeypatch):
@@ -243,7 +250,11 @@ def test_research_workflow_uses_registered_ledger_plans(rig, monkeypatch):
     research = next(x["result"] for x in result["stages"] if x["stage"] == "research_advance")
     assert len(research["plans"]) == 2
     assert any(row["status"] == "locally_recorded" for row in research["plans"])
-    signal = result["stages"][0]["result"]
+    signal = next(
+        row["result"]
+        for row in result["stages"]
+        if row["stage"] == "future_signal_after_urgent_binding"
+    )
     assert signal["status"] == "observed" and signal["plans"] == []
 
 
