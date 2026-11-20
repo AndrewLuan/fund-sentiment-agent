@@ -1460,8 +1460,11 @@ fund-research forward-shadow-paid-adoption-carrier-read BINDING_ID
 fund-research forward-shadow-paid-adoption-action-freeze ARCHIVE_ID SIGNAL_ID
 fund-research forward-shadow-paid-adoption-fallback-freeze BINDING_ID PREDICTION_ID
 fund-research forward-shadow-paid-adoption-execute BINDING_ID ACTION_ID
+fund-research forward-shadow-paid-adoption-advance BINDING_ID
 ```
 
 计划至少选择一个方向的归档。已选方向的买卖信号使用 `action-freeze`，候选动作可以保持原方向或持有；未选方向和基线持有使用 `fallback-freeze`，两臂保留相同基线动作。`execute` 在截止前核验账户、预测和冻结动作，并在独立 SQLite 事务内提交两臂；重复调用先读取已有回执。结果为 `unknown` 且 `transaction_may_have_committed` 为 `true` 时，保留原身份重试以核对回执。该路径用于独立研究，主账户和用户要求的已结清交易胜率由既有主账户入口维护。这里提供显式操作入口，日常自动编排与真实运行验证仍待完成。
 
 账户绑定包含执行代码指纹；相关代码变更后，旧绑定的复核返回 `unknown`。保留旧账户及原始记录供后续核对，并为新窗口事前登记新的绑定。
+
+`advance` 使用指定绑定扫描当前截止前的预测，并逐基金执行已验证的匹配信号或基线回退。相同基金和目标日出现多个预测时，该项标为冲突；缺少已选方向信号时保持等待。结果逐项包含执行或等待状态。入口需要运行会话调用，现有日程的启用状态保持原样。

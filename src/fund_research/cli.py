@@ -1773,6 +1773,21 @@ def forward_shadow_paid_adoption_fallback_freeze(
     output(result)
 
 
+@app.command("forward-shadow-paid-adoption-advance")
+@friendly_errors
+def forward_shadow_paid_adoption_advance(
+    ctx: typer.Context, binding_id: str, live_config: Path = Path("config/forward.json")
+):
+    """为指定独立账户推进当前预测的配对模拟动作。"""
+    from .paid_shadow_adoption_cycle import advance
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = advance(session, binding_id)
+    output(result)
+
+
 @app.command("forward-shadow-paid-plan-prepare")
 @friendly_errors
 def forward_shadow_paid_plan_prepare(
