@@ -26,7 +26,7 @@ def _result(status, **values):
     }
 
 
-def assess_policy(session, policy_id):
+def assess_policy(session, policy_id, *, include_evaluation=False):
     """在未来窗口结束后重验政策及到账覆盖，比较候选和原建议。"""
     try:
         with session.lock, session.ledger.lock:
@@ -157,6 +157,7 @@ def assess_policy(session, policy_id):
                 absence_authentication=view["absence_authentication"],
                 corporate_action_coverage=result["corporate_action_coverage"],
                 observed_at=result["observed_at"],
+                **({"evaluation_snapshot": result} if include_evaluation else {}),
             )
     except (
         OSError,

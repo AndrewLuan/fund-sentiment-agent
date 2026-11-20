@@ -1,8 +1,9 @@
 # 功能概述：生成到账影子采用研究的可复核案例投影。
-# 主要职责：project_assessment 对齐评价覆盖、逐例结果和动作比较，输出规范哈希。
+# 主要职责：project_assessment 对齐评价覆盖、逐例结果和动作比较，输出规范哈希；
+# capture_current_assessment 在项目锁内用同一次评价结果生成投影。
 # 代码库关系：输入来自 paid_shadow_future_evaluation 与 paid_shadow_adoption_assessment；
 # 复用 paired_portfolio_protocol 的规范摘要，供后续评价存证与重验使用。
-# 输入输出与副作用：纯计算，不读取账本；调用方须在同一受控快照中取得输入并核验来源。
+# 输入输出与副作用：投影为纯计算；采集入口复用到账复核，可能归档本地观察。
 
 from copy import deepcopy
 from decimal import Decimal
@@ -77,3 +78,16 @@ def project_assessment(evaluation, assessment):
         "outcome": assessment["outcome"],
     }
     return {"projection": projection, "projection_sha256": _digest(projection)}
+
+
+def capture_current_assessment(session, policy_id):
+    """在现有项目锁内，使用同一次评价结果建立证据投影。"""
+    from . import paid_shadow_adoption_assessment as assessment
+
+    with session.lock, session.ledger.lock:
+        result = assessment.assess_policy(session, policy_id, include_evaluation=True)
+        if result.get("status") != "observed":
+            return {"status": result.get("status", "unknown"), "assessment": result}
+        evidence = result.pop("evaluation_snapshot")
+        projection = project_assessment(evidence, result)
+        return {"status": "observed", "assessment": result, **projection}
