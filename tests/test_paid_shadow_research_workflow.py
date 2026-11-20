@@ -31,11 +31,18 @@ def test_research_workflow_continues_after_plan_error(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         workflow.paid_shadow_future_daily,
+        "advance_signals",
+        lambda value: calls.append(("signal", value)) or {"status": "observed"},
+    )
+    monkeypatch.setattr(
+        workflow.paid_shadow_future_daily,
         "score_registered",
         lambda value: calls.append(("score", value)) or {"status": "observed"},
     )
     result = workflow.run_research_workflow(session, project_root=tmp_path)
-    assert calls == [("research", session), ("prepare", session), ("score", session)]
+    assert calls == [
+        ("research", session), ("prepare", session), ("signal", session), ("score", session)
+    ]
     assert result["status"] == "partial"
     assert result["stages"][0]["result"]["reason"] == "stage_unavailable"
     assert result["main_account_win_rate"] == "excluded"
@@ -80,3 +87,5 @@ def test_research_workflow_uses_registered_ledger_plans(rig, monkeypatch):
     research = result["stages"][1]["result"]
     assert len(research["plans"]) == 2
     assert any(row["status"] == "locally_recorded" for row in research["plans"])
+    signal = result["stages"][3]["result"]
+    assert signal["status"] == "observed" and signal["plans"] == []
