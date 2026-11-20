@@ -39,6 +39,7 @@ def _result(status, **values):
         "independent_time_authentication": "unknown",
         "cross_process_completion_authentication": "unknown",
         "noncooperative_write_authentication": "unknown",
+        "loaded_runtime_equivalence": "unknown",
     }
 
 
