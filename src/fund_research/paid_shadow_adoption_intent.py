@@ -29,7 +29,7 @@ def _horizon_terms(plan_result):
     return {key: value for key, value in policy.items() if key not in {"start_at", "end_date"}}
 
 
-def propose_intent(session, *, assessment_id, signal_id):
+def propose_intent(session, *, assessment_id, signal_id, historical=False, include_evidence=False):
     """对实际后续信号输出候选动作；未知、逾期和身份不符保留原因。"""
     common = {
         "scope": "independent_simulation_proposal",
@@ -93,11 +93,12 @@ def propose_intent(session, *, assessment_id, signal_id):
             ):
                 raise ValueError("future_signal_scope_or_time_mismatch")
             deadline = _instant(signal_identity["decision"]["deadline"])
-            if _instant(session.clock()) >= deadline:
+            if _instant(session.clock()) >= deadline and not historical:
                 return {**common, "status": "expired", "reason": "signal_deadline_passed"}
             probability = comparison._decimal(payload["model_probability"])
+            nav_probability = comparison._decimal(payload["features"]["p_up"])
             threshold = comparison._decimal(rules.threshold)
-            if not 0 <= probability <= 1:
+            if not 0 <= probability <= 1 or not 0 <= nav_probability <= 1:
                 raise ValueError("signal_probability_invalid")
             return {
                 **common,
@@ -112,8 +113,20 @@ def propose_intent(session, *, assessment_id, signal_id):
                 "original_action": spec.action,
                 "candidate_action": spec.action if probability >= threshold else "hold",
                 "probability": str(probability),
+                "nav_p_up": str(nav_probability),
                 "threshold": str(threshold),
                 "deadline": deadline.isoformat(),
+                **(
+                    {
+                        "evidence": {
+                            "assessment": event,
+                            "policy": policy["event"],
+                            "signal": signal["event"],
+                        }
+                    }
+                    if include_evidence
+                    else {}
+                ),
             }
     except (
         OSError,

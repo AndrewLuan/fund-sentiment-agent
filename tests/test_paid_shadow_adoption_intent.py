@@ -81,6 +81,7 @@ def rig(monkeypatch, action):
                     "prediction_id": "prediction",
                     "information_cutoff": "2026-01-05T12:30:00Z",
                     "model_probability": 0.4,
+                    "features": {"p_up": 0.7},
                 },
             }
         }
@@ -156,3 +157,7 @@ def test_rejects_mismatched_model_unobserved_prior_and_expired_signal(monkeypatc
         intent.propose_intent(session, assessment_id="assessment", signal_id="signal")["status"]
         == "expired"
     )
+    historical = intent.propose_intent(
+        session, assessment_id="assessment", signal_id="signal", historical=True
+    )
+    assert historical["status"] == "proposed" and historical["order_authorized"] is False
