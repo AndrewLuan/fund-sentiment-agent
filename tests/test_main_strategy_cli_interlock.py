@@ -9,6 +9,7 @@ import pytest
 from filelock import FileLock, Timeout
 from test_main_strategy_atomic_executor import legacy_intent
 
+from fund_research import main_strategy_atomic_guard as guard
 from fund_research import main_strategy_cli_interlock as interlock
 from fund_research import main_strategy_rolling_action as rolling
 from fund_research.paper import PaperStore
@@ -100,6 +101,28 @@ def test_absent_v3_action_keeps_legacy_route_open(configured, monkeypatch):
         interlock.require_legacy_cli_clear(
             scenario.session, target_date="2026-11-04", fund_codes=["001"]
         )
+
+
+@pytest.mark.parametrize("state", ["pending", "active", "uncertain"])
+def test_existing_target_claim_blocks_legacy_before_action_or_receipt(
+    configured, monkeypatch, state
+):
+    scenario, _ = configured
+    session = scenario.session
+    monkeypatch.setattr(rolling, "_records", lambda *_: ({}, {}, {}))
+    with closing(session.paper._connect()) as db:
+        db.execute(guard._DDL)
+        db.execute(
+            "INSERT INTO main_strategy_atomic_claims_v1 VALUES (?, ?, ?, ?, ?, ?)",
+            ("sentiment", "2026-11-04", "a" * 64, "b" * 64, state, session.clock().isoformat()),
+        )
+        db.commit()
+    with session.lock:
+        with pytest.raises(ValueError, match="future strategy claim blocks legacy write"):
+            interlock.require_legacy_cli_clear(
+                session, target_date="2026-11-04", fund_codes=["001"]
+            )
+        interlock.require_legacy_cli_clear(session, target_date="2026-11-05", fund_codes=["001"])
 
 
 def test_prior_same_fund_order_can_settle_after_future_action_is_frozen(scenario, tmp_path):

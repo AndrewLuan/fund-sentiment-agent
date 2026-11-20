@@ -8,6 +8,7 @@ from datetime import date
 
 from . import forward_cycle_registry as cycles
 from . import main_strategy_atomic_executor as executor
+from . import main_strategy_atomic_guard as guard
 from . import main_strategy_lock_state as locks
 from . import main_strategy_policy as legacy
 from . import main_strategy_rolling_action as rolling
@@ -39,6 +40,12 @@ def require_legacy_cli_clear(session, *, target_date, fund_codes):
             db.execute("BEGIN")
             try:
                 legacy._connection_identity(db, path, info)
+                guard.inspect_legacy_write_tx(
+                    db,
+                    account_id="sentiment",
+                    target_date=target_date,
+                    observed_at=now,
+                )
                 if executor._table(db, create=False):
                     rows = db.execute(
                         "SELECT action_id, fund_code FROM main.main_strategy_atomic_executions_v1 "
