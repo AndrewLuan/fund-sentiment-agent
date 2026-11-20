@@ -70,6 +70,11 @@ def prepare_future_plans(session):
                             **result,
                             "plan_id": active[0]["record_id"],
                             "created": False,
+                            "configuration_changed": (
+                                active_spec.horizon_protocol_id != horizon["protocol_id"]
+                                or active_spec.forecast_start_time
+                                != time.fromisoformat(session.settings.forecast_time)
+                            ),
                         }
                     )
                     continue

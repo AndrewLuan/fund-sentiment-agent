@@ -128,6 +128,11 @@ def test_existing_window_is_reused_without_registering_new_one(monkeypatch):
     result = defaults.prepare_future_plans(session)
     assert result["plans"][0]["plan_id"] == "existing"
     assert result["plans"][0]["created"] is False
+    assert result["plans"][0]["configuration_changed"] is False
+    session.settings.forecast_time = "21:00"
+    changed = defaults.prepare_future_plans(session)
+    assert changed["plans"][0]["plan_id"] == "existing"
+    assert changed["plans"][0]["configuration_changed"] is True
 
 
 def test_prepare_cli_exposes_status(monkeypatch):

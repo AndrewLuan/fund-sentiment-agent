@@ -98,7 +98,7 @@
 
 净值刷新与影子场景推进后，运行 `forward-shadow-paid-future-score-all` 逐计划复核到账案例，保存输出和实际调用时间。未到账或没有非零配对案例的计划保持等待；单个计划核验失败时继续报告其他计划。
 
-已有模型后可运行 `forward-shadow-paid-future-prepare`，按当前基金名单、下次预测时间及已登记期限协议准备未来窗口。已有窗口继续沿用原计划；模型或窗口身份无法核验时保留未知状态。
+已有模型后可运行 `forward-shadow-paid-future-prepare`，按当前基金名单、下次预测时间及已登记期限协议准备未来窗口。已有窗口继续沿用原计划；预测时间或期限协议变化时返回 `configuration_changed`，模型或窗口身份无法核验时保留未知状态。
 
 影子案例分别运行 `.venv/bin/fund-research forward-shadow-research --action buy --horizon 1 --live-config config/forward.json` 和对应 `--action sell`，按下一个基金开放日分别评价；输出及调用时间保存至当日研究目录。样本不足时继续积累，候选结果用于未来验证。
 
