@@ -2,6 +2,7 @@
 
 import json
 from contextlib import nullcontext
+from types import SimpleNamespace
 
 from typer.testing import CliRunner
 
@@ -12,6 +13,7 @@ from fund_research import paid_shadow_adoption_carrier_plan as plans
 from fund_research import paid_shadow_adoption_cycle as cycle
 from fund_research import paid_shadow_adoption_executor as executor
 from fund_research import paid_shadow_adoption_fallback as fallback
+from fund_research import provisional_paired_refresh as refresh
 
 
 def test_execution_commands_route_arguments_and_session_modes(monkeypatch):
@@ -107,3 +109,19 @@ def test_execution_commands_route_arguments_and_session_modes(monkeypatch):
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout)["args"] == expected
         assert calls.pop() == (["frequency", "sentiment"], mode)
+
+
+def test_refresh_uses_existing_batch(monkeypatch, tmp_path):
+    session = SimpleNamespace(root=tmp_path)
+    monkeypatch.setattr(
+        cli, "_existing_research_session", lambda *_args, **_kwargs: nullcontext(session)
+    )
+    monkeypatch.setattr(cli, "read_json", lambda path: {"refresh_batch": {"batch_id": "existing"}})
+    monkeypatch.setattr(
+        refresh,
+        "refresh_adoption_paired",
+        lambda s, binding, batch: {"status": "observed", "args": [s is session, binding, batch]},
+    )
+    result = CliRunner().invoke(cli.app, ["forward-shadow-paid-adoption-refresh", "binding"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["args"] == [True, "binding", {"batch_id": "existing"}]

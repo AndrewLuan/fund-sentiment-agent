@@ -7,6 +7,7 @@ import sqlite3
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from test_paid_shadow_adoption_carrier_plan import rig
 
@@ -14,6 +15,8 @@ from fund_research import paid_shadow_adoption_action as actions
 from fund_research import paid_shadow_adoption_carrier as carrier
 from fund_research import paid_shadow_adoption_carrier_plan as plans
 from fund_research import paid_shadow_adoption_transaction as transaction
+from fund_research import provisional_paired_refresh as refresh
+from fund_research import provisional_paired_store as paired
 
 
 def prepared(tmp_path, monkeypatch):
@@ -132,3 +135,34 @@ def test_binding_remains_valid_after_actual_paired_advice(tmp_path, monkeypatch)
         assert result["status"] == "staged"
         db.commit()
     assert carrier.read_carrier(session, bound["binding_id"])["status"] == "locally_recorded"
+
+
+def test_settlement_reads_original_binding_after_source_and_config_change(tmp_path, monkeypatch):
+    session, _, plan_id = prepared(tmp_path, monkeypatch)
+    bound = carrier.initialize(session, plan_id)
+    assert bound["status"] == "locally_recorded", bound
+    monkeypatch.setattr(carrier, "_source", lambda: {"changed": "source"})
+    monkeypatch.setattr(carrier.plans, "read_plan", lambda *_: {"status": "unknown"})
+    session.settings = SimpleNamespace(enabled=False)
+    assert carrier.read_carrier(session, bound["binding_id"])["status"] == "unknown"
+    historical = carrier.read_carrier_for_settlement(session, bound["binding_id"])
+    assert historical["status"] == "locally_recorded", historical
+    assert historical["carrier_identity_sha256"] == bound["carrier_identity_sha256"]
+    assert historical["carrier_protocol_id"] == "a" * 64
+    with sqlite3.connect(bound["account_path"], isolation_level=None) as db:
+        db.execute("BEGIN IMMEDIATE")
+        view = paired._inspect_db(db, now=session.clock())
+        refresh._verified_binding(
+            session, bound["account_path"], "a" * 64, None, db, view, bound["binding_id"]
+        )
+        db.rollback()
+
+
+def test_settlement_rejects_replaced_bound_account(tmp_path, monkeypatch):
+    session, _, plan_id = prepared(tmp_path, monkeypatch)
+    bound = carrier.initialize(session, plan_id)
+    path = Path(bound["account_path"])
+    replacement = path.with_suffix(".replacement")
+    shutil.copyfile(path, replacement)
+    os.replace(replacement, path)
+    assert carrier.read_carrier_for_settlement(session, bound["binding_id"])["status"] == "unknown"

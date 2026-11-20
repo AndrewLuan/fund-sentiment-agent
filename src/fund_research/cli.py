@@ -1788,6 +1788,24 @@ def forward_shadow_paid_adoption_advance(
     output(result)
 
 
+@app.command("forward-shadow-paid-adoption-refresh")
+@friendly_errors
+def forward_shadow_paid_adoption_refresh(
+    ctx: typer.Context, binding_id: str, live_config: Path = Path("config/forward.json")
+):
+    """用最近已保存的净值批次结算独立配对账户。"""
+    from .provisional_paired_refresh import refresh_adoption_paired
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        report = read_json(session.root / "report.json")
+        if not isinstance(report, dict) or not isinstance(report.get("refresh_batch"), dict):
+            raise ValueError("latest forward refresh batch unavailable")
+        result = refresh_adoption_paired(session, binding_id, report["refresh_batch"])
+    output(result)
+
+
 @app.command("forward-shadow-paid-plan-prepare")
 @friendly_errors
 def forward_shadow_paid_plan_prepare(

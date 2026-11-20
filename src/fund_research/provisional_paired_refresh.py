@@ -284,7 +284,29 @@ def _read_batch(session, batch, funds, now):
     return saved, history, coverage, provenance
 
 
-def refresh_paired(session, path, batch):
+def _verified_binding(session, path, protocol_id, reserved_account, db, view, adoption_binding):
+    if adoption_binding is None:
+        binding = control.verify_controlled_binding(
+            session, path, protocol_id, reserved_account=reserved_account, db=db
+        )
+        if binding["timing_status"] != "before_start":
+            raise ValueError("paired control binding was not established before start")
+        _require_historical_binding(binding)
+        return
+    from . import paid_shadow_adoption_carrier as adoption
+
+    binding = adoption.read_carrier_for_settlement(session, adoption_binding)
+    if (
+        binding.get("status") != "locally_recorded"
+        or Path(binding["account_path"]).resolve(strict=True) != Path(path).resolve(strict=True)
+        or binding["carrier_identity_sha256"] != view["identity_sha256"]
+    ):
+        raise ValueError("adoption paired binding unavailable")
+    if binding["carrier_protocol_id"] != protocol_id:
+        raise ValueError("adoption paired protocol unavailable")
+
+
+def _refresh_paired(session, path, batch, *, adoption_binding=None):
     """消费一次已完成的采集批次；重试返回原批次，不重复推进账户。"""
     path = Path(path)
     with (
@@ -320,12 +342,9 @@ def refresh_paired(session, path, batch):
                         registry._sync(session.ledger, name, check_ledger)
                 if _protocol(session, view, _instant(session.clock())) != protocol_id:
                     raise ValueError("generic paired carrier changed during refresh")
-            binding = control.verify_controlled_binding(
-                session, path, protocol_id, reserved_account=reserved_account, db=db
+            _verified_binding(
+                session, path, protocol_id, reserved_account, db, view, adoption_binding
             )
-            if binding["timing_status"] != "before_start":
-                raise ValueError("paired control binding was not established before start")
-            _require_historical_binding(binding)
             rows = _batch_rows(db, view["identity_sha256"])
             saved, history, coverage, provenance = _read_batch(
                 session, batch, view["identity"]["protocol"]["funds"], now
@@ -389,15 +408,38 @@ def refresh_paired(session, path, batch):
                 session, batch, view["identity"]["protocol"]["funds"], _instant(session.clock())
             )[:1] != (saved,):
                 raise ValueError("NAV batch changed during refresh")
-            binding = control.verify_controlled_binding(
-                session, path, protocol_id, reserved_account=reserved_account, db=db
+            _verified_binding(
+                session, path, protocol_id, reserved_account, db, view, adoption_binding
             )
-            if binding["timing_status"] != "before_start":
-                raise ValueError("paired control binding was not established before start")
-            _require_historical_binding(binding)
             check_ledger()
             check_database()
             db.commit()
             check_database()
             paired._sync_file_and_directory(path)
             return {**item, "created": True}
+
+
+def refresh_paired(session, path, batch):
+    """推进既有受控配对账户。"""
+    return _refresh_paired(session, path, batch)
+
+
+def refresh_adoption_paired(session, binding_id, batch):
+    """以采用账户绑定推进既有模拟订单及共同估值。"""
+    from . import paid_shadow_adoption_carrier as adoption
+
+    with session.lock, session.ledger.lock:
+        binding = adoption.read_carrier_for_settlement(session, binding_id)
+        if binding.get("status") != "locally_recorded":
+            raise ValueError("adoption paired binding unavailable")
+        result = _refresh_paired(
+            session, binding["account_path"], batch, adoption_binding=binding_id
+        )
+        return {
+            **result,
+            "settlement_binding": {
+                "binding_id": binding_id,
+                "current_source_status": "not_revalidated_for_settlement",
+                "research_archive_proofs": "not_revalidated_for_settlement",
+            },
+        }

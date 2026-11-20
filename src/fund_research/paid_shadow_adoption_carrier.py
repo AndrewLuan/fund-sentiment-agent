@@ -38,6 +38,7 @@ def _source():
             "paid_shadow_adoption_scope.py",
             "paid_shadow_adoption_cycle.py",
             "provisional_paired_daily.py",
+            "provisional_paired_refresh.py",
             "provisional_paired_store.py",
             "paired_store.py",
             "paper.py",
@@ -187,6 +188,91 @@ def read_carrier(session, binding_id):
         return _result(
             "unknown",
             reason="carrier_binding_read_unavailable",
+            detail=f"{type(exc).__name__}: {exc}",
+        )
+
+
+def read_carrier_for_settlement(session, binding_id):
+    """复核历史账户绑定，供已有模拟订单结算使用。"""
+    try:
+        with session.lock, session.ledger.lock, directories._pinned_root(session.ledger) as check:
+            now = _instant(session.clock())
+            events, observations, finals = proofs._records(session.ledger, now, *_EVENTS)
+            matches = [row for row in events.values() if row["record_id"] == binding_id]
+            if len(matches) != 1:
+                raise ValueError("carrier_binding_unavailable")
+            event = matches[0]
+            identity = event["identity"]
+            if (
+                (str(session.ledger.root.resolve()), identity["plan_id"]) in _UNCERTAIN
+                or event["event_id"] not in observations
+                or event["event_id"] not in finals
+            ):
+                raise ValueError("carrier_binding_incomplete")
+            plan_events, plan_observations, plan_finals = proofs._records(
+                session.ledger, now, *plans._EVENTS
+            )
+            matching_plans = [
+                row for row in plan_events.values() if row["record_id"] == identity["plan_id"]
+            ]
+            if len(matching_plans) != 1:
+                raise ValueError("carrier_plan_unavailable")
+            plan = matching_plans[0]
+            plan_identity = plan["identity"]
+            if (
+                plan["event_id"] not in plan_observations
+                or plan["event_id"] not in plan_finals
+                or (str(session.ledger.root.resolve()), plan_identity["carrier_id"])
+                in plans._UNCERTAIN
+                or plan["event_sha256"] != identity["plan_event_sha256"]
+                or plan_identity["policy_id"] != plan_identity["carrier_id"]
+                or plan_identity["fund_code"] != "all"
+                or identity["policy_id"] != identity["plan_id"]
+                or identity["fund_code"] != "all"
+            ):
+                raise ValueError("carrier_plan_proof_invalid")
+            start = _instant(plan_identity["dependencies"]["carrier"]["protocol"]["start_at"])
+            plan_sync = _plan_sync(session, plan, now)
+            path = _path(session, identity["plan_id"])
+            actual = _inspect(session, path, plan)
+            if (
+                actual != identity["store"]
+                or _instant(identity["target_date"]) != start
+                or _instant(identity["decision"]["deadline"]) != start
+                or _instant(plan_identity["target_date"]) != start
+                or _instant(plan_identity["decision"]["deadline"]) != start
+                or _instant(plan_identity["decision"]["observed_at"])
+                <= _instant(plan_identity["dependencies"]["observed_through"])
+                or not _instant(plan_sync["observed_at"]) < _instant(actual["started_at"])
+                or _instant(actual["observation"]["observed_at"]) >= start
+                or _instant(actual["observation"]["observed_at"])
+                > _instant(identity["decision"]["observed_at"])
+            ):
+                raise ValueError("carrier_binding_identity_or_time_invalid")
+            check()
+            return _result(
+                "locally_recorded",
+                binding_id=binding_id,
+                event=event,
+                account_path=str(path),
+                carrier_identity_sha256=actual["store_identity_sha256"],
+                carrier_protocol_id=plan_identity["carrier_id"],
+                current_source_status="not_revalidated_for_settlement",
+                research_archive_proofs="not_revalidated_for_settlement",
+            )
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        RuntimeError,
+        ArithmeticError,
+        sqlite3.Error,
+    ) as exc:
+        return _result(
+            "unknown",
+            reason="carrier_settlement_binding_unavailable",
             detail=f"{type(exc).__name__}: {exc}",
         )
 

@@ -155,3 +155,63 @@ def test_v2_refresh_rejects_unverifiable_preplan(prepared_v2, damage):
         refresh.refresh_paired(live, initialized["paired_path"], batch)
     with sqlite3.connect(initialized["paired_path"]) as db:
         assert db.execute("SELECT COUNT(*) FROM paired_valuation_batches").fetchone()[0] == 0
+
+
+def _adoption_binding_standin(monkeypatch, live, initialized):
+    """以显式替身模拟上层绑定，净值批次和双账户事务使用实际临时库。"""
+    from fund_research import paid_shadow_adoption_carrier as adoption
+
+    path = initialized["paired_path"]
+    identity = paired.inspect(path, clock=live.clock)["identity_sha256"]
+    protocol_id = initialized["protocol"]["protocol_id"]
+    binding = {
+        "status": "locally_recorded",
+        "account_path": path,
+        "carrier_identity_sha256": identity,
+        "carrier_protocol_id": protocol_id,
+        "event": {"identity": {"plan_id": "plan"}},
+    }
+    monkeypatch.setattr(adoption, "read_carrier_for_settlement", lambda *_: binding)
+    return adoption, binding
+
+
+def test_adoption_binding_refreshes_and_confirms_existing_orders(
+    initialized_v2, setup_plan, monkeypatch
+):
+    live, initialized = initialized_v2
+    clock = setup_plan[1]
+    configured = (live, clock, initialized["paired_path"], initialized["protocol"]["protocol_id"])
+    _buy(configured)
+    _adoption_binding_standin(monkeypatch, live, initialized)
+    batch = _capture(configured, "2026-05-19")
+    first = refresh.refresh_adoption_paired(live, "binding", batch)
+    assert first["created"]
+    assert all(state["orders"][0]["status"] == "executed" for state in first["accounts"].values())
+    assert refresh.refresh_adoption_paired(live, "binding", batch) == {**first, "created": False}
+    confirmed = refresh.refresh_adoption_paired(live, "binding", _capture(configured, "2026-05-20"))
+    assert all(
+        state["orders"][0]["status"] == "confirmed" for state in confirmed["accounts"].values()
+    )
+
+
+def test_adoption_binding_change_before_commit_rolls_back(initialized_v2, setup_plan, monkeypatch):
+    live, initialized = initialized_v2
+    clock = setup_plan[1]
+    path = initialized["paired_path"]
+    configured = (live, clock, path, initialized["protocol"]["protocol_id"])
+    _buy(configured)
+    adoption, binding = _adoption_binding_standin(monkeypatch, live, initialized)
+    batch = _capture(configured, "2026-05-19")
+    before = paired.inspect(path, clock=live.clock)["accounts"]
+    calls = []
+
+    def changing(*_):
+        calls.append(1)
+        return binding if len(calls) < 3 else {"status": "unknown"}
+
+    monkeypatch.setattr(adoption, "read_carrier_for_settlement", changing)
+    with pytest.raises(ValueError, match="adoption paired binding unavailable"):
+        refresh.refresh_adoption_paired(live, "binding", batch)
+    assert paired.inspect(path, clock=live.clock)["accounts"] == before
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT COUNT(*) FROM paired_valuation_batches").fetchone()[0] == 0
