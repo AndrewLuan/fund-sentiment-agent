@@ -34,7 +34,7 @@ def setup_execution(tmp_path, monkeypatch, assessment="archive"):
             "prediction_id": "prediction",
             "original_action": "buy",
             "candidate_action": "hold",
-            "deadline": "2026-01-05T00:00:00Z",
+            "deadline": "2026-01-04T12:45:00Z",
         },
     }
     monkeypatch.setattr(actions, "_dependencies", lambda *_, **_kwargs: deepcopy(deps))
@@ -45,7 +45,7 @@ def setup_execution(tmp_path, monkeypatch, assessment="archive"):
         prediction_id="prediction",
         information_cutoff="2026-01-03T23:00:00+00:00",
         issued_at="2026-01-03T23:01:00+00:00",
-        deadline="2026-01-05T00:00:00+00:00",
+        deadline="2026-01-04T12:45:00+00:00",
     )
     records = session.ledger.records
     monkeypatch.setattr(
@@ -88,6 +88,42 @@ def test_wrong_archive_is_rejected(tmp_path, monkeypatch):
 def test_changed_prediction_is_rejected(tmp_path, monkeypatch):
     session, _, bound, frozen, prediction = setup_execution(tmp_path, monkeypatch)
     prediction["p_up"] = 0.8
+    result = executor.apply_action(session, bound["binding_id"], frozen["action_id"])
+    assert result["status"] == "unknown"
+    assert "prediction_carrier_scope_mismatch" in result["detail"]
+    assert order_counts(bound) == [0, 0]
+
+
+def test_prediction_in_wrong_direction_is_rejected(tmp_path, monkeypatch):
+    session, _, bound, frozen, prediction = setup_execution(tmp_path, monkeypatch)
+    prediction["p_up"] = 0.4
+    # 保留相同冻结动作并构造一致概率，单独检验阈值检查。
+    original = executor.actions.read_action
+
+    def wrong_direction(*args, **kwargs):
+        result = deepcopy(original(*args, **kwargs))
+        result["event"]["identity"]["nav_p_up"] = "0.4"
+        return result
+
+    monkeypatch.setattr(executor.actions, "read_action", wrong_direction)
+    result = executor.apply_action(session, bound["binding_id"], frozen["action_id"])
+    assert result["status"] == "unknown"
+    assert "prediction_carrier_scope_mismatch" in result["detail"]
+    assert order_counts(bound) == [0, 0]
+
+
+def test_prediction_issued_after_action_is_rejected(tmp_path, monkeypatch):
+    session, _, bound, frozen, prediction = setup_execution(tmp_path, monkeypatch)
+    prediction["issued_at"] = "2026-01-04T00:01:00+00:00"
+    result = executor.apply_action(session, bound["binding_id"], frozen["action_id"])
+    assert result["status"] == "unknown"
+    assert "prediction_carrier_scope_mismatch" in result["detail"]
+    assert order_counts(bound) == [0, 0]
+
+
+def test_nontrading_base_date_is_rejected(tmp_path, monkeypatch):
+    session, _, bound, frozen, prediction = setup_execution(tmp_path, monkeypatch)
+    prediction["base_nav_date"] = "2026-01-03"
     result = executor.apply_action(session, bound["binding_id"], frozen["action_id"])
     assert result["status"] == "unknown"
     assert "prediction_carrier_scope_mismatch" in result["detail"]

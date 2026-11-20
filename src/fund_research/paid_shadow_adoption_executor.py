@@ -7,16 +7,18 @@
 import sqlite3
 from datetime import date
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from . import local_event_proofs as proofs
 from . import paid_shadow_adoption_action as actions
 from . import paid_shadow_adoption_carrier as carriers
 from . import paid_shadow_adoption_carrier_plan as plans
 from . import paid_shadow_adoption_transaction as transaction
+from . import paired_action_rules
 from . import paired_portfolio_protocol as directories
 from . import provisional_paired_daily as daily
 from .models import Forecast
-from .paper import _instant
+from .paper import FundRules, _instant, _offset, _session
 
 
 def _result(status, **values):
@@ -57,6 +59,11 @@ def _dependencies(session, binding_id, action_id):
         raise ValueError("prediction_unavailable_or_ambiguous")
     forecast = Forecast.model_validate(matches[0])
     start = _instant(policy["start_at"])
+    decision = _instant(identity["decision"]["observed_at"])
+    deadline = _instant(forecast.deadline)
+    fund = policy["funds"][forecast.fund_code]
+    rules = FundRules.model_validate(fund["rules"])
+    zone = ZoneInfo(policy.get("timezone", "Asia/Shanghai"))
     if (
         forecast.method_id != policy["nav_method_id"]
         or forecast.fund_code != identity["fund_code"]
@@ -65,6 +72,20 @@ def _dependencies(session, binding_id, action_id):
         or Decimal(str(forecast.p_up)) != Decimal(identity["nav_p_up"])
         or _instant(forecast.deadline) != _instant(identity["decision"]["deadline"])
         or _instant(forecast.information_cutoff) < start
+        or not _instant(forecast.information_cutoff)
+        <= _instant(forecast.issued_at)
+        <= decision
+        < deadline
+        or not _session(forecast.base_nav_date, rules)
+        or _offset(forecast.base_nav_date, 1, rules) != forecast.target_nav_date
+        or _offset(decision.astimezone(zone).date(), 1, rules) != forecast.target_nav_date
+        or _offset(deadline.astimezone(zone).date(), 1, rules) != forecast.target_nav_date
+        or paired_action_rules.nav_intent(
+            forecast.p_up,
+            buy_threshold=policy["buy_threshold"],
+            sell_threshold=policy["sell_threshold"],
+        )
+        != original
         or forecast.mode != "forward"
         or forecast.late
     ):
