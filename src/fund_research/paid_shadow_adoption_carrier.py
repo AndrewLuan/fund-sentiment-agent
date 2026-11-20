@@ -30,6 +30,11 @@ def _source():
         for name in (
             "paid_shadow_adoption_carrier.py",
             "paid_shadow_adoption_carrier_plan.py",
+            "paid_shadow_adoption_executor.py",
+            "paid_shadow_adoption_transaction.py",
+            "paid_shadow_adoption_action.py",
+            "paid_shadow_adoption_intent.py",
+            "provisional_paired_daily.py",
             "provisional_paired_store.py",
             "paired_store.py",
             "paper.py",
