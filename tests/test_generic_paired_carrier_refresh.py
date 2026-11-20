@@ -215,3 +215,72 @@ def test_adoption_binding_change_before_commit_rolls_back(initialized_v2, setup_
     assert paired.inspect(path, clock=live.clock)["accounts"] == before
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT COUNT(*) FROM paired_valuation_batches").fetchone()[0] == 0
+
+
+def test_real_adoption_binding_settles_after_disable_and_source_change(
+    initialized_v2, setup_plan, monkeypatch
+):
+    """通用载体及采用绑定真实登记；仅历史研究评价采用合成替身。"""
+    from datetime import timedelta
+
+    from fund_research import paid_shadow_adoption_carrier as adoption
+    from fund_research import paid_shadow_adoption_carrier_plan as adoption_plans
+
+    live, initialized = initialized_v2
+    clock = setup_plan[1]
+    generic_carrier = initialized["protocol"]
+    start = generic_carrier["protocol"]["start_at"]
+    old = {
+        "model_id": "d" * 64,
+        "horizon_protocol_id": "e" * 64,
+        "action": "buy",
+        "target": "paid_buy_net_profit",
+        "fund_codes": sorted(live.funds),
+        "forecast_start_time": "20:30",
+        "start_at": (clock[0] - timedelta(days=4)).isoformat(),
+        "end_at": (clock[0] - timedelta(days=2)).isoformat(),
+    }
+    archived = {
+        "status": "locally_recorded",
+        "event": {
+            "event_id": "synthetic-archive",
+            "event_sha256": "c" * 64,
+            "identity": {"fund_code": "buy", "target_date": start, "policy_id": "policy"},
+        },
+    }
+    monkeypatch.setattr(adoption_plans.archives, "read_assessment", lambda *_: archived)
+    monkeypatch.setattr(
+        adoption_plans.policies,
+        "read_policy",
+        lambda *_: {"status": "locally_recorded", "event": {"identity": {"plan": old}}},
+    )
+    live.ledger._append(
+        adoption_plans.archives._EVENTS[2] + "_sync_observations",
+        {"event_id": "synthetic-archive", "observed_at": live.clock().isoformat()},
+    )
+    plan = adoption_plans.register_plan(
+        live, generic_carrier["protocol_id"], {"buy": "archive", "sell": None}
+    )
+    assert plan["status"] == "locally_recorded", plan
+    bound = adoption.initialize(live, plan["plan_id"])
+    assert bound["status"] == "locally_recorded", bound
+    configured = (live, clock, bound["account_path"], generic_carrier["protocol_id"])
+    _buy(configured)
+    live.settings = live.settings.model_copy(update={"enabled": False})
+    monkeypatch.setattr(adoption, "_source", lambda: {"changed": "source"})
+    assert adoption.read_carrier(live, bound["binding_id"])["status"] == "unknown"
+    batch = _capture(configured, "2026-05-19")
+    executed = refresh.refresh_adoption_paired(live, bound["binding_id"], batch)
+    assert all(
+        state["orders"][0]["status"] == "executed" for state in executed["accounts"].values()
+    )
+    assert (
+        executed["settlement_binding"]["research_archive_proofs"]
+        == "not_revalidated_for_settlement"
+    )
+    confirmed = refresh.refresh_adoption_paired(
+        live, bound["binding_id"], _capture(configured, "2026-05-20")
+    )
+    assert all(
+        state["orders"][0]["status"] == "confirmed" for state in confirmed["accounts"].values()
+    )
