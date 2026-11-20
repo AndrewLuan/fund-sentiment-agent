@@ -69,6 +69,37 @@ def test_forward_apply_checks_claim_before_legacy_write(configured, monkeypatch)
     assert state.get("advices", []) == [] and state["orders"] == []
 
 
+def test_forward_apply_keeps_other_fund_available_during_future_recovery(configured, monkeypatch):
+    scenario, action_id = configured
+    session = scenario.session
+    session.funds = {"001": object(), "002": object()}
+    (session.root / "cycle-latest.json").write_text(json.dumps({"target_nav_date": "2026-11-04"}))
+
+    def apply_legacy(_method, *, fund_code):
+        assert fund_code == "002"
+        advice = {
+            **legacy_intent("hold"),
+            "request_id": "sentiment:002:2026-11-04",
+            "fund_code": "002",
+        }
+        session.paper.record_advice_batch("sentiment", [advice])
+        return {"status": "ok"}
+
+    session.apply_sentiment = apply_legacy
+    monkeypatch.setattr(cli, "_live_session", lambda *_args, **_kwargs: session)
+    result = CliRunner().invoke(cli.app, ["forward-apply", "synthetic-method"])
+    assert result.exit_code == 0, result.output
+    response = json.loads(result.stdout)
+    assert response["status"] == "partial"
+    assert response["routing"]["001"]["route"] == "future_pending"
+    assert response["routing"]["001"]["action_id"] == action_id
+    assert response["routing"]["002"]["route"] == "legacy_sentiment"
+    with closing(session.paper._connect()) as db:
+        state = session.paper._load(db, "sentiment")
+    assert [row["intent"]["fund_code"] for row in state["advices"]] == ["002"]
+    assert state["orders"] == []
+
+
 def test_missing_apply_cli_checks_claim_before_new_order(missing_rig, monkeypatch):
     from contextlib import nullcontext
     from datetime import timedelta
