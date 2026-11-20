@@ -21,6 +21,42 @@ from fund_research import shadow_advice_horizon_run as daily
 from fund_research.paper import _offset
 
 
+def test_verified_refresh_is_reflected_in_daily_freshness(bound):
+    live, saved, _, _ = _ready(bound)
+    live.settings = live.settings.model_copy(update={"daily_supervision_enabled": True})
+    live.refresh()
+    result = daily.advance_registered_advice(live)
+    item = next(row for row in result["items"] if row.get("binding_id") == saved["binding_id"])
+    assert item["daily_supervision"]["status"] == "observed", item
+    assert item["daily_freshness"]["status"] == "current", item
+
+
+def test_paid_buy_has_verified_exit_day_snapshot(bound):
+    live, saved, _, _ = _ready(bound)
+    live.settings = live.settings.model_copy(update={"daily_supervision_enabled": True})
+    item = saved["event"]["identity"]["binding"]
+    policy = plans._policy(
+        plans.read_historical_protocol(live, item["protocol_id"])["event"]["identity"]["policy"]
+    )
+    rules = policy.funds[item["fund_code"]].rules
+    live.refresh()
+    first = daily.advance_registered_advice(live)
+    submitted = next(row for row in first["items"] if row.get("binding_id") == saved["binding_id"])
+    assert submitted["status"] == "submitted", submitted
+    target = datetime.fromisoformat(
+        submitted["exit"]["completion_event"]["identity"]["target_date"]
+    ).date()
+    clock = bound[1]
+    for day in (target, _offset(target, rules.redemption_payment_sessions, rules)):
+        clock[0] = datetime.combine(day, time(20, 30), ZoneInfo("Asia/Shanghai"))
+        live.refresh()
+    result = daily.advance_registered_advice(live)
+    row = next(row for row in result["items"] if row.get("binding_id") == saved["binding_id"])
+    assert row["daily_freshness"]["status"] == "ended", row
+    assert row["daily_freshness"]["latest_nav_date"] == target.isoformat()
+    assert row["daily_freshness"]["intermediate_date_coverage"] == "unknown"
+
+
 def test_buy_daily_refresh_order_payment_and_archive(bound, tmp_path):
     live, saved, _, _ = _ready(bound)
     item = saved["event"]["identity"]["binding"]

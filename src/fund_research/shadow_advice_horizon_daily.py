@@ -89,6 +89,7 @@ def observations(session, binding_id):
                 continue
             check = daily.verify_snapshot(kind, snapshot, item["scenario_id"])
             source = daily.verify_source(snapshot.get("inputs", {}).get("source"))
+            source_record = snapshot.get("inputs", {}).get("source")
             if (
                 result.get(key) != identity
                 or _instant(snapshot["captured_at"]) > now
@@ -105,6 +106,12 @@ def observations(session, binding_id):
                     "calculation_verified": check["verified"],
                     "calculation_reason": check["reason"],
                     "source_file_integrity": source,
+                    "source_sha256": source_record.get("sha256")
+                    if isinstance(source_record, dict)
+                    else None,
+                    "input_nav": snapshot.get("inputs", {}).get("nav")
+                    if check["verified"]
+                    else None,
                     "result": public_result if check["verified"] else None,
                 }
             )

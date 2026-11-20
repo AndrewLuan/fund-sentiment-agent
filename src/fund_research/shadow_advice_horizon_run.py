@@ -14,6 +14,7 @@ from . import shadow_advice_horizon_daily as daily
 from . import shadow_advice_horizon_delay as delays
 from . import shadow_advice_horizon_discovery as discovery
 from . import shadow_advice_horizon_execution as buy_exit
+from . import shadow_advice_horizon_freshness as freshness
 from . import shadow_advice_horizon_incremental as incremental
 from . import shadow_advice_horizon_protocol as plans
 from . import shadow_advice_horizon_schedule as schedules
@@ -106,6 +107,9 @@ def _advance_one(session, row, current):
         return {**context, "status": "unknown", "reason": "original_order_unavailable"}
     if item["action"] == "buy":
         _, exit_order = _state(session, item["scenario_id"], f"horizon-exit:{binding_id}")
+        context["daily_freshness"] = freshness.assess_freshness(
+            item, timeline, current, original, exit_order
+        )
         if exit_order is None:
             if schedule["would_be_delayed"]:
                 context["delay_observation"] = delays.record_delay(
@@ -176,6 +180,9 @@ def _advance_one(session, row, current):
     if not control_id:
         return {**context, "status": "unknown", "reason": "holding_control_unavailable"}
     _, control_order = _state(session, control_id, f"control-exit:{binding_id}")
+    context["daily_freshness"] = freshness.assess_freshness(
+        item, timeline, current, original, None, control_order=control_order
+    )
     if control_order is None:
         if schedule["would_be_delayed"]:
             context["delay_observation"] = delays.record_delay(
