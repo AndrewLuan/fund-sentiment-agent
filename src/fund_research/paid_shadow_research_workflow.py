@@ -53,12 +53,17 @@ def run_research_workflow(session, *, project_root):
         return {"status": "unknown" if result["inspection_error"] else "observed", **result}
 
     def summarize_items(result):
-        if result.get("status") == "observed" and any(
-            item.get("status") == "unknown" for item in result.get("items", [])
+        if result.get("status") != "observed":
+            return result
+        items = result.get("items", [])
+        daily = [item["daily_supervision"] for item in items if "daily_supervision" in item]
+        if any(item.get("status") == "unknown" for item in items) or any(
+            not isinstance(view, dict) or view.get("status") not in {"observed", "waiting"}
+            for view in daily
         ):
             return {**result, "status": "partial"}
-        if result.get("status") == "observed" and any(
-            item.get("status") in {"waiting", "submitted"} for item in result.get("items", [])
+        if any(item.get("status") in {"waiting", "submitted"} for item in items) or any(
+            view.get("status") == "waiting" for view in daily
         ):
             return {**result, "status": "waiting"}
         return result

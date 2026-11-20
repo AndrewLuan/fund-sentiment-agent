@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from test_paid_shadow_freeze import rig as rig
 from typer.testing import CliRunner
 
@@ -159,6 +160,28 @@ def test_submitted_horizon_exit_remains_waiting(monkeypatch, tmp_path):
         stage["result"] for stage in result["stages"] if stage["stage"] == "shadow_horizon"
     )
     assert horizon["status"] == "waiting"
+
+
+@pytest.mark.parametrize(
+    ("daily_status", "expected"),
+    [("unknown", "partial"), ("waiting", "waiting"), ("observed", "observed")],
+)
+def test_daily_supervision_status_reaches_workflow_stage(
+    monkeypatch, tmp_path, daily_status, expected
+):
+    monkeypatch.setattr(
+        workflow.shadow_advice_horizon_run,
+        "advance_registered_advice",
+        lambda _: {
+            "status": "observed",
+            "items": [{"status": "observed", "daily_supervision": {"status": daily_status}}],
+        },
+    )
+    result = workflow.run_research_workflow(object(), project_root=tmp_path)
+    horizon = next(
+        stage["result"] for stage in result["stages"] if stage["stage"] == "shadow_horizon"
+    )
+    assert horizon["status"] == expected
 
 
 def test_signal_retry_replaces_earlier_partial_in_final_status(monkeypatch, tmp_path):
