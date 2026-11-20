@@ -1448,3 +1448,17 @@ Codex 原生子会话可用三个命令操作已有前向周期、账本和 sent
 `sentiment_advice_freeze` 在逐基金申请执行前固定建议及其预测、周期和账户策略。当前周期和建议满足本机受控时钟的暂定条件时可执行模拟；历史持久化和独立时间认证分别保留各自状态。过期状态记录本地水位，同域文件整体回滚仍属于未知。
 
 `workflow_trade_audit.audit_workflow(session, account_id, cycle_verifier=...)` 将已结清的本地账本批次与买入及每笔参与平仓的卖出建议、请求、订单、预测和周期声明关联。验证器由调用方提供，结果标为 `caller_declared`；当前申请清单及证据只能核验现存内容，账户总额守恒、行情来源及公司行为覆盖保持待核验。该入口尚未接入日程或提醒，`alert_authorized` 保持关闭。
+
+### 独立采用研究配对账户
+
+采用研究达到既定门槛并存证后，可通过以下入口准备独立配对模拟账户。`CARRIER_ID` 是已经登记的通用配对载体，归档 ID 来自 `forward-shadow-paid-adoption-archive`；计划和账户绑定须在载体窗口开始前完成。
+
+```sh
+fund-research forward-shadow-paid-adoption-carrier-plan CARRIER_ID --buy-archive BUY_ARCHIVE_ID --sell-archive SELL_ARCHIVE_ID
+fund-research forward-shadow-paid-adoption-carrier-bind PLAN_ID
+fund-research forward-shadow-paid-adoption-carrier-read BINDING_ID
+fund-research forward-shadow-paid-adoption-action-freeze ARCHIVE_ID SIGNAL_ID
+fund-research forward-shadow-paid-adoption-execute BINDING_ID ACTION_ID
+```
+
+计划至少选择一个方向的归档；当前执行入口处理已选方向中基线为买入或卖出的信号，保留或执行相同方向的候选动作。尚未选择归档的方向以及基线持有不经此入口执行。`execute` 在截止前核验账户、归档、预测和冻结动作，并在独立 SQLite 事务内提交两臂；重复调用先读取已有回执。结果为 `unknown` 且 `transaction_may_have_committed` 为 `true` 时，保留原身份重试以核对回执。该路径用于独立研究，主账户和用户要求的已结清交易胜率由既有主账户入口维护。这里提供显式操作入口，日常自动编排与真实运行验证仍待完成。

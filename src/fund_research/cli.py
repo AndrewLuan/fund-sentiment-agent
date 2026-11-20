@@ -1670,6 +1670,91 @@ def forward_shadow_paid_adoption_read_archive(
     output(result)
 
 
+@app.command("forward-shadow-paid-adoption-carrier-plan")
+@friendly_errors
+def forward_shadow_paid_adoption_carrier_plan(
+    ctx: typer.Context,
+    carrier_id: str,
+    buy_archive: Annotated[str | None, typer.Option("--buy-archive")] = None,
+    sell_archive: Annotated[str | None, typer.Option("--sell-archive")] = None,
+    live_config: Path = Path("config/forward.json"),
+):
+    """在窗口开始前登记独立配对账户的研究方向。"""
+    from .paid_shadow_adoption_carrier_plan import register_plan
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = register_plan(session, carrier_id, {"buy": buy_archive, "sell": sell_archive})
+    output(result)
+
+
+@app.command("forward-shadow-paid-adoption-carrier-bind")
+@friendly_errors
+def forward_shadow_paid_adoption_carrier_bind(
+    ctx: typer.Context, plan_id: str, live_config: Path = Path("config/forward.json")
+):
+    """创建并绑定计划对应的独立配对模拟账户。"""
+    from .paid_shadow_adoption_carrier import initialize
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = initialize(session, plan_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-adoption-carrier-read")
+@friendly_errors
+def forward_shadow_paid_adoption_carrier_read(
+    ctx: typer.Context, binding_id: str, live_config: Path = Path("config/forward.json")
+):
+    """读取并复核独立配对账户的绑定。"""
+    from .paid_shadow_adoption_carrier import read_carrier
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], read_only=True
+    ) as session:
+        result = read_carrier(session, binding_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-adoption-action-freeze")
+@friendly_errors
+def forward_shadow_paid_adoption_action_freeze(
+    ctx: typer.Context,
+    assessment_id: str,
+    signal_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """在截止前冻结采用研究产生的配对动作。"""
+    from .paid_shadow_adoption_action import freeze_action
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = freeze_action(session, assessment_id, signal_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-adoption-execute")
+@friendly_errors
+def forward_shadow_paid_adoption_execute(
+    ctx: typer.Context,
+    binding_id: str,
+    action_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """向已绑定的独立配对账户提交冻结的模拟动作。"""
+    from .paid_shadow_adoption_executor import apply_action
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = apply_action(session, binding_id, action_id)
+    output(result)
+
+
 @app.command("forward-shadow-paid-plan-prepare")
 @friendly_errors
 def forward_shadow_paid_plan_prepare(
