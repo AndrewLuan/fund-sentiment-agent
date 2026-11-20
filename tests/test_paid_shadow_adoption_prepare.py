@@ -22,7 +22,7 @@ def setup_preparation(tmp_path, monkeypatch):
     policy_event = {
         "event_id": "policy-event",
         "record_id": "policy",
-        "identity": {"plan": old_plan},
+        "identity": {"plan": old_plan, "policy_id": "old-future"},
     }
 
     def records(ledger, now, *names, **kwargs):
@@ -35,6 +35,9 @@ def setup_preparation(tmp_path, monkeypatch):
         prepare.archives,
         "freeze_assessment",
         lambda *_args, **_kwargs: {"status": "locally_recorded", "assessment_id": "archive"},
+    )
+    monkeypatch.setattr(
+        prepare, "_compatible_future_plan", lambda *_: {"status": "ready", "plan_id": "new-future"}
     )
     assessed = {
         "items": [
@@ -106,6 +109,26 @@ def test_expired_carrier_never_creates_account(tmp_path, monkeypatch):
     assert not (tmp_path / "paid-adoption-paired").exists()
 
 
+def test_missing_matching_future_plan_keeps_carrier_unbound(tmp_path, monkeypatch):
+    session, _, assessed, _ = setup_preparation(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        prepare,
+        "_compatible_future_plan",
+        lambda *_: {
+            "status": "waiting",
+            "reason": "future_signal_plan_unavailable_or_ambiguous",
+            "plan_ids": [],
+        },
+    )
+    result = prepare.prepare(session, assessed)
+    assert result["status"] == "waiting"
+    assert (
+        result["items"][0]["unresolved"][0]["future_plan"]["reason"]
+        == "future_signal_plan_unavailable_or_ambiguous"
+    )
+    assert not (tmp_path / "paid-adoption-paired").exists()
+
+
 def test_latest_window_is_selected_before_observing_its_outcome(tmp_path, monkeypatch):
     session, _, assessed, old = setup_preparation(tmp_path, monkeypatch)
     newer = deepcopy(old)
@@ -134,3 +157,49 @@ def test_latest_window_is_selected_before_observing_its_outcome(tmp_path, monkey
     assert result["status"] == "waiting", result
     assert result["items"][0]["reason"] == "no_eligible_assessment"
     assert not (tmp_path / "paid-adoption-paired").exists()
+
+
+def test_future_signal_compatibility_binds_model_horizon_and_window(tmp_path, monkeypatch):
+    original = prepare._compatible_future_plan
+    session, _, _, event = setup_preparation(tmp_path, monkeypatch)
+    old = prepare.future.FuturePlan.model_validate(event["identity"]["plan"])
+    horizon = {
+        "schema_version": "synthetic",
+        "start_at": "2025-12-01T00:00:00Z",
+        "end_date": "2025-12-30",
+        "funds": {"003096": {}},
+        "holding_sessions": 5,
+        "exit_submission_cutoff": "20:30",
+    }
+    candidate = old.model_dump(mode="json")
+    candidate.update(start_at="2026-01-02T00:00:00+08:00", end_at="2026-01-30T00:00:00+08:00")
+    new_event = {
+        "event_id": "new-event",
+        "record_id": "new-future",
+        "identity": {"plan": candidate},
+    }
+    checked = {"status": "locally_recorded", "event": {"identity": {"horizon_policy": horizon}}}
+    monkeypatch.setattr(prepare.future, "read_plan", lambda *_: deepcopy(checked))
+    start = prepare._instant("2026-01-02T00:00:00+08:00")
+    result = original(
+        session, "old-future", old, start, "2026-01-31", {"new-event": new_event}, {"new-event": {}}
+    )
+    assert result == {"status": "ready", "plan_id": "new-future"}
+    result = original(session, "old-future", old, start, "2026-01-31", {"new-event": new_event}, {})
+    assert result["status"] == "unknown" and result["plan_ids"] == ["new-future"]
+    different = deepcopy(checked)
+    different["event"]["identity"]["horizon_policy"]["holding_sessions"] = 7
+    monkeypatch.setattr(
+        prepare.future,
+        "read_plan",
+        lambda _session, key: deepcopy(checked if key == "old-future" else different),
+    )
+    result = original(
+        session, "old-future", old, start, "2026-01-31", {"new-event": new_event}, {"new-event": {}}
+    )
+    assert result["status"] == "waiting" and result["plan_ids"] == []
+    new_event["identity"]["plan"]["model_id"] = "f" * 64
+    result = original(
+        session, "old-future", old, start, "2026-01-31", {"new-event": new_event}, {"new-event": {}}
+    )
+    assert result["status"] == "waiting" and result["plan_ids"] == []

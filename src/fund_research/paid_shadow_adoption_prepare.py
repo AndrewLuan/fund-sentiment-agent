@@ -8,9 +8,55 @@ from . import local_event_proofs as proofs
 from . import paid_shadow_adoption_archive as archives
 from . import paid_shadow_adoption_carrier as carriers
 from . import paid_shadow_adoption_carrier_plan as plans
+from . import paid_shadow_adoption_intent as intents
 from . import paid_shadow_adoption_policy as policies
 from . import paid_shadow_future as future
 from .paper import _instant
+
+
+def _compatible_future_plan(session, previous_id, previous, start, end_date, events, finals):
+    """查找采用研究对应的后续信号窗口；保留未知和多个匹配。"""
+    from datetime import date
+    from zoneinfo import ZoneInfo
+
+    prior = future.read_plan(session, previous_id)
+    if prior.get("status") != "locally_recorded":
+        return {"status": "unknown", "reason": "evaluated_future_plan_unavailable"}
+    horizon = intents._horizon_terms(prior)
+    candidates, unavailable = [], []
+    for event in events.values():
+        spec = future.FuturePlan.model_validate(event["identity"]["plan"])
+        if (
+            spec.model_id != previous.model_id
+            or spec.action != previous.action
+            or spec.target != previous.target
+            or set(spec.fund_codes) != set(previous.fund_codes)
+            or _instant(spec.start_at) < start
+            or _instant(spec.start_at).astimezone(ZoneInfo("Asia/Shanghai")).date()
+            > date.fromisoformat(end_date)
+        ):
+            continue
+        if event["event_id"] not in finals:
+            unavailable.append(event["record_id"])
+            continue
+        checked = future.read_plan(session, event["record_id"])
+        if checked.get("status") != "locally_recorded":
+            unavailable.append(event["record_id"])
+        elif intents._horizon_terms(checked) == horizon:
+            candidates.append(event["record_id"])
+    if unavailable:
+        return {
+            "status": "unknown",
+            "reason": "future_signal_plan_unavailable",
+            "plan_ids": unavailable,
+        }
+    if len(candidates) != 1:
+        return {
+            "status": "waiting",
+            "reason": "future_signal_plan_unavailable_or_ambiguous",
+            "plan_ids": candidates,
+        }
+    return {"status": "ready", "plan_id": candidates[0]}
 
 
 def prepare(session, assessed):
@@ -24,6 +70,7 @@ def prepare(session, assessed):
             if not isinstance(assessment_items, list):
                 raise ValueError("assessment_items_unavailable")
             policy_events, _, policy_finals = proofs._records(session.ledger, now, *policies._NAMES)
+            future_events, _, future_finals = proofs._records(session.ledger, now, *future._PLAN)
             by_policy = {row["policy_id"]: row["result"] for row in assessment_items}
             if len(by_policy) != len(assessment_items):
                 raise ValueError("assessment_policy_ambiguous")
@@ -32,7 +79,7 @@ def prepare(session, assessed):
                 if event["event_id"] not in policy_finals:
                     continue
                 spec = future.FuturePlan.model_validate(event["identity"]["plan"])
-                policy_specs.append((event["record_id"], spec))
+                policy_specs.append((event["record_id"], spec, event["identity"]["policy_id"]))
         except Exception as exc:
             return {
                 "status": "unknown",
@@ -80,22 +127,24 @@ def prepare(session, assessed):
                     candidates = {"buy": [], "sell": []}
                     eligible_windows = {"buy": [], "sell": []}
                     unresolved = []
-                    for policy_id, spec in policy_specs:
+                    for policy_id, spec, previous_id in policy_specs:
                         if (
                             set(spec.fund_codes) != set(policy["funds"])
                             or _instant(spec.end_at) >= start
                         ):
                             continue
-                        eligible_windows[spec.action].append((policy_id, _instant(spec.end_at)))
+                        eligible_windows[spec.action].append(
+                            (policy_id, _instant(spec.end_at), previous_id, spec)
+                        )
                     for action, windows in eligible_windows.items():
                         if not windows:
                             continue
-                        latest_end = max(end for _, end in windows)
-                        latest = [key for key, end in windows if end == latest_end]
+                        latest_end = max(entry[1] for entry in windows)
+                        latest = [entry for entry in windows if entry[1] == latest_end]
                         if len(latest) != 1:
-                            unresolved.extend(latest)
+                            unresolved.extend(entry[0] for entry in latest)
                             continue
-                        policy_id = latest[0]
+                        policy_id, _, previous_id, spec = latest[0]
                         result = by_policy.get(policy_id)
                         if (
                             not isinstance(result, dict)
@@ -109,7 +158,21 @@ def prepare(session, assessed):
                         ):
                             unresolved.append(policy_id)
                         elif result["outcome"] == "research_threshold_reached":
-                            candidates[action].append(policy_id)
+                            compatible = _compatible_future_plan(
+                                session,
+                                previous_id,
+                                spec,
+                                start,
+                                policy["end_date"],
+                                future_events,
+                                future_finals,
+                            )
+                            if compatible["status"] == "ready":
+                                candidates[action].append(policy_id)
+                            else:
+                                unresolved.append(
+                                    {"policy_id": policy_id, "future_plan": compatible}
+                                )
                     if unresolved:
                         items.append(
                             {
