@@ -2,6 +2,7 @@
 # 主要职责：核对政策、时序、采集原件、基线和账户身份；v4 复核已归档源码及本机绑定。
 # 代码库关系：复用原 Ledger 验证、周期归档和账户快照；新申请继续使用当前执行校验。
 # 输入输出与副作用：仅读本地记录；不执行旧源码、不写证明、不创建模拟订单。
+# 保留已发布的 v4 校验器摘要供历史追溯；现行实现继续验证原 v4 源码归档契约。
 # 本机账本、独立时钟、来源真实性和最后一层持久性仍保留未知状态。
 
 import ast
@@ -28,14 +29,17 @@ from .paper import _instant, policy_sha256
 _CONTRACT = "sentiment_missing_proof_v2"
 _CONTRACT_V3 = "sentiment_missing_proof_v3"
 _CONTRACT_V4 = "sentiment_missing_proof_v4"
-_V4_SOURCE_CONTRACT_SHA256 = "e4a2dead53c2db0ddd8d1da6a7a38cfb339238f09c48aa1f7e1afc6b053cb825"
+_V4_PREVIOUS_SOURCE_CONTRACT_SHA256 = (
+    "e4a2dead53c2db0ddd8d1da6a7a38cfb339238f09c48aa1f7e1afc6b053cb825"
+)
+_V4_SOURCE_CONTRACT_SHA256 = "2f5a3df91daeb0bae2398eebeb36ecfed6c2db344f2ae6c8476ce8a921f6d412"
 _POLICY_MODEL = policies.MissingPolicyRequest
 _POLICY_VALIDATOR = _POLICY_MODEL.__pydantic_validator__
 _POLICY_MODEL_VALIDATE = _POLICY_MODEL.model_validate.__func__
 _METHOD_VALIDATOR = Method.__pydantic_validator__
 _POLICY_SCHEMA_SHA256 = "75e422fdbac3738b82a70fbf122f2876c01556df24b61d44ae1b8aa2f4b35f9a"
 _POLICY_CLASS_AST_SHA256 = "0328cea32bd649227757325f0b529ff935dfcb08f10b0a557d177c72dedb3751"
-_HISTORY_CONFIGURATION_SHA256 = "cf0ba71cdcdbfe2d275832b953e040c3106f1364b91b7ad03d778959957b0904"
+_HISTORY_CONFIGURATION_SHA256 = "2555587c2a4e47a465485af2f0fb4c8903665d04f0a23f6a83c81a76ca2b5cad"
 _V1_POLICY_SOURCES = {
     "local_event_proofs.py": "12a94c00976e2f84eb139013b4368b4283570a1e3a428f5ab910664a80cfbdf6",
     "paired_portfolio_protocol.py": "0ba80f125484acc6daa833193859680fec95a19f40de532eee6c633c8d5ef063",

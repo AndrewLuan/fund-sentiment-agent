@@ -2,6 +2,7 @@
 # 主要职责：archive_sources 固定源码原字节；verify_sources 对归档内容重算来源和语义。
 # 代码库关系：复用 trusted_model_bytes、目录固定与历史 AST 规范化；供缺证 v4 写入与审计调用。
 # 输入输出与副作用：只写调用方指定的本地源码归档；不登记决策、订单、证明或训练样本。
+# 运行绑定核验同时识别 CLI 审核过的既有账户连接，核对其只读或写锁模式及数据库路径。
 # 静态匹配不能认证全局运行绑定、历史交易、最后持久时序及外部时间，始终不授权执行。
 
 import ast
@@ -212,6 +213,105 @@ def verify_loaded_bindings(session):
         ]
         if len(paper_classes) != 1:
             raise ValueError("paper runtime class unavailable")
+        paper_type = type(session.paper)
+        existing_connect = None
+        if paper_type is not paper.PaperStore:
+            cli = importlib.import_module("fund_research.cli")
+            cli_raw = Path(cli.__file__).read_bytes()
+            cli_tree = ast.parse(cli_raw, filename=cli.__file__)
+            outer_nodes = [
+                node
+                for node in cli_tree.body
+                if isinstance(node, ast.FunctionDef) and node.name == "_existing_research_session"
+            ]
+            if (
+                len(outer_nodes) != 1
+                or history._semantic_digest(outer_nodes[0])
+                != "2a1b6f50945b6ae62a60f51c7cd32be64d2072c3d9b21f33a6b164642c341b9e"
+            ):
+                raise ValueError("existing session implementation unavailable")
+            cli_code = compile(cli_raw, cli.__file__, "exec")
+            outers = [
+                item
+                for item in cli_code.co_consts
+                if isinstance(item, CodeType) and item.co_name == "_existing_research_session"
+            ]
+            classes = (
+                [
+                    item
+                    for item in outers[0].co_consts
+                    if isinstance(item, CodeType) and item.co_name == "ExistingPaperStore"
+                ]
+                if len(outers) == 1
+                else []
+            )
+            if (
+                len(classes) != 1
+                or paper_type.__bases__ != (paper.PaperStore,)
+                or paper_type.__qualname__
+                != "_existing_research_session.<locals>.ExistingPaperStore"
+                or cli.Path is not Path
+                or set(vars(paper_type))
+                - {
+                    "__module__",
+                    "__qualname__",
+                    "__doc__",
+                    "__init__",
+                    "_connect",
+                    "__firstlineno__",
+                    "__static_attributes__",
+                }
+                or "_connect" in vars(session.paper)
+            ):
+                raise ValueError("existing paper type unavailable")
+            for name in ("__init__", "_connect"):
+                candidates = [
+                    item
+                    for item in classes[0].co_consts
+                    if isinstance(item, CodeType) and item.co_name == name
+                ]
+                method = vars(paper_type).get(name)
+                if (
+                    len(candidates) != 1
+                    or getattr(method, "__code__", None) != candidates[0]
+                    or getattr(method, "__globals__", None) is not vars(cli)
+                ):
+                    raise ValueError("existing paper method binding changed")
+            existing_connect = vars(paper_type)["_connect"]
+            closure = dict(
+                zip(
+                    existing_connect.__code__.co_freevars,
+                    (cell.cell_contents for cell in existing_connect.__closure__ or ()),
+                )
+            )
+            sqlite = importlib.import_module("sqlite3")
+            if (
+                set(closure) != {"paper_write_lock", "sqlite3"}
+                or type(closure["paper_write_lock"]) is not bool
+                or closure["sqlite3"] is not sqlite
+                or sqlite.connect is not importlib.import_module("_sqlite3").connect
+                or type(sqlite.connect) is not type(len)
+                or sqlite.connect.__name__ != "connect"
+                or sqlite.connect.__module__ != "_sqlite3"
+            ):
+                raise ValueError("existing paper connection mode unavailable")
+            expected = Path(session.root) / "paper.sqlite3"
+            if Path(session.paper.path).resolve(strict=True) != expected.resolve(strict=True):
+                raise ValueError("existing paper path changed")
+            try:
+                db = existing_connect(session.paper)
+                try:
+                    actual_path = Path(db.execute("PRAGMA database_list").fetchone()[2])
+                    if (
+                        actual_path.resolve(strict=True) != expected.resolve(strict=True)
+                        or actual_path.stat().st_ino != expected.stat().st_ino
+                        or actual_path.stat().st_dev != expected.stat().st_dev
+                    ):
+                        raise ValueError("existing paper database changed")
+                finally:
+                    db.close()
+            except sqlite.Error as exc:
+                raise ValueError("existing paper database unavailable") from exc
         for name in (
             "_connect",
             "_load",
@@ -236,7 +336,8 @@ def verify_loaded_bindings(session):
                 or (
                     bound is not actual
                     if isinstance(descriptor, staticmethod)
-                    else getattr(bound, "__func__", None) is not actual
+                    else getattr(bound, "__func__", None)
+                    is not (existing_connect if name == "_connect" and existing_connect else actual)
                 )
             ):
                 raise ValueError("paper runtime method binding changed")
@@ -266,8 +367,7 @@ def verify_loaded_bindings(session):
         ):
             raise ValueError("paper allocation context changed")
         if (
-            type(session.paper) is not paper.PaperStore
-            or apply.cycles is not importlib.import_module("fund_research.forward_cycle_registry")
+            apply.cycles is not importlib.import_module("fund_research.forward_cycle_registry")
             or apply.directories is not directories
             or apply.inputs is not importlib.import_module("fund_research.sentiment_input_registry")
             or apply.missing is not decisions
