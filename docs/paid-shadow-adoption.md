@@ -24,6 +24,10 @@
 fund-research forward-shadow-paid-adoption-register PLAN_ID policy.json
 fund-research forward-shadow-paid-adoption-read POLICY_ID
 fund-research forward-shadow-paid-adoption-assess POLICY_ID
+fund-research forward-shadow-paid-adoption-archive POLICY_ID 未来窗口带时区开始时间
+fund-research forward-shadow-paid-adoption-read-archive ASSESSMENT_ID
 ```
 
 评价使用已到账案例，零收益案例计入建议数量和目标日均值，并单独返回数量。政策绑定采用登记、评价、比较及相关研究源码的文件哈希；这些文件变化时，原政策保持未知状态。`research_threshold_reached` 表示已评价案例达到冻结研究门槛；资金约束、缺失建议、来源和公司行为按返回字段继续核查。结果不授权主账户策略或订单。上述门槛属于研究策略参数，主账户 20 笔胜率提醒继续按独立口径统计。
+
+存证入口接受未来模拟窗口的实际开始时间，在该时间之前保存同一次评价的案例投影及写后观察。重验会重新读取政策和当前案例；投影或源码变化时返回未知。独立时间及非协作写入保持未知；账户策略接线仍需验证资金与份额约束。

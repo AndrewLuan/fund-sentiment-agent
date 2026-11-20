@@ -13,6 +13,7 @@ forward-provisional-decision 读取舆情账户的交易与冻结证明，输出
 forward-provisional-alert-refresh/ack 分别持久化暂定门槛观察及确认调用方已处理事件；
 事件交接保留用户送达状态未知，由外部运行会话按实际投递结果决定何时确认。
 forward-shadow-paid-adoption-* 固定并复核采用研究政策，评价未来到账建议的同例净收益。
+其中 archive/read-archive 在未来窗口前保存评价投影并复核当前案例。
 forward-provisional-trade-research 归档暂定案例并运行非 LLM 开发折评价，
 保留样本质量、时间隔离和独立案例版本；账户余额与模拟订单由其他入口维护。
 forward-provisional-select 根据已保存研究重算候选并输出暂定选择，目标为已结清
@@ -1633,6 +1634,39 @@ def forward_shadow_paid_adoption_assess(
         ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
     ) as session:
         result = assess_policy(session, policy_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-adoption-archive")
+@friendly_errors
+def forward_shadow_paid_adoption_archive(
+    ctx: typer.Context,
+    policy_id: str,
+    future_start: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """在指定未来窗口前保存达到研究门槛的评价投影。"""
+    from .paid_shadow_adoption_archive import freeze_assessment
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = freeze_assessment(session, policy_id, future_start=future_start)
+    output(result)
+
+
+@app.command("forward-shadow-paid-adoption-read-archive")
+@friendly_errors
+def forward_shadow_paid_adoption_read_archive(
+    ctx: typer.Context, assessment_id: str, live_config: Path = Path("config/forward.json")
+):
+    """重验已保存采用评价与当前案例投影。"""
+    from .paid_shadow_adoption_archive import read_assessment
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = read_assessment(session, assessment_id)
     output(result)
 
 
