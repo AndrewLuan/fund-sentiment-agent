@@ -15,7 +15,9 @@ from contextlib import closing
 from copy import deepcopy
 from datetime import time
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -183,26 +185,59 @@ def _dump_plan(value):
     return result
 
 
+@lru_cache(maxsize=32)
+def _compiled_source_details(filename, raw):
+    """按完整源码内容缓存不可变的源码摘要与编译结果。"""
+    tree, root = ast.parse(raw, filename=filename), compile(raw, filename, "exec")
+    result = {}
+
+    def visit(node, code, prefix):
+        body = getattr(node, "body", ())
+        named = {getattr(item, "name", None) for item in body} - {None}
+        for name in named:
+            nodes = [item for item in body if getattr(item, "name", None) == name]
+            codes = [
+                item
+                for item in code.co_consts
+                if isinstance(item, types.CodeType) and item.co_name == name
+            ]
+            if len(nodes) != 1 or len(codes) != 1:
+                continue
+            child, child_code = nodes[0], codes[0]
+            qualified = (*prefix, name)
+            source = ast.get_source_segment(raw, child)
+            if source:
+                result[".".join(qualified)] = (
+                    child_code,
+                    hashlib.sha256(source.encode()).hexdigest(),
+                )
+            if isinstance(getattr(child, "body", None), list):
+                visit(child, child_code, qualified)
+
+    visit(tree, root, ())
+    return MappingProxyType(result)
+
+
+_LOADED_SOURCE_CACHE = _compiled_source_details
+_LOADED_SOURCE_CACHE_CODE = _compiled_source_details.__wrapped__.__code__
+
+
 def _function_identity(function):
-    """校验当前加载函数，并对函数本身源码计算身份。"""
+    """读取当前源码并核对实时加载的函数身份。"""
+    if (
+        _compiled_source_details is not _LOADED_SOURCE_CACHE
+        or _compiled_source_details.__wrapped__.__code__ != _LOADED_SOURCE_CACHE_CODE
+    ):
+        raise ValueError("strategy source cache changed")
     path = Path(inspect.getsourcefile(function))
     raw = path.read_text(encoding="utf-8")
-    tree, code = ast.parse(raw, filename=str(path)), compile(raw, str(path), "exec")
-    node = tree
-    for part in function.__qualname__.split("."):
-        candidates = [item for item in node.body if getattr(item, "name", None) == part]
-        codes = [
-            item
-            for item in code.co_consts
-            if isinstance(item, types.CodeType) and item.co_name == part
-        ]
-        if len(candidates) != 1 or len(codes) != 1:
-            raise ValueError("strategy plan source unavailable")
-        node, code = candidates[0], codes[0]
-    source = ast.get_source_segment(raw, node)
-    if not source or function.__code__ != code:
+    entry = _compiled_source_details(str(path), raw).get(function.__qualname__)
+    if entry is None:
+        raise ValueError("strategy plan source unavailable")
+    code, digest = entry
+    if function.__code__ != code:
         raise ValueError("strategy plan loaded function differs from source")
-    return hashlib.sha256(source.encode()).hexdigest()
+    return digest
 
 
 def _sources():
@@ -246,6 +281,7 @@ def _sources():
         "live.initial_policy": live.LiveSession._initial_policy,
         "live.valuation_dates": live.valuation_dates,
         "strategy.function_identity": _function_identity,
+        "strategy.compiled_source_details": _compiled_source_details.__wrapped__,
         "strategy.model_integrity": _model_integrity,
         "strategy.parse_plan": _parse_plan,
         "strategy.dump_plan": _dump_plan,
