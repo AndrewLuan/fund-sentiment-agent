@@ -11,9 +11,9 @@ from fund_research.collection_dispatch import (
     record_worker_result,
     summarize_dispatch,
 )
+from fund_research.collection_report_diagnostics import summarize_with_report_status
 from fund_research.models import SearchRunInput
 from fund_research.terra_handoff import freeze_plan, record_capture
-from fund_research.collection_report_diagnostics import summarize_with_report_status
 
 
 def make_plan(tmp_path):
@@ -171,7 +171,9 @@ def test_completed_worker_identifies_omitted_registered_capture(tmp_path):
     )
     items = {
         row["search_run_id"]: row
-        for row in summarize_with_report_status(ledger, plan["dispatch_id"])["workers"][0]["captures"]
+        for row in summarize_with_report_status(ledger, plan["dispatch_id"])["workers"][0][
+            "captures"
+        ]
     }
     assert items[first]["worker_report_status"] == "reported_before_cutoff"
     assert items[first]["prediction_input_status"] == "available_caller_declared"

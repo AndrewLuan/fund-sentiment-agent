@@ -66,7 +66,9 @@ def test_unselected_buy_creates_orders_in_both_arms(tmp_path, monkeypatch):
 
     def sell_policy(*args):
         result = policy_reader(*args)
-        result["event"]["identity"]["plan"].update(action="sell", target="paid_sell_minus_holding_control_net_profit")
+        result["event"]["identity"]["plan"].update(
+            action="sell", target="paid_sell_minus_holding_control_net_profit"
+        )
         return result
 
     monkeypatch.setattr(plans.policies, "read_policy", sell_policy)

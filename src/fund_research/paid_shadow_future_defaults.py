@@ -6,6 +6,8 @@ from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 from . import local_event_proofs as proofs
+from . import paid_shadow_adoption_assessment as assessment
+from . import paid_shadow_adoption_policy as policies
 from . import paid_shadow_future as future
 from . import paid_shadow_model as models
 from . import shadow_advice_horizon_defaults as horizon_defaults
@@ -35,6 +37,7 @@ def prepare_future_plans(session):
             end = _instant(datetime.combine(end_date, time.max, _ZONE))
             events, _, _ = proofs._records(session.ledger, now, *future._PLAN)
             model_events, _, _ = proofs._records(session.ledger, now, *models._EVENTS)
+            policy_events, _, policy_finals = proofs._records(session.ledger, now, *policies._NAMES)
             funds = sorted(session.funds)
             output = []
             for action, target in future._TARGETS.items():
@@ -78,6 +81,85 @@ def prepare_future_plans(session):
                         }
                     )
                     continue
+                completed = []
+                for event in policy_events.values():
+                    spec = future.FuturePlan.model_validate(event["identity"]["plan"])
+                    ended = _instant(spec.end_at)
+                    if (
+                        spec.action == action
+                        and spec.target == target
+                        and set(spec.fund_codes) == set(funds)
+                        and ended < start
+                    ):
+                        completed.append((ended, event, spec))
+                preferred_model = None
+                selection = None
+                if completed:
+                    latest_end = max(item[0] for item in completed)
+                    latest = [item for item in completed if item[0] == latest_end]
+                    if len(latest) != 1:
+                        output.append(
+                            {
+                                "action": action,
+                                "status": "unknown",
+                                "reason": "assessment_window_ambiguous",
+                            }
+                        )
+                        continue
+                    _, policy_event, previous = latest[0]
+                    if policy_event["event_id"] not in policy_finals:
+                        output.append(
+                            {
+                                "action": action,
+                                "status": "unknown",
+                                "reason": "assessment_policy_unavailable",
+                            }
+                        )
+                        continue
+                    if latest_end > now:
+                        checked = {"status": "waiting", "reason": "assessment_window_open"}
+                    else:
+                        checked = assessment.assess_policy(session, policy_event["record_id"])
+                    if checked.get("status") == "waiting":
+                        preferred_model = previous.model_id
+                        selection = {
+                            "policy_id": policy_event["record_id"],
+                            "status": "waiting",
+                            "reason": checked.get("reason"),
+                        }
+                    elif checked.get("status") != "observed" or checked.get("outcome") not in {
+                        "research_threshold_reached",
+                        "research_threshold_not_reached",
+                        "insufficient_samples",
+                    }:
+                        output.append(
+                            {
+                                "action": action,
+                                "status": "unknown",
+                                "reason": "assessment_unavailable",
+                                "assessment": checked,
+                            }
+                        )
+                        continue
+                    else:
+                        assessed_at = _instant(checked["observed_at"])
+                        current = _instant(session.clock())
+                        if assessed_at > current or current >= start:
+                            output.append(
+                                {
+                                    "action": action,
+                                    "status": "waiting",
+                                    "reason": "assessment_outside_future_window",
+                                }
+                            )
+                            continue
+                        selection = {
+                            "policy_id": policy_event["record_id"],
+                            "outcome": checked["outcome"],
+                            "observed_at": checked["observed_at"],
+                        }
+                        if checked["outcome"] == "research_threshold_reached":
+                            preferred_model = previous.model_id
                 candidates = []
                 unavailable = []
                 for event in model_events.values():
@@ -107,13 +189,23 @@ def prepare_future_plans(session):
                     )
                     continue
                 newest = max(item[0] for item in candidates)
-                selected = [event for observed, event in candidates if observed == newest]
+                selected = (
+                    [
+                        event
+                        for observed, event in candidates
+                        if event["record_id"] == preferred_model
+                    ]
+                    if preferred_model
+                    else [event for observed, event in candidates if observed == newest]
+                )
                 if len(selected) != 1:
                     output.append(
                         {
                             "action": action,
                             "status": "unknown",
-                            "reason": "model_identity_ambiguous",
+                            "reason": "assessed_model_unavailable"
+                            if preferred_model
+                            else "model_identity_ambiguous",
                         }
                     )
                     continue
@@ -129,7 +221,7 @@ def prepare_future_plans(session):
                     "end_at": end.isoformat(),
                 }
                 result = future.register_plan(session, request)
-                output.append({"action": action, **result})
+                output.append({"action": action, **result, "selection": selection})
             return {
                 "status": "observed"
                 if all(row["status"] == "locally_recorded" for row in output)

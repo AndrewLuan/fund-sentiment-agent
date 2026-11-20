@@ -9,8 +9,7 @@ from fund_research.cli import app
 
 
 def test_collection_commands_forward_existing_ledger_requests(tmp_path, monkeypatch):
-    from fund_research import collection_dispatch
-    from fund_research import collection_report_diagnostics
+    from fund_research import collection_dispatch, collection_report_diagnostics
 
     live, _, _ = test_live.rig.__wrapped__(tmp_path)
     live.initialize()

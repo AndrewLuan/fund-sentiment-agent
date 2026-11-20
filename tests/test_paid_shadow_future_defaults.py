@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
+import pytest
 from test_paid_shadow_freeze import rig as rig
 from test_paid_shadow_future import setup_future as setup_future
 from typer.testing import CliRunner
@@ -173,3 +174,192 @@ def test_registered_model_produces_idempotent_future_plan(setup_future, monkeypa
     again = defaults.prepare_future_plans(session)
     assert again["plans"][0]["plan_id"] == first["plans"][0]["plan_id"]
     assert again["plans"][0]["created"] is False
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        ("research_threshold_reached", "b"),
+        ("research_threshold_not_reached", "c"),
+        ("insufficient_samples", "c"),
+        ("waiting", "b"),
+    ],
+)
+def test_completed_assessment_handoff_uses_correct_model(monkeypatch, outcome, expected):
+    session = setup(monkeypatch)
+    plan = {
+        "model_id": "b" * 64,
+        "horizon_protocol_id": "a" * 64,
+        "action": "buy",
+        "target": "paid_buy_net_profit",
+        "fund_codes": ["000001"],
+        "forecast_start_time": "20:30",
+        "forecast_window_minutes": 15,
+        "start_at": "2025-12-01T00:00:00+00:00",
+        "end_at": "2025-12-31T00:00:00+00:00",
+    }
+    policy = {"event_id": "event", "record_id": "policy", "identity": {"plan": plan}}
+    models = {
+        key: {
+            "record_id": key * 64,
+            "identity": {"fund_code": "buy", "target": "paid_buy_net_profit"},
+        }
+        for key in ("b", "c")
+    }
+
+    def records(_ledger, _now, *names):
+        if names == defaults.policies._NAMES:
+            return {"p": policy}, {}, {"event": object()}
+        return (models if names == defaults.models._EVENTS else {}), {}, {}
+
+    monkeypatch.setattr(defaults.proofs, "_records", records)
+    monkeypatch.setattr(
+        defaults.models,
+        "read_model",
+        lambda _s, mid: {
+            "status": "locally_recorded",
+            "sync_observation": {
+                "observed_at": "2025-12-30T00:00:00+00:00"
+                if mid.startswith("b")
+                else "2025-12-31T00:00:00+00:00"
+            },
+        },
+    )
+    monkeypatch.setattr(
+        defaults.assessment,
+        "assess_policy",
+        lambda *_: (
+            {"status": "waiting", "reason": "no_paired_cases"}
+            if outcome == "waiting"
+            else {
+                "status": "observed",
+                "outcome": outcome,
+                "observed_at": "2026-01-01T00:00:00+00:00",
+            }
+        ),
+    )
+    requests = []
+    monkeypatch.setattr(
+        defaults.future,
+        "register_plan",
+        lambda _s, request: requests.append(request) or {"status": "locally_recorded"},
+    )
+    result = defaults.prepare_future_plans(session)
+    assert requests[0]["model_id"] == expected * 64
+    assert result["plans"][0]["selection"]["policy_id"] == "policy"
+
+
+def test_open_previous_window_keeps_model_without_reading_future_outcome(monkeypatch):
+    session = setup(monkeypatch)
+    plan = {
+        "model_id": "b" * 64,
+        "horizon_protocol_id": "a" * 64,
+        "action": "buy",
+        "target": "paid_buy_net_profit",
+        "fund_codes": ["000001"],
+        "forecast_start_time": "20:30",
+        "forecast_window_minutes": 15,
+        "start_at": "2025-12-01T00:00:00+00:00",
+        "end_at": "2026-01-02T00:00:00+00:00",
+    }
+    event = {"event_id": "e", "record_id": "p", "identity": {"plan": plan}}
+    model = {
+        "record_id": "b" * 64,
+        "identity": {"fund_code": "buy", "target": "paid_buy_net_profit"},
+    }
+
+    def records(_ledger, _now, *names):
+        if names == defaults.policies._NAMES:
+            return {"p": event}, {}, {"e": object()}
+        return ({"m": model} if names == defaults.models._EVENTS else {}), {}, {}
+
+    monkeypatch.setattr(defaults.proofs, "_records", records)
+    monkeypatch.setattr(
+        defaults.models,
+        "read_model",
+        lambda *_: {
+            "status": "locally_recorded",
+            "sync_observation": {"observed_at": "2025-12-30T00:00:00+00:00"},
+        },
+    )
+    monkeypatch.setattr(
+        defaults.assessment,
+        "assess_policy",
+        lambda *_: (_ for _ in ()).throw(AssertionError("future outcome read")),
+    )
+    requests = []
+    monkeypatch.setattr(
+        defaults.future,
+        "register_plan",
+        lambda _s, request: requests.append(request) or {"status": "locally_recorded"},
+    )
+    result = defaults.prepare_future_plans(session)
+    assert requests[0]["model_id"] == "b" * 64
+    assert result["plans"][0]["selection"]["reason"] == "assessment_window_open"
+
+
+def test_unknown_assessment_does_not_claim_next_window(monkeypatch):
+    session = setup(monkeypatch)
+    plan = {
+        "model_id": "b" * 64,
+        "horizon_protocol_id": "a" * 64,
+        "action": "buy",
+        "target": "paid_buy_net_profit",
+        "fund_codes": ["000001"],
+        "forecast_start_time": "20:30",
+        "forecast_window_minutes": 15,
+        "start_at": "2025-12-01T00:00:00+00:00",
+        "end_at": "2025-12-31T00:00:00+00:00",
+    }
+    event = {"event_id": "e", "record_id": "p", "identity": {"plan": plan}}
+    monkeypatch.setattr(
+        defaults.proofs,
+        "_records",
+        lambda _l, _n, *names: (
+            ({"p": event}, {}, {"e": object()})
+            if names == defaults.policies._NAMES
+            else ({}, {}, {})
+        ),
+    )
+    monkeypatch.setattr(defaults.assessment, "assess_policy", lambda *_: {"status": "unknown"})
+    result = defaults.prepare_future_plans(session)
+    assert result["plans"][0]["reason"] == "assessment_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("end_at", "duplicate", "reason"),
+    [
+        ("2025-12-31T00:00:00+00:00", True, "assessment_window_ambiguous"),
+    ],
+)
+def test_pending_or_ambiguous_latest_window_waits(monkeypatch, end_at, duplicate, reason):
+    session = setup(monkeypatch)
+    plan = {
+        "model_id": "b" * 64,
+        "horizon_protocol_id": "a" * 64,
+        "action": "buy",
+        "target": "paid_buy_net_profit",
+        "fund_codes": ["000001"],
+        "forecast_start_time": "20:30",
+        "forecast_window_minutes": 15,
+        "start_at": "2025-12-01T00:00:00+00:00",
+        "end_at": end_at,
+    }
+    events = {"p": {"event_id": "e", "record_id": "p", "identity": {"plan": plan}}}
+    finals = {"e": object()}
+    if duplicate:
+        events["q"] = {"event_id": "f", "record_id": "q", "identity": {"plan": plan}}
+        finals["f"] = object()
+    monkeypatch.setattr(
+        defaults.proofs,
+        "_records",
+        lambda _l, _n, *names: (
+            (events, {}, finals) if names == defaults.policies._NAMES else ({}, {}, {})
+        ),
+    )
+    monkeypatch.setattr(
+        defaults.assessment,
+        "assess_policy",
+        lambda *_: (_ for _ in ()).throw(AssertionError("unexpected assessment")),
+    )
+    assert defaults.prepare_future_plans(session)["plans"][0]["reason"] == reason

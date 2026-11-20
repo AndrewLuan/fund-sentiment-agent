@@ -19,9 +19,13 @@ def summarize_with_report_status(ledger, dispatch_id):
         )
         cutoff = _instant(plan["information_cutoff"])
         for worker in summary["workers"]:
-            reports = [event for event in events.values() if event["worker_id"] == worker["worker_id"]]
+            reports = [
+                event for event in events.values() if event["worker_id"] == worker["worker_id"]
+            ]
             for capture in worker["captures"]:
-                matching = [event for event in reports if capture["search_run_id"] in event["capture_ids"]]
+                matching = [
+                    event for event in reports if capture["search_run_id"] in event["capture_ids"]
+                ]
                 times = [
                     _instant(observations[event["event_id"]]["observed_at"])
                     for event in matching
