@@ -3,6 +3,7 @@
 # 输入输出与副作用：先按截止排序，再逐项持锁重新读取并处理；失败单列。
 # 独立时钟和来源认证保持未知；研究结果与主账户胜率分开。
 
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -13,6 +14,7 @@ from . import shadow_advice_horizon_binding as bindings
 from . import shadow_advice_horizon_control as controls
 from . import shadow_advice_horizon_priority as priority
 from . import shadow_advice_horizon_protocol as plans
+from .models import Forecast
 from .paper import AdviceIntent, _instant
 
 _ORDER = "unbound_timely_first_deadline_ascending_scenario_id_ascending"
@@ -25,19 +27,55 @@ def _read_advice(session, scenario_id):
     if not path.is_file() or path.is_symlink():
         raise ValueError("shadow store unavailable")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
         if db.execute("SELECT value FROM shadow_meta WHERE key='kind'").fetchone() != (
             "shadow-v1",
         ):
             raise ValueError("shadow store identity unavailable")
-        return db.execute(
+        row = db.execute(
             "SELECT id,payload,status,detail FROM shadow_advice WHERE id=?", (scenario_id,)
         ).fetchone()
+        verified = (
+            db.execute(
+                "SELECT payload_sha256,proof FROM shadow_advice_verified WHERE id=?", (scenario_id,)
+            ).fetchone()
+            if row is not None and row[2] == "submitted"
+            else None
+        )
+        db.rollback()
+        return row, verified
+
+
+def _frozen_prediction(verified, raw, intent):
+    """读取场景冻结的预测及 V3 协议提示；绑定器随后核验完整来源。"""
+    if verified is None or verified[0] != hashlib.sha256(raw.encode()).hexdigest():
+        raise ValueError("shadow prediction proof unavailable")
+    proof = json.loads(verified[1])
+    prediction = Forecast.model_validate(proof["prediction"])
+    if (
+        prediction.prediction_id != intent.prediction_id
+        or prediction.fund_code != intent.fund_code
+        or prediction.target_nav_date != intent.execution_date
+        or _instant(prediction.deadline) != _instant(intent.deadline)
+        or _instant(prediction.information_cutoff) >= _instant(intent.deadline)
+    ):
+        raise ValueError("shadow prediction scope or timing mismatch")
+    protocol_id = (
+        proof.get("horizon_protocol_id") if proof.get("origin") == "main_strategy_v3" else None
+    )
+    if proof.get("origin") == "main_strategy_v3" and (
+        not isinstance(protocol_id, str)
+        or len(protocol_id) != 64
+        or any(char not in "0123456789abcdef" for char in protocol_id)
+    ):
+        raise ValueError("v3 horizon identity unavailable")
+    return prediction, protocol_id
 
 
 def _process_one(session, scenario_id):
     try:
         with session.lock, session.ledger.lock:
-            row = _read_advice(session, scenario_id)
+            row, verified = _read_advice(session, scenario_id)
             if row is None:
                 return {
                     "scenario_id": scenario_id,
@@ -58,20 +96,40 @@ def _process_one(session, scenario_id):
             }
             if status != "submitted":
                 return {**item, "status": "waiting", "reason": "shadow_advice_not_submitted"}
+            prediction, fixed_protocol = _frozen_prediction(verified, raw, intent)
             now = _instant(session.clock())
             events, _, _ = plans._records(session, now)
-            candidates = []
-            for event in events.values():
-                policy = plans._policy(event["identity"]["policy"])
-                if (
-                    _instant(policy.start_at) <= _instant(intent.deadline)
-                    and _instant(intent.deadline).astimezone(plans._ZONE).date() <= policy.end_date
-                    and intent.fund_code in policy.funds
-                ):
-                    candidates.append(event)
-            if len(candidates) != 1:
-                return {**item, "status": "unknown", "reason": "protocol_unavailable_or_ambiguous"}
-            protocol_id = candidates[0]["record_id"]
+            existing, _, _ = bindings._records(session, now)
+            previous = [
+                event
+                for event in existing.values()
+                if event["identity"]["binding"]["scenario_id"] == scenario_id
+            ]
+            if len(previous) > 1:
+                raise ValueError("existing binding ambiguous")
+            if previous:
+                protocol_id = previous[0]["identity"]["binding"]["protocol_id"]
+                if fixed_protocol is not None and protocol_id != fixed_protocol:
+                    raise ValueError("existing binding conflicts with v3 protocol")
+            else:
+                candidates = []
+                for event in events.values():
+                    policy = plans._policy(event["identity"]["policy"])
+                    if (
+                        _instant(policy.start_at) <= _instant(prediction.information_cutoff)
+                        and _instant(prediction.information_cutoff).astimezone(plans._ZONE).date()
+                        <= policy.end_date
+                        and intent.fund_code in policy.funds
+                        and (fixed_protocol is None or event["record_id"] == fixed_protocol)
+                    ):
+                        candidates.append(event)
+                if len(candidates) != 1:
+                    return {
+                        **item,
+                        "status": "unknown",
+                        "reason": "protocol_unavailable_or_ambiguous",
+                    }
+                protocol_id = candidates[0]["record_id"]
             result = bindings.register_binding(
                 session, protocol_id=protocol_id, scenario_id=scenario_id
             )
