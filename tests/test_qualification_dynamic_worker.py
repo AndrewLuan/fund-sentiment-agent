@@ -154,3 +154,23 @@ def test_worker_locks_block_parent_and_interruption_releases_them(session):
     with closing(sqlite3.connect(session.root / "pair.sqlite3", timeout=0)) as db:
         db.execute("UPDATE evidence SET value='after'")
         db.commit()
+
+
+def test_import_does_not_install_process_audit_hook():
+    """只有工作进程显式初始化时才注册一次不可移除的 hook。"""
+    script = """
+import sys
+calls = []
+sys.addaudithook = calls.append
+from fund_research import qualification_dynamic_evidence as dynamic
+assert dynamic._audit not in calls
+before = len(calls)
+dynamic.initialize_worker_observer()
+dynamic.initialize_worker_observer()
+assert len(calls) == before + 1
+assert calls[-1] is dynamic._audit
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=15
+    )
+    assert result.returncode == 0, result.stderr
