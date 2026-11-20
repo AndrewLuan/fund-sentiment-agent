@@ -7,6 +7,7 @@
 # 截止、竞争或中断不会补写证明。外部时钟、来源与最后一层持久性保持未知。
 
 import ast
+import builtins
 import hashlib
 import inspect
 import json
@@ -186,9 +187,10 @@ def _dump_plan(value):
 
 
 @lru_cache(maxsize=32)
-def _compiled_source_details(filename, raw):
+def _compiled_source_details(filename, raw, dependencies):
     """按完整源码内容缓存不可变的源码摘要与编译结果。"""
-    tree, root = ast.parse(raw, filename=filename), compile(raw, filename, "exec")
+    parse, segment, compiler, digest, code_type, freeze = (item[0] for item in dependencies[:6])
+    tree, root = parse(raw, filename=filename), compiler(raw, filename, "exec")
     result = {}
 
     def visit(node, code, prefix):
@@ -199,23 +201,23 @@ def _compiled_source_details(filename, raw):
             codes = [
                 item
                 for item in code.co_consts
-                if isinstance(item, types.CodeType) and item.co_name == name
+                if isinstance(item, code_type) and item.co_name == name
             ]
             if len(nodes) != 1 or len(codes) != 1:
                 continue
             child, child_code = nodes[0], codes[0]
             qualified = (*prefix, name)
-            source = ast.get_source_segment(raw, child)
+            source = segment(raw, child)
             if source:
                 result[".".join(qualified)] = (
                     child_code,
-                    hashlib.sha256(source.encode()).hexdigest(),
+                    digest(source.encode()).hexdigest(),
                 )
             if isinstance(getattr(child, "body", None), list):
                 visit(child, child_code, qualified)
 
     visit(tree, root, ())
-    return MappingProxyType(result)
+    return freeze(result)
 
 
 _LOADED_SOURCE_CACHE = _compiled_source_details
@@ -231,7 +233,22 @@ def _function_identity(function):
         raise ValueError("strategy source cache changed")
     path = Path(inspect.getsourcefile(function))
     raw = path.read_text(encoding="utf-8")
-    entry = _compiled_source_details(str(path), raw).get(function.__qualname__)
+    tools = (
+        ast.parse,
+        ast.get_source_segment,
+        compile,
+        hashlib.sha256,
+        types.CodeType,
+        MappingProxyType,
+        getattr(ast, "_splitlines_no_ff", None),
+        getattr(ast, "_pad_whitespace", None),
+        getattr(ast, "compile", builtins.compile),
+        getattr(ast, "PyCF_ONLY_AST", None),
+        getattr(ast, "PyCF_TYPE_COMMENTS", None),
+        getattr(ast, "PyCF_OPTIMIZED_AST", None),
+    )
+    dependencies = tuple((item, getattr(item, "__code__", None)) for item in tools)
+    entry = _compiled_source_details(str(path), raw, dependencies).get(function.__qualname__)
     if entry is None:
         raise ValueError("strategy plan source unavailable")
     code, digest = entry

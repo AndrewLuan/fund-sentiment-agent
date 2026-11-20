@@ -1,6 +1,7 @@
 """验证源码解析缓存与逐次解析的身份及失效语义一致。"""
 
 import ast
+import builtins
 import hashlib
 import importlib.util
 import inspect
@@ -50,7 +51,22 @@ def test_cold_and_warm_results_match_uncached_and_are_immutable(tmp_path):
         assert policy._function_identity(function) == uncached(function)
     info = policy._compiled_source_details.cache_info()
     assert info.misses == 1 and info.hits == 3
-    details = policy._compiled_source_details(str(path), raw)
+    tools = (
+        ast.parse,
+        ast.get_source_segment,
+        builtins.compile,
+        hashlib.sha256,
+        types.CodeType,
+        types.MappingProxyType,
+        getattr(ast, "_splitlines_no_ff", None),
+        getattr(ast, "_pad_whitespace", None),
+        getattr(ast, "compile", builtins.compile),
+        getattr(ast, "PyCF_ONLY_AST", None),
+        getattr(ast, "PyCF_TYPE_COMMENTS", None),
+        getattr(ast, "PyCF_OPTIMIZED_AST", None),
+    )
+    deps = tuple((item, getattr(item, "__code__", None)) for item in tools)
+    details = policy._compiled_source_details(str(path), raw, deps)
     with pytest.raises(TypeError):
         details["plain"] = None
     for function in (module.duplicate, module.factory()):
@@ -80,3 +96,38 @@ def test_replaced_cache_entrypoint_is_rejected(monkeypatch):
     monkeypatch.setattr(policy, "_compiled_source_details", lambda *_: {})
     with pytest.raises(ValueError, match="source cache changed"):
         policy._function_identity(policy._sources)
+
+
+def test_changed_parser_identity_invalidates_cached_parse(tmp_path, monkeypatch):
+    _, _, module = loaded_module(tmp_path)
+    before = policy._function_identity(module.plain)
+    original = ast.parse
+    calls = []
+
+    def wrapped(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", wrapped)
+    assert policy._function_identity(module.plain) == before
+    assert len(calls) == 1
+    assert policy._function_identity(module.plain) == before
+    assert len(calls) == 1
+
+
+def test_changed_source_segment_helper_invalidates_cached_parse(tmp_path, monkeypatch):
+    _, _, module = loaded_module(tmp_path)
+    before = policy._function_identity(module.plain)
+    original = ast._splitlines_no_ff
+    calls = []
+
+    def wrapped(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(ast, "_splitlines_no_ff", wrapped)
+    assert policy._function_identity(module.plain) == before
+    assert calls
+    count = len(calls)
+    assert policy._function_identity(module.plain) == before
+    assert len(calls) == count
