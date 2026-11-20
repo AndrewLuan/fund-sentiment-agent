@@ -2385,16 +2385,16 @@ def forward_provisional_alert_refresh(
     ctx: typer.Context,
     live_config: Path = Path("config/forward.json"),
 ):
-    """登记当前暂定门槛观察并列出待处理提醒事件。"""
-    from .provisional_alert_outbox import pending_events, record_live_observation
+    """复核公告覆盖、登记暂定门槛并列出待处理提醒事件。"""
+    from .workflow_alert_refresh import refresh_workflow_alert
 
     with _existing_research_session(
         ctx.obj["root"], live_config, ["sentiment"], read_only=True
     ) as session:
-        with session.lock:
-            result = record_live_observation(session)
-            pending = pending_events(session.root / "provisional-alerts.sqlite3")
-    output({**result, "pending_events": pending})
+        result = refresh_workflow_alert(session)
+    inspection = result["inspection"]
+    observation = inspection["provisional_outbox"] if inspection is not None else {}
+    output({**observation, **result})
 
 
 @app.command("forward-provisional-alert-ack")

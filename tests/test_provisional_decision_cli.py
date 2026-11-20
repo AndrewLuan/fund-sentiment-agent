@@ -121,13 +121,14 @@ def test_failed_audit_returns_no_stale_decision(tmp_path, monkeypatch):
 def test_alert_refresh_and_caller_ack_use_persisted_events(tmp_path, monkeypatch):
     import test_live
 
-    from fund_research import workflow_proof_audit
+    from fund_research import reviewed_workflow_discovery, reviewed_workflow_win_rate
 
     live, _, _ = test_live.rig.__wrapped__(tmp_path)
     live.initialize()
     config = config_for(live, tmp_path)
     source = synthetic_audit(["1"] * 11 + ["-1"] * 9)
-    monkeypatch.setattr(workflow_proof_audit, "audit_proven_workflow", lambda *_: source)
+    monkeypatch.setattr(reviewed_workflow_discovery, "audit_proven_workflow", lambda *_: source)
+    monkeypatch.setattr(reviewed_workflow_win_rate, "audit_proven_workflow", lambda *_: source)
     command = ["forward-provisional-alert-refresh", "--live-config", str(config)]
     first = CliRunner().invoke(app, command)
     assert first.exit_code == 0, first.output
@@ -136,10 +137,25 @@ def test_alert_refresh_and_caller_ack_use_persisted_events(tmp_path, monkeypatch
     assert event["kind"] == "threshold_crossed"
     assert event["delivery_status"] == "unknown"
     assert payload["pending_events"] == [event]
+    assert payload["inspection_error"] is None
+    assert payload["inspection"]["unknown_count"] == 20
     repeat = CliRunner().invoke(app, command)
     assert repeat.exit_code == 0, repeat.output
     assert json.loads(repeat.stdout)["pending_events"] == [event]
     assert json.loads(repeat.stdout)["event"] is None
+    from fund_research import workflow_alert_refresh
+
+    with monkeypatch.context() as failure:
+
+        def fail_inspection(*_args, **_kwargs):
+            raise ValueError("synthetic inspection failure")
+
+        failure.setattr(workflow_alert_refresh, "inspect_discovered_workflow", fail_inspection)
+        failed = CliRunner().invoke(app, command)
+    assert failed.exit_code == 0, failed.output
+    failed_payload = json.loads(failed.stdout)
+    assert failed_payload["inspection_error"]["message"] == "synthetic inspection failure"
+    assert failed_payload["pending_events"] == [event]
     ack = [
         "forward-provisional-alert-ack",
         event["event_id"],

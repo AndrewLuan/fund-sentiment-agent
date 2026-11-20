@@ -65,7 +65,7 @@
 
 净值刷新后立即用 `forward-counterfactual-list` 查找需要推进的共同影子场景。入场未完成且 `recovery_status=eligible_for_retry` 时，使用发现结果的原计划、意图、预测和可选信号身份重试 `forward-counterfactual-create`；逾期、停用或证据未知时保留原因。核验各基金赎回公告后，对已有买单的场景执行 `forward-counterfactual-refresh SCENARIO_KEY --redemption-status 状态`，以 `open`、`closed` 或 `unknown` 明确本基金状态，并使用本轮已保存批次推进买入及冻结期限退出；再执行 `forward-counterfactual-audit SCENARIO_KEY` 和 `forward-counterfactual-archive SCENARIO_KEY`。将结果、公告来源及实际时间保存；账户、公告或来源未知时保留原因。审计事件和回执已写但确认中断时，重新审计并以 `--fresh-review` 保存实际新确认时间。归档正负案例与主账户胜率分别统计。
 
-刷新后由一个运行子会话执行 `.venv/bin/fund-research forward-provisional-alert-refresh --live-config config/forward.json` 并读取 `pending_events`。首次达到至少 20 笔已完成买卖且到账、扣模拟费用后盈利笔数超过一半时，运行子会话向开发协调者返回暂定胜率及样本数；历史交易结果修订时关联原事件返回更正。协调者向用户输出结果，并说明模拟账本口径及返回的来源、公司行为等未核验状态。协调者输出后，由运行子会话执行 `.venv/bin/fund-research forward-provisional-alert-ack EVENT_ID --live-config config/forward.json`，记录调用方已处理；用户实际送达状态以投递渠道回执为准。没有待处理事件时保持安静。审计失败时报告错误并保留待处理事件。
+刷新后由一个运行子会话执行 `.venv/bin/fund-research forward-provisional-alert-refresh --live-config config/forward.json` 并读取 `pending_events`。该入口同时发现已保存的基金公司公告，返回本次逐笔复核覆盖和未知原因；暂定提醒事件保留其生成时的覆盖状态。首次达到至少 20 笔已完成买卖且到账、扣模拟费用后盈利笔数超过一半时，运行子会话向开发协调者返回暂定胜率及样本数；历史交易结果修订时关联原事件返回更正。协调者向用户输出结果，并说明模拟账本口径及返回的来源、公司行为等未核验状态。协调者输出后，由运行子会话执行 `.venv/bin/fund-research forward-provisional-alert-ack EVENT_ID --live-config config/forward.json`，记录调用方已处理；用户实际送达状态以投递渠道回执为准。没有待处理事件且 `inspection_error` 为空时保持安静。`inspection_error` 非空时报告本次复核错误，并继续交接 `pending_events` 中已持久化的事件；outbox 读取失败直接报告错误。
 
 官方日频净值更新后，分别看次日方向与 Brier 分数、相同日期的候选/频率对照、扣模拟费用后的账户收益。晚间申请使用未来开放日未知净值成交，买入之前的那一段涨跌不能算收益。少量正负案例只提出改进假设；新提示词/特征/非 LLM 模型另存方法，不能回写历史或直接宣称有效。只用已结算且早于当前预测的资料研究改进。
 
