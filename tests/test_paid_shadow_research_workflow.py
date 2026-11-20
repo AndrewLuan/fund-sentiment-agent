@@ -41,10 +41,17 @@ def test_research_workflow_continues_after_plan_error(monkeypatch, tmp_path):
     )
     result = workflow.run_research_workflow(session, project_root=tmp_path)
     assert calls == [
-        ("signal", session), ("research", session), ("prepare", session), ("score", session)
+        ("signal", session),
+        ("prepare", session),
+        ("research", session),
+        ("prepare", session),
+        ("score", session),
     ]
     assert result["status"] == "partial"
-    assert result["stages"][1]["result"]["reason"] == "stage_unavailable"
+    assert (
+        next(x for x in result["stages"] if x["stage"] == "research_plan")["result"]["reason"]
+        == "stage_unavailable"
+    )
     assert result["main_account_win_rate"] == "excluded"
 
 
@@ -81,10 +88,10 @@ def test_research_workflow_uses_registered_ledger_plans(rig, monkeypatch):
         lambda _: {"status": "observed", "plans": []},
     )
     result = workflow.run_research_workflow(session, project_root=Path.cwd())
-    plans = result["stages"][1]["result"]
+    plans = next(x["result"] for x in result["stages"] if x["stage"] == "research_plan")
     assert len(plans["items"]) == 2
     assert all(row["status"] == "locally_recorded" for row in plans["items"])
-    research = result["stages"][2]["result"]
+    research = next(x["result"] for x in result["stages"] if x["stage"] == "research_advance")
     assert len(research["plans"]) == 2
     assert any(row["status"] == "locally_recorded" for row in research["plans"])
     signal = result["stages"][0]["result"]

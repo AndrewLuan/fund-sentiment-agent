@@ -35,17 +35,23 @@ def run_research_workflow(session, *, project_root):
             session, defaults=defaults, selection_policy=selection_policy
         )
 
+    def prepare_adoption():
+        return paid_shadow_adoption_daily.prepare_policies(
+            session, defaults=paid_shadow_adoption_daily.load_defaults(project_root)
+        )
+
     # 已登记窗口的信号有预测截止时间，应先于可能耗时的训练和计划准备。
     run("future_signal", lambda: paid_shadow_future_daily.advance_signals(session))
+    run("future_plan", lambda: paid_shadow_future_defaults.prepare_future_plans(session))
+    run("adoption_plan", prepare_adoption)
     run("research_plan", prepare)
     run("research_advance", lambda: paid_shadow_research_daily.advance_research(session))
-    run("future_plan", lambda: paid_shadow_future_defaults.prepare_future_plans(session))
+    # 刚登记的新模型可在仍有时间时获得未来窗口；已有窗口保持原身份。
     run(
-        "adoption_plan",
-        lambda: paid_shadow_adoption_daily.prepare_policies(
-            session, defaults=paid_shadow_adoption_daily.load_defaults(project_root)
-        ),
+        "future_plan_after_research",
+        lambda: paid_shadow_future_defaults.prepare_future_plans(session),
     )
+    run("adoption_plan_after_research", prepare_adoption)
     run("future_score", lambda: paid_shadow_future_daily.score_registered(session))
     run("adoption_assessment", lambda: paid_shadow_adoption_daily.assess_policies(session))
     statuses = [item["result"]["status"] for item in stages]
