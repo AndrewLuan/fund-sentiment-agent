@@ -20,8 +20,9 @@ from . import forward_cycle_registry as cycles
 from . import local_event_proofs as proofs
 from . import sentiment_input_registry as inputs
 from . import sentiment_missing_decision as decisions
+from . import sentiment_missing_frozen_baseline as frozen_baseline
 from . import sentiment_missing_policy as policies
-from .models import Forecast
+from .models import Forecast, Method, method_content_id
 from .paper import _instant, policy_sha256
 
 _CONTRACT = "sentiment_missing_proof_v2"
@@ -31,9 +32,10 @@ _V4_SOURCE_CONTRACT_SHA256 = "e4a2dead53c2db0ddd8d1da6a7a38cfb339238f09c48aa1f7e
 _POLICY_MODEL = policies.MissingPolicyRequest
 _POLICY_VALIDATOR = _POLICY_MODEL.__pydantic_validator__
 _POLICY_MODEL_VALIDATE = _POLICY_MODEL.model_validate.__func__
+_METHOD_VALIDATOR = Method.__pydantic_validator__
 _POLICY_SCHEMA_SHA256 = "75e422fdbac3738b82a70fbf122f2876c01556df24b61d44ae1b8aa2f4b35f9a"
 _POLICY_CLASS_AST_SHA256 = "0328cea32bd649227757325f0b529ff935dfcb08f10b0a557d177c72dedb3751"
-_HISTORY_CONFIGURATION_SHA256 = "26160f957f3c5bd54b2984763fa633de6fdc5067920aebde7119ed3a97c2c201"
+_HISTORY_CONFIGURATION_SHA256 = "a3593c566113d48ea13500afde93e2002f92f6d055cd4cc8c950f6f3f854d4b6"
 _V1_POLICY_SOURCES = {
     "local_event_proofs.py": "12a94c00976e2f84eb139013b4368b4283570a1e3a428f5ab910664a80cfbdf6",
     "paired_portfolio_protocol.py": "0ba80f125484acc6daa833193859680fec95a19f40de532eee6c633c8d5ef063",
@@ -82,13 +84,16 @@ _ADDITIONAL_RUNTIME_SOURCES = {
     "workflow_trade_audit.py": "86705e1f0998b72ba5e94eb3df67323fb6cfadc3f8b6f477e8aa0d8869d0b133",
 }
 _SEMANTICS = {
+    "sentiment_missing_frozen_baseline.py": {
+        "read_frozen_baseline": "8ffe352da03d8a657200d7c97c0648a2218563a0542ef2c638673f58d32ba986",
+    },
     "sentiment_missing_history.py": {
         "_semantic_digest": "5576e82c1a7a1bbb5e2a6ff85358120884f1db9337dd97951b3b8743d3f88bd5",
-        "_compatible_runtime": "93fee2305b75802b6b9fd6ed121278bf04a320c5f25d377123f5d492da76c905",
+        "_compatible_runtime": "ecde3d1fd67041d6405f446282fbffa734b41fd3f3baef4e5f2d16fd83317d2a",
         "_contract": "3474b64e1bf4c05042421f4eeddd3b112e84242a911f560ec264ef1309927374",
         "_v4_source_contract": "5a955c3dd982d18d5c10be89c77fce196cca40f0ec2e1d9cb2d2dae835857724",
         "_verify_v1_collection": "1e2b584fc433c6b88aa260e139c2400bda3e865b0ddd8b0810ce57619ed9c939",
-        "_verified": "6371ee08d64bbbde864329a4f7ced3e285b159721b660c7f32bb861c9b3ec35a",
+        "_verified": "aa91df74d108ae183564d23a4a20c205d4a83ac6308e890d29ea454ef07ab8ca",
         "read_historical_missing_decision": "19f890fc56fd96ae904d199f38cbda4f27ad7d523f3058c4d7b6aef6e8c85929",
     },
     "sentiment_missing_decision.py": {
@@ -114,15 +119,16 @@ _LOADED_CHECKS = {
     "ledger.py": (
         "Ledger._read",
         "Ledger.records",
+        "Ledger.validate_forecast_dependencies",
         "validate_history",
         "_forecast_snapshot_history",
     ),
+    "models.py": ("method_content_id",),
     "trusted_model_bytes.py": ("read_bytes",),
     "sentiment_timing_score.py": ("_check_account_cycle", "_account_view", "_paper_identity"),
     "workflow_trade_audit.py": ("_check_cycle", "audit_workflow"),
     "local_event_proofs.py": ("_records",),
     "paired_portfolio_protocol.py": ("_digest",),
-    "forward_cycle_registry.py": ("read_cycle", "_paper_guard"),
     "paper.py": ("_instant", "policy_sha256", "PaperStore._load"),
     "collection_dispatch.py": (
         "_read_plan",
@@ -132,7 +138,15 @@ _LOADED_CHECKS = {
         "_existing_observations",
     ),
     "collection_input_audit.py": ("_same_cycle", "_cycle_sources_match"),
-    "terra_handoff.py": ("_read_plan", "_stored_cycle", "historical_sources_match"),
+    "terra_handoff.py": (
+        "_read_plan",
+        "_stored_cycle",
+        "_registered_cycle",
+        "_sources_match",
+        "_sync_v2_plan",
+        "historical_sources_match",
+    ),
+    "forward_cycle_registry.py": ("read_cycle", "_paper_guard", "cycle_order_authentication"),
     "sentiment_input_registry.py": ("_registry",),
     "paired_action_rules.py": ("nav_intent",),
 }
@@ -208,6 +222,26 @@ def _compatible_runtime(version=None):
         or policies._instant is not paper_module._instant
         or policies.policy_sha256 is not paper_module.policy_sha256
         or Forecast is not models_module.Forecast
+        or Method is not models_module.Method
+        or frozen_baseline
+        is not importlib.import_module("fund_research.sentiment_missing_frozen_baseline")
+        or Method.__pydantic_validator__ is not _METHOD_VALIDATOR
+        or getattr(Method.model_validate, "__func__", None) is not BaseModel.model_validate.__func__
+        or method_content_id is not models_module.method_content_id
+        or frozen_baseline.dispatch
+        is not importlib.import_module("fund_research.collection_dispatch")
+        or frozen_baseline.cycles is not cycles
+        or frozen_baseline.handoff_module
+        is not importlib.import_module("fund_research.terra_handoff")
+        or frozen_baseline.Forecast is not Forecast
+        or frozen_baseline.Method is not Method
+        or frozen_baseline.method_content_id is not method_content_id
+        or frozen_baseline._forecast_snapshot_history
+        is not ledger_module._forecast_snapshot_history
+        or frozen_baseline._instant is not paper_module._instant
+        or frozen_baseline.Path is not Path
+        or frozen_baseline.json is not json
+        or frozen_baseline.hashlib is not hashlib
         or decisions.Evidence is not models_module.Evidence
         or policies.MissingPolicyRequest is not _POLICY_MODEL
         or _POLICY_MODEL.__pydantic_validator__ is not _POLICY_VALIDATOR
@@ -254,7 +288,9 @@ def _compatible_runtime(version=None):
                 if len(candidates) != 1 or len(codes) != 1:
                     raise ValueError("historical verifier dependency unavailable")
                 node, code, loaded = candidates[0], codes[0], getattr(loaded, part, None)
-            if getattr(loaded, "__code__", None) != code:
+            if getattr(loaded, "__code__", None) != code or getattr(
+                loaded, "__globals__", None
+            ) is not vars(module):
                 raise ValueError("historical verifier loaded dependency differs from source")
             if expected and _semantic_digest(node) != expected:
                 raise ValueError("historical verifier semantic version unavailable")
@@ -410,6 +446,7 @@ def _verify_v1_collection(session, cycle, identity):
 def _verified(session, db, decision_id):
     _compatible_runtime()
     live_type = importlib.import_module("fund_research.live").LiveSession
+    ledger_type = importlib.import_module("fund_research.ledger").Ledger
     paper_type = importlib.import_module("fund_research.paper").PaperStore
     if (
         any(
@@ -417,6 +454,8 @@ def _verified(session, db, decision_id):
             for name in ("_cycle_history", "_baseline_predictions")
         )
         or session.paper._load is not paper_type._load
+        or getattr(session.ledger.validate_forecast_dependencies, "__func__", None)
+        is not ledger_type.validate_forecast_dependencies
     ):
         raise ValueError("historical cycle reader identity changed")
     now = _instant(session.clock())
@@ -468,11 +507,11 @@ def _verified(session, db, decision_id):
     _compatible_runtime(version)
     spec = policies.MissingPolicyRequest.model_validate(policy_identity["spec"])
     deps = policy_identity["dependencies"]
-    cycle, _, baseline = decisions._cycle_baseline(
+    cycle, _, baseline = frozen_baseline.read_frozen_baseline(
         session,
         identity["cycle_id"],
         identity["fund_code"],
-        historical_dispatch_id=identity["dispatch_id"],
+        dispatch_id=identity["dispatch_id"],
     )
     context = cycle["context"]
     cycle_time = _instant(cycle["event"]["recorded_at"])
