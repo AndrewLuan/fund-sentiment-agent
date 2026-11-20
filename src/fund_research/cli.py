@@ -12,6 +12,7 @@ forward-provisional-decision 读取舆情账户的交易与冻结证明，输出
 该入口使用项目锁协调读取，保留各项未核验状态，不更新账户或发送通知。
 forward-provisional-alert-refresh/ack 分别持久化暂定门槛观察及确认调用方已处理事件；
 事件交接保留用户送达状态未知，由外部运行会话按实际投递结果决定何时确认。
+forward-shadow-paid-adoption-* 固定并复核采用研究政策，评价未来到账建议的同例净收益。
 forward-provisional-trade-research 归档暂定案例并运行非 LLM 开发折评价，
 保留样本质量、时间隔离和独立案例版本；账户余额与模拟订单由其他入口维护。
 forward-provisional-select 根据已保存研究重算候选并输出暂定选择，目标为已结清
@@ -1583,6 +1584,55 @@ def forward_shadow_paid_research_advance(
         ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
     ) as session:
         result = advance_research(session)
+    output(result)
+
+
+@app.command("forward-shadow-paid-adoption-register")
+@friendly_errors
+def forward_shadow_paid_adoption_register(
+    ctx: typer.Context,
+    plan_id: str,
+    request_file: Path,
+    live_config: Path = Path("config/forward.json"),
+):
+    """在未来窗口前登记逐建议模型采用评价政策。"""
+    from .paid_shadow_adoption_policy import register_policy
+
+    request = read_json(request_file)
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = register_policy(session, plan_id, request)
+    output(result)
+
+
+@app.command("forward-shadow-paid-adoption-read")
+@friendly_errors
+def forward_shadow_paid_adoption_read(
+    ctx: typer.Context, policy_id: str, live_config: Path = Path("config/forward.json")
+):
+    """只读复核逐建议采用政策及其未来窗口身份。"""
+    from .paid_shadow_adoption_policy import read_policy
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], read_only=True
+    ) as session:
+        result = read_policy(session, policy_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-adoption-assess")
+@friendly_errors
+def forward_shadow_paid_adoption_assess(
+    ctx: typer.Context, policy_id: str, live_config: Path = Path("config/forward.json")
+):
+    """按冻结政策评价未来到账建议的同例净收益差。"""
+    from .paid_shadow_adoption_assessment import assess_policy
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = assess_policy(session, policy_id)
     output(result)
 
 

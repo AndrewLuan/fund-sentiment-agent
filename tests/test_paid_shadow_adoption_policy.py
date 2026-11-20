@@ -95,6 +95,18 @@ def test_new_policy_must_complete_before_window(tmp_path, monkeypatch):
     assert session.ledger._read(policy._NAMES[0]) == []
 
 
+def test_comparison_source_change_invalidates_policy(tmp_path, monkeypatch):
+    session, _, _, request = setup(tmp_path, monkeypatch)
+    result = policy.register_policy(session, "plan", request)
+    assert result["status"] == "locally_recorded"
+    before = policy._source()
+    changed = {**before, "paid_shadow_adoption_comparison.py": "0" * 64}
+    monkeypatch.setattr(policy, "_source", lambda: changed)
+    checked = policy.read_policy(session, result["policy_id"])
+    assert checked["status"] == "unknown"
+    assert "policy_identity_changed" in checked["detail"]
+
+
 def test_dependency_change_during_write_blocks_registration(tmp_path, monkeypatch):
     session, _, dependency, request = setup(tmp_path, monkeypatch)
     calls = [0]

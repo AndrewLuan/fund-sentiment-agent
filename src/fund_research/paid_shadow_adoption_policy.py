@@ -35,7 +35,16 @@ class PolicyRequest(BaseModel):
 
 
 def _source():
-    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    root = Path(__file__).parent
+    names = (
+        "paid_shadow_adoption_policy.py",
+        "paid_shadow_adoption_comparison.py",
+        "paid_shadow_adoption_assessment.py",
+        "paid_shadow_future_evaluation.py",
+        "shadow_advice_horizon_research.py",
+        "experiment.py",
+    )
+    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in names}
 
 
 def _result(status, **kwargs):
@@ -45,6 +54,7 @@ def _result(status, **kwargs):
         main_strategy_authorized=False,
         order_authorized=False,
         independent_time_authentication="unknown",
+        loaded_runtime_equivalence="unknown",
         **kwargs,
     )
 
@@ -86,7 +96,7 @@ def read_policy(session, policy_id):
             ):
                 raise ValueError("policy_scope_or_time_invalid")
             PolicyRequest.model_validate(i["policy"])
-            if i["source_sha256"] != _source() or i["policy_sha256"] != directories._digest(
+            if i["source_hashes"] != _source() or i["policy_sha256"] != directories._digest(
                 i["policy"]
             ):
                 raise ValueError("policy_identity_changed")
@@ -146,7 +156,7 @@ def register_policy(session, plan_id, request):
                 "plan_event_sha256": plan["event"]["event_sha256"],
                 "policy": policy,
                 "policy_sha256": directories._digest(policy),
-                "source_sha256": source,
+                "source_hashes": source,
             }
 
             def validate():
