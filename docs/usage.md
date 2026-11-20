@@ -1464,7 +1464,7 @@ fund-research forward-shadow-paid-adoption-advance BINDING_ID
 fund-research forward-shadow-paid-adoption-refresh BINDING_ID
 ```
 
-计划至少选择一个方向的归档。已选方向的买卖信号使用 `action-freeze`，候选动作可以保持原方向或持有；未选方向和基线持有使用 `fallback-freeze`，两臂保留相同基线动作。`execute` 在截止前核验账户、预测和冻结动作，并在独立 SQLite 事务内提交两臂；重复调用先读取已有回执。结果为 `unknown` 且 `transaction_may_have_committed` 为 `true` 时，保留原身份重试以核对回执。该路径用于独立研究，主账户和用户要求的已结清交易胜率由既有主账户入口维护。这里提供显式操作入口，日常自动编排与真实运行验证仍待完成。
+计划至少选择一个方向的归档。已选方向的买卖信号使用 `action-freeze`，候选动作可以保持原方向或持有；未选方向和基线持有使用 `fallback-freeze`，两臂保留相同基线动作。`execute` 在截止前核验账户、预测和冻结动作，并在独立 SQLite 事务内提交两臂；重复调用先读取已有回执。结果为 `unknown` 且 `transaction_may_have_committed` 为 `true` 时，保留原身份重试以核对回执。该路径用于独立研究，主账户和用户要求的已结清交易胜率由既有主账户入口维护。研究周期可自动推进已绑定账户；真实运行验证仍待完成。
 
 主账户协作写入通过 `forward-apply`、`forward-missing-decision` 和 `forward-missing-apply` 使用共享周期锁与互斥检查。直接 Python 会话和 `PaperStore` 写入的跨入口互斥状态为未知；V3 门禁保持现状。离线合成测试覆盖目标日占位或已冻结动作出现时，这些 CLI 保留账户原状态。
 
