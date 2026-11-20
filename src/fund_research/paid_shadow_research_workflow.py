@@ -5,6 +5,7 @@
 
 from . import (
     paid_shadow_adoption_daily,
+    paid_shadow_adoption_prepare,
     paid_shadow_adoption_runner,
     paid_shadow_future_daily,
     paid_shadow_future_defaults,
@@ -29,6 +30,7 @@ def run_research_workflow(session, *, project_root):
                 "detail": f"{type(exc).__name__}: {exc}",
             }
         stages.append({"stage": name, "result": result})
+        return result
 
     def prepare():
         defaults, selection_policy = paid_shadow_plan_defaults.load_defaults(project_root)
@@ -56,7 +58,12 @@ def run_research_workflow(session, *, project_root):
     )
     run("adoption_plan_after_research", prepare_adoption)
     run("future_score", lambda: paid_shadow_future_daily.score_registered(session))
-    run("adoption_assessment", lambda: paid_shadow_adoption_daily.assess_policies(session))
+    assessed = run(
+        "adoption_assessment", lambda: paid_shadow_adoption_daily.assess_policies(session)
+    )
+    run(
+        "adoption_prepare_accounts", lambda: paid_shadow_adoption_prepare.prepare(session, assessed)
+    )
     statuses = [item["result"]["status"] for item in stages]
     return {
         "status": "partial"
