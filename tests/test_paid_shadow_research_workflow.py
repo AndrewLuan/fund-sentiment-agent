@@ -40,6 +40,13 @@ def test_research_workflow_continues_after_plan_error(monkeypatch, tmp_path):
         lambda value: calls.append(("accounts", value)) or {"status": "observed"},
     )
     monkeypatch.setattr(
+        workflow.workflow_alert_refresh,
+        "refresh_workflow_alert",
+        lambda value: (
+            calls.append(("alert", value)) or {"inspection_error": None, "pending_events": []}
+        ),
+    )
+    monkeypatch.setattr(
         workflow.paid_shadow_adoption_runner,
         "refresh_latest",
         lambda value: calls.append(("refresh", value)) or {"status": "observed"},
@@ -54,6 +61,7 @@ def test_research_workflow_continues_after_plan_error(monkeypatch, tmp_path):
         ("signal", session),
         ("accounts", session),
         ("refresh", session),
+        ("alert", session),
         ("prepare", session),
         ("research", session),
         ("prepare", session),
@@ -108,3 +116,37 @@ def test_research_workflow_uses_registered_ledger_plans(rig, monkeypatch):
     assert any(row["status"] == "locally_recorded" for row in research["plans"])
     signal = result["stages"][0]["result"]
     assert signal["status"] == "observed" and signal["plans"] == []
+
+
+def test_cycle_preserves_threshold_alert_until_acknowledged(tmp_path, monkeypatch):
+    from copy import deepcopy
+
+    from filelock import FileLock
+    from test_provisional_workflow_win_rate import audit
+
+    from fund_research.provisional_alert_outbox import record_observation
+
+    session = SimpleNamespace(root=tmp_path, lock=FileLock(str(tmp_path / "cycle.lock")))
+    current = [audit(["1"] * 10 + ["-1"] * 10)]
+    monkeypatch.setattr(
+        workflow.workflow_alert_refresh,
+        "inspect_discovered_workflow",
+        lambda *_args, **_kwargs: {
+            "provisional_outbox": record_observation(
+                tmp_path / "provisional-alerts.sqlite3", deepcopy(current[0])
+            )
+        },
+    )
+    first = workflow.run_research_workflow(session, project_root=tmp_path)
+    stage = next(row["result"] for row in first["stages"] if row["stage"] == "workflow_alert")
+    assert stage["status"] == "observed" and stage["pending_events"] == []
+    current[0] = audit(["1"] * 11 + ["-1"] * 9)
+    current[0]["observed_at"] = "2026-11-03T12:01:00+00:00"
+    crossed = workflow.run_research_workflow(session, project_root=tmp_path)
+    stage = next(row["result"] for row in crossed["stages"] if row["stage"] == "workflow_alert")
+    event = stage["pending_events"][0]
+    assert event["sample"]["completed_associated"] == 20
+    assert event["sample"]["profitable"] == 11
+    repeated = workflow.run_research_workflow(session, project_root=tmp_path)
+    stage = next(row["result"] for row in repeated["stages"] if row["stage"] == "workflow_alert")
+    assert stage["pending_events"] == [event]

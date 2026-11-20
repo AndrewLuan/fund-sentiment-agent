@@ -1235,7 +1235,7 @@ uv run fund-research forward-daily-decision --account frequency
 .venv/bin/fund-research forward-provisional-alert-ack <事件ID>
 ```
 
-首次达到暂定门槛时生成事件，连续达标复用待处理事件。调用方处理事件后可按 ID 确认，重复确认保持幂等；确认只记录调用方已处理，`delivery_status` 保持 `unknown`，用户送达结果由实际投递渠道确认。历史批次修订生成更正事件。提醒日程接入仍在开发。
+首次达到暂定门槛时生成事件，连续达标复用待处理事件。调用方处理事件后可按 ID 确认，重复确认保持幂等；确认只记录调用方已处理，`delivery_status` 保持 `unknown`，用户送达结果由实际投递渠道确认。历史批次修订生成更正事件。`forward-shadow-paid-research-cycle` 的 `workflow_alert` 阶段也会执行检查并返回 `pending_events`；运行会话负责交接和通知。提醒日程接入仍在开发。
 
 ### 日常研究交接
 
