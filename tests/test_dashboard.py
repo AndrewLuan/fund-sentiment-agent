@@ -727,6 +727,17 @@ def test_completed_order_starts_returns(monkeypatch, tmp_path, status, label):
     assert not any("尚未成交" in x.value for x in app.info)
 
 
+def test_unknown_account_order_status_is_readable(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(
+        json.dumps({"accounts": [{"name": "策略", "orders": [{"status": "unknown"}]}]}),
+        encoding="utf-8",
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert app.dataframe[1].value.iloc[0]["状态"] == "待核验"
+
+
 @pytest.mark.parametrize(
     ("nav_date", "expected"), [("2026-11-03", "尚未开始"), ("2026-11-04", "0.00%")]
 )

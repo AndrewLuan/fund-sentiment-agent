@@ -547,6 +547,7 @@ def render(path):
         "paid": "已到账",
         "confirmed": "已确认",
         "cancelled": "已取消",
+        "unknown": "待核验",
     }
     methods = {
         "pooled_recent_up_frequency": "近期上涨频率",
