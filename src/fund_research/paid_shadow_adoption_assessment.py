@@ -39,7 +39,12 @@ def assess_policy(session, policy_id):
             if _instant(session.clock()) < _instant(spec.end_at):
                 return _result("waiting", reason="future_window_open")
             result = evaluation.evaluate(session, identity["policy_id"])
-            if result.get("status") != "observed":
+            zero_only = (
+                result.get("status") == "waiting"
+                and result.get("reason") == "no_paid_nonzero_pairs"
+                and bool(result.get("outcomes"))
+            )
+            if result.get("status") != "observed" and not zero_only:
                 return _result(
                     "waiting" if result.get("status") == "waiting" else "unknown",
                     reason="future_evaluation_unavailable",
@@ -85,8 +90,34 @@ def assess_policy(session, policy_id):
                     or _instant(row["label_observed_at"]) > _instant(result["observed_at"])
                 ):
                     raise ValueError("paid_case_identity_or_time_mismatch")
+            all_pairs = list(pairs)
+            for outcome_row in outcomes:
+                if Decimal(outcome_row["net_value_exact"]) != 0:
+                    raise ValueError("zero_outcome_value_mismatch")
+                source = by_binding[outcome_row["binding_id"]]
+                signal = future.read_signal(session, source["signal_id"])
+                signal_identity = signal.get("event", {}).get("identity", {})
+                if (
+                    signal.get("status") != "locally_recorded"
+                    or signal_identity.get("plan_id") != identity["policy_id"]
+                    or signal_identity.get("binding_id") != outcome_row["binding_id"]
+                ):
+                    raise ValueError("zero_outcome_signal_unavailable")
+                all_pairs.append(
+                    {
+                        "binding_id": outcome_row["binding_id"],
+                        "fund_code": source["fund_code"],
+                        "target_date": source["target_date"],
+                        "account_advice_status": source["account_advice_status"],
+                        "action": spec.action,
+                        "target": spec.target,
+                        "model_probability": signal_identity["signal"]["model_probability"],
+                        "net_value_exact": outcome_row["net_value_exact"],
+                        "source_overlap": "unknown",
+                    }
+                )
             measured = comparison.compare_paid_actions(
-                pairs, action=spec.action, threshold=rules.threshold
+                all_pairs, action=spec.action, threshold=rules.threshold
             )
             checked = policies.read_policy(session, policy_id)
             if (
@@ -95,7 +126,7 @@ def assess_policy(session, policy_id):
             ):
                 raise ValueError("policy_changed_during_evaluation")
             if measured["status"] != "observed":
-                return _result("waiting", reason="no_nonzero_paired_cases", evaluation=result)
+                return _result("waiting", reason="no_paired_cases", evaluation=result)
             enough = (
                 measured["case_count"] >= rules.min_cases
                 and measured["date_count"] >= rules.min_dates
@@ -109,6 +140,9 @@ def assess_policy(session, policy_id):
                 if gain > 0 and gain >= threshold
                 else "research_threshold_not_reached"
             )
+            source_counts = Counter(result["source_overlap_counts"])
+            if outcomes:
+                source_counts["unknown"] += len(outcomes)
             return _result(
                 "observed",
                 outcome=outcome,
@@ -117,7 +151,8 @@ def assess_policy(session, policy_id):
                 comparison=measured,
                 status_counts=dict(status_counts),
                 zero_outcome_count=len(outcomes),
-                source_overlap_counts=result["source_overlap_counts"],
+                source_overlap_counts=dict(source_counts),
+                zero_outcome_source_overlap="unknown" if outcomes else "not_applicable",
                 blocked_advice_count=view["blocked_count"],
                 absence_authentication=view["absence_authentication"],
                 corporate_action_coverage=result["corporate_action_coverage"],

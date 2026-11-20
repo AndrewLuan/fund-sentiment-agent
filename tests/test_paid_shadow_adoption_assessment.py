@@ -114,6 +114,73 @@ def test_rejects_policy_dependency_changed_during_assessment(tmp_path, monkeypat
     assert "policy_changed_during_evaluation" in checked["detail"]
 
 
+def test_zero_outcomes_are_included_in_daily_and_case_denominators(tmp_path, monkeypatch):
+    session, _, policy_id, result = ready(tmp_path, monkeypatch, "buy")
+    for binding, day in [("zero-same", "2026-01-02"), ("zero-other", "2026-01-03")]:
+        result["coverage"]["rows"].append(
+            {
+                "binding_id": binding,
+                "signal_id": binding,
+                "fund_code": "003096",
+                "target_date": day,
+                "account_advice_status": "submitted",
+                "status": "paid_unverified",
+            }
+        )
+        result["outcomes"].append(
+            {"binding_id": binding, "status": "zero_outcome", "net_value_exact": "0.00"}
+        )
+
+    monkeypatch.setattr(
+        future,
+        "read_signal",
+        lambda _session, key: {
+            "status": "locally_recorded",
+            "event": {
+                "identity": {
+                    "plan_id": "plan",
+                    "binding_id": key,
+                    "signal": {"model_probability": 0.4},
+                }
+            },
+        },
+    )
+    checked = assessment.assess_policy(session, policy_id)
+    assert checked["status"] == "observed"
+    assert checked["comparison"]["case_count"] == 3
+    assert checked["comparison"]["date_count"] == 2
+    assert checked["comparison"]["net_difference_equal_date_decimal"] == "0.50"
+    assert checked["zero_outcome_count"] == 2
+
+
+def test_all_zero_cases_complete_without_claiming_improvement(tmp_path, monkeypatch):
+    session, _, policy_id, result = ready(tmp_path, monkeypatch, "sell")
+    row = result["coverage"]["rows"][0]
+    row["signal_id"] = "signal"
+    result.update(status="waiting", reason="no_paid_nonzero_pairs", paired_cases=[])
+    result["outcomes"] = [
+        {"binding_id": "binding", "status": "zero_outcome", "net_value_exact": "0"}
+    ]
+    monkeypatch.setattr(
+        future,
+        "read_signal",
+        lambda *_: {
+            "status": "locally_recorded",
+            "event": {
+                "identity": {
+                    "plan_id": "plan",
+                    "binding_id": "binding",
+                    "signal": {"model_probability": 0.4},
+                }
+            },
+        },
+    )
+    checked = assessment.assess_policy(session, policy_id)
+    assert checked["status"] == "observed"
+    assert checked["outcome"] == "research_threshold_not_reached"
+    assert checked["comparison"]["case_count"] == 1
+
+
 def test_cli_exposes_registration_read_and_assessment(tmp_path, monkeypatch):
     session = object()
     monkeypatch.setattr(
