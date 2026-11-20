@@ -179,6 +179,26 @@ def test_completed_worker_identifies_omitted_registered_capture(tmp_path):
     assert items[second]["prediction_input_status"] == "unavailable"
 
 
+def test_report_without_persistence_observation_is_distinct(tmp_path):
+    ledger, clock, handoff, args = make_plan(tmp_path)
+    plan = freeze_dispatch(ledger, **args)
+    first = capture(ledger, clock, handoff, tmp_path / "raw/a", "1.txt")
+    record_worker_result(
+        ledger,
+        dispatch_id=plan["dispatch_id"],
+        worker_id="a",
+        status="completed",
+        started_at=clock[0],
+        completed_at=clock[0],
+        usage=dict(search=1, open=0, read=0),
+        capture_ids=[first],
+    )
+    (ledger.root / "collection_dispatch_result_observations.jsonl").unlink()
+    item = summarize_with_report_status(ledger, plan["dispatch_id"])["workers"][0]["captures"][0]
+    assert item["worker_report_status"] == "report_observation_missing"
+    assert item["prediction_input_status"] == "unavailable"
+
+
 def test_failed_or_unreported_work_is_never_invented_as_zero(tmp_path):
     ledger, clock, _, args = make_plan(tmp_path)
     plan = freeze_dispatch(ledger, **args)
