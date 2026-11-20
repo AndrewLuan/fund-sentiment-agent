@@ -9,6 +9,7 @@ from . import local_event_proofs as proofs
 from . import paid_shadow_adoption_assessment as assessment
 from . import paid_shadow_adoption_policy as policies
 from . import paid_shadow_future as future
+from . import paid_shadow_future_selection as selections
 from . import paid_shadow_model as models
 from . import shadow_advice_horizon_defaults as horizon_defaults
 from .paper import _instant
@@ -66,6 +67,20 @@ def prepare_future_plans(session):
                             }
                         )
                         continue
+                    if _instant(active_spec.start_at) == start:
+                        recorded = selections.read_selection(session, action, start)
+                        if recorded.get("status") == "unknown" or (
+                            recorded.get("status") == "locally_recorded"
+                            and future.FuturePlan.model_validate(recorded["request"]) != active_spec
+                        ):
+                            output.append(
+                                {
+                                    "action": action,
+                                    "status": "unknown",
+                                    "reason": "active_plan_selection_conflict",
+                                }
+                            )
+                            continue
                     result = future.read_plan(session, active[0]["record_id"])
                     output.append(
                         {
@@ -78,6 +93,38 @@ def prepare_future_plans(session):
                                 or active_spec.forecast_start_time
                                 != time.fromisoformat(session.settings.forecast_time)
                             ),
+                        }
+                    )
+                    continue
+                saved_selection = selections.read_selection(session, action, start)
+                if saved_selection["status"] == "locally_recorded":
+                    saved_request = future.FuturePlan.model_validate(saved_selection["request"])
+                    if set(saved_request.fund_codes) != set(funds):
+                        output.append(
+                            {
+                                "action": action,
+                                "status": "unknown",
+                                "reason": "saved_selection_fund_scope_differs",
+                            }
+                        )
+                        continue
+                    result = future.register_plan(session, saved_selection["request"])
+                    output.append(
+                        {
+                            "action": action,
+                            **result,
+                            "selection": saved_selection["selection"],
+                            "selection_id": saved_selection["event"]["record_id"],
+                        }
+                    )
+                    continue
+                if saved_selection["status"] != "waiting":
+                    output.append(
+                        {
+                            "action": action,
+                            "status": "unknown",
+                            "reason": "saved_selection_unavailable",
+                            "selection_record": saved_selection,
                         }
                     )
                     continue
@@ -126,6 +173,8 @@ def prepare_future_plans(session):
                             "policy_id": policy_event["record_id"],
                             "status": "waiting",
                             "reason": checked.get("reason"),
+                            "policy_event_sha256": policy_event["event_sha256"],
+                            "assessment": checked,
                         }
                     elif checked.get("status") != "observed" or checked.get("outcome") not in {
                         "research_threshold_reached",
@@ -157,6 +206,8 @@ def prepare_future_plans(session):
                             "policy_id": policy_event["record_id"],
                             "outcome": checked["outcome"],
                             "observed_at": checked["observed_at"],
+                            "policy_event_sha256": policy_event["event_sha256"],
+                            "assessment": checked,
                         }
                         if checked["outcome"] == "research_threshold_reached":
                             preferred_model = previous.model_id
@@ -220,8 +271,28 @@ def prepare_future_plans(session):
                     "start_at": start.isoformat(),
                     "end_at": end.isoformat(),
                 }
-                result = future.register_plan(session, request)
-                output.append({"action": action, **result, "selection": selection})
+                frozen = selections.freeze_selection(
+                    session, request, selection or {"status": "no_prior_policy"}
+                )
+                if frozen["status"] != "locally_recorded":
+                    output.append(
+                        {
+                            "action": action,
+                            "status": frozen["status"],
+                            "reason": "selection_record_unavailable",
+                            "selection_record": frozen,
+                        }
+                    )
+                    continue
+                result = future.register_plan(session, frozen["request"])
+                output.append(
+                    {
+                        "action": action,
+                        **result,
+                        "selection": frozen["selection"],
+                        "selection_id": frozen["event"]["record_id"],
+                    }
+                )
             return {
                 "status": "observed"
                 if all(row["status"] == "locally_recorded" for row in output)

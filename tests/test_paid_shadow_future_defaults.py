@@ -31,6 +31,17 @@ def setup(monkeypatch):
     monkeypatch.setattr(
         defaults.future.horizons, "_policy", lambda _: SimpleNamespace(end_date=date(2026, 1, 31))
     )
+    monkeypatch.setattr(defaults.selections, "read_selection", lambda *_: {"status": "waiting"})
+    monkeypatch.setattr(
+        defaults.selections,
+        "freeze_selection",
+        lambda _s, request, selection: {
+            "status": "locally_recorded",
+            "request": request,
+            "selection": selection,
+            "event": {"record_id": "selection"},
+        },
+    )
     return session
 
 
@@ -176,6 +187,64 @@ def test_registered_model_produces_idempotent_future_plan(setup_future, monkeypa
     assert again["plans"][0]["created"] is False
 
 
+def test_interrupted_after_selection_recovers_original_plan(setup_future, monkeypatch):
+    session, _, request, _ = setup_future
+    session.settings = SimpleNamespace(forecast_time="20:00")
+    horizon = defaults.future.horizons.read_protocol(session, request["horizon_protocol_id"])
+    monkeypatch.setattr(
+        defaults.horizon_defaults,
+        "prepare_default_protocol",
+        lambda _: {
+            **horizon,
+            "protocol_id": request["horizon_protocol_id"],
+            "next_forecast_at": request["start_at"],
+        },
+    )
+    frozen = defaults.selections.freeze_selection(session, request, {"status": "no_prior_policy"})
+    assert frozen["status"] == "locally_recorded", frozen
+    result = defaults.prepare_future_plans(session)
+    assert result["plans"][0]["status"] == "locally_recorded", result
+    assert result["plans"][0]["selection_id"] == frozen["event"]["record_id"]
+    assert result["plans"][0]["event"]["identity"]["plan"]["model_id"] == request["model_id"]
+
+
+def test_incomplete_selection_stays_unknown(setup_future, monkeypatch):
+    session, _, request, _ = setup_future
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            defaults.selections.proofs,
+            "_sync",
+            lambda *_: (_ for _ in ()).throw(OSError("synthetic sync failure")),
+        )
+        failed = defaults.selections.freeze_selection(
+            session, request, {"status": "no_prior_policy"}
+        )
+    assert failed["status"] == "unknown"
+    result = defaults.selections.read_selection(session, request["action"], request["start_at"])
+    assert result["reason"] == "selection_completion_unavailable"
+
+
+def test_conflicting_plan_and_frozen_selection_stay_unknown(setup_future, monkeypatch):
+    session, _, request, _ = setup_future
+    session.settings = SimpleNamespace(forecast_time="20:00")
+    horizon = defaults.future.horizons.read_protocol(session, request["horizon_protocol_id"])
+    monkeypatch.setattr(
+        defaults.horizon_defaults,
+        "prepare_default_protocol",
+        lambda _: {
+            **horizon,
+            "protocol_id": request["horizon_protocol_id"],
+            "next_forecast_at": request["start_at"],
+        },
+    )
+    frozen = defaults.selections.freeze_selection(session, request, {"status": "no_prior_policy"})
+    assert frozen["status"] == "locally_recorded"
+    conflict = {**request, "end_at": "2027-01-03T11:00:00+00:00"}
+    assert defaults.future.register_plan(session, conflict)["status"] == "locally_recorded"
+    result = defaults.prepare_future_plans(session)
+    assert result["plans"][0]["reason"] == "active_plan_selection_conflict"
+
+
 @pytest.mark.parametrize(
     ("outcome", "expected"),
     [
@@ -198,7 +267,12 @@ def test_completed_assessment_handoff_uses_correct_model(monkeypatch, outcome, e
         "start_at": "2025-12-01T00:00:00+00:00",
         "end_at": "2025-12-31T00:00:00+00:00",
     }
-    policy = {"event_id": "event", "record_id": "policy", "identity": {"plan": plan}}
+    policy = {
+        "event_id": "event",
+        "record_id": "policy",
+        "event_sha256": "sha",
+        "identity": {"plan": plan},
+    }
     models = {
         key: {
             "record_id": key * 64,
@@ -262,7 +336,7 @@ def test_open_previous_window_keeps_model_without_reading_future_outcome(monkeyp
         "start_at": "2025-12-01T00:00:00+00:00",
         "end_at": "2026-01-02T00:00:00+00:00",
     }
-    event = {"event_id": "e", "record_id": "p", "identity": {"plan": plan}}
+    event = {"event_id": "e", "record_id": "p", "event_sha256": "sha", "identity": {"plan": plan}}
     model = {
         "record_id": "b" * 64,
         "identity": {"fund_code": "buy", "target": "paid_buy_net_profit"},
