@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from copy import deepcopy
 from datetime import datetime, timezone
 
 import pytest
@@ -11,6 +12,7 @@ from test_provisional_comparison_policy import policy
 from fund_research import paid_shadow_adoption_action as actions
 from fund_research import paid_shadow_adoption_transaction as transaction
 from fund_research import provisional_paired_store as paired
+from fund_research.paired_portfolio_protocol import _digest
 
 
 def setup_pair(tmp_path, monkeypatch, baseline="buy", candidate="hold"):
@@ -47,10 +49,104 @@ def test_real_paired_transaction_submits_buy_and_records_hold(tmp_path, monkeypa
         )
         assert result["arms"]["baseline"]["advice"]["status"] == "submitted"
         assert result["arms"]["candidate"]["advice"]["status"] == "hold"
+        retry = transaction.apply_pair_tx(
+            db,
+            paired_path=path,
+            clock=session.clock,
+            verified_action=verified,
+            carrier_identity_sha256=carrier,
+        )
+        assert retry["status"] == "existing"
+        assert retry["receipt"] == result["receipt"]
         db.commit()
     with sqlite3.connect(path) as db:
         states = [json.loads(row[0]) for row in db.execute("SELECT state FROM accounts")]
     assert sorted(len(state["orders"]) for state in states) == [0, 1]
+
+
+def test_historical_receipt_and_tampering_are_checked(tmp_path, monkeypatch):
+    path, session, now, verified, carrier = setup_pair(tmp_path, monkeypatch)
+    with sqlite3.connect(path, isolation_level=None) as db:
+        db.execute("BEGIN IMMEDIATE")
+        transaction.apply_pair_tx(
+            db,
+            paired_path=path,
+            clock=session.clock,
+            verified_action=verified,
+            carrier_identity_sha256=carrier,
+        )
+        db.commit()
+    now[0] = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    historical = actions.read_action(session, verified["action_id"], historical=True)
+    assert historical["execution_valid"] is False
+    with sqlite3.connect(path, isolation_level=None) as db:
+        db.execute("BEGIN IMMEDIATE")
+        assert (
+            transaction.read_pair_tx(
+                db,
+                paired_path=path,
+                clock=session.clock,
+                verified_action=historical,
+                carrier_identity_sha256=carrier,
+            )["status"]
+            == "observed"
+        )
+        row = db.execute(f"SELECT payload FROM {transaction._TABLE}").fetchone()
+        altered = json.loads(row[0])
+        altered["arms"]["baseline"]["intent"]["action"] = "sell"
+        db.execute(f"UPDATE {transaction._TABLE} SET payload=?", (json.dumps(altered),))
+        with pytest.raises(ValueError, match="receipt identity"):
+            transaction.read_pair_tx(
+                db,
+                paired_path=path,
+                clock=session.clock,
+                verified_action=historical,
+                carrier_identity_sha256=carrier,
+            )
+        altered = json.loads(row[0])
+        altered["fund_code"] = "999999"
+        altered["payload_sha256"] = _digest(
+            {key: value for key, value in altered.items() if key != "payload_sha256"}
+        )
+        db.execute(f"UPDATE {transaction._TABLE} SET payload=?", (json.dumps(altered),))
+        with pytest.raises(ValueError, match="receipt identity"):
+            transaction.read_pair_tx(
+                db,
+                paired_path=path,
+                clock=session.clock,
+                verified_action=historical,
+                carrier_identity_sha256=carrier,
+            )
+        db.rollback()
+
+
+def test_different_action_cannot_claim_same_fund_and_date(tmp_path, monkeypatch):
+    path, session, _, verified, carrier = setup_pair(tmp_path, monkeypatch)
+    with sqlite3.connect(path, isolation_level=None) as db:
+        db.execute("BEGIN IMMEDIATE")
+        transaction.apply_pair_tx(
+            db,
+            paired_path=path,
+            clock=session.clock,
+            verified_action=verified,
+            carrier_identity_sha256=carrier,
+        )
+        other = deepcopy(verified)
+        other["event"]["identity"]["decision"]["observed_at"] = "2026-01-04T00:00:01+00:00"
+        other["event"]["record_id"] = _digest(other["event"]["identity"])
+        other["event"]["event_sha256"] = _digest(
+            {k: v for k, v in other["event"].items() if k != "event_sha256"}
+        )
+        other["action_id"] = other["event"]["record_id"]
+        with pytest.raises(ValueError, match="already have paired action"):
+            transaction.apply_pair_tx(
+                db,
+                paired_path=path,
+                clock=session.clock,
+                verified_action=other,
+                carrier_identity_sha256=carrier,
+            )
+        db.rollback()
 
 
 def test_second_arm_failure_rolls_back_first_within_outer_transaction(tmp_path, monkeypatch):
@@ -78,6 +174,12 @@ def test_second_arm_failure_rolls_back_first_within_outer_transaction(tmp_path, 
         assert db.in_transaction
         states = [json.loads(row[0]) for row in db.execute("SELECT state FROM accounts")]
         assert all(not state["orders"] for state in states)
+        assert (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (transaction._TABLE,)
+            ).fetchone()
+            is None
+        )
         db.rollback()
 
 
