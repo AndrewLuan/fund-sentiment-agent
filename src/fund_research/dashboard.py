@@ -261,6 +261,30 @@ def horizon_rows(items):
     """按场景呈现最新已核验价格观察和已归档的模拟到账结果。"""
     rows = []
     for item in items:
+        freshness = item.get("daily_freshness")
+        freshness = freshness if isinstance(freshness, dict) else {}
+        freshness_state = freshness.get("status")
+        freshness_text = {
+            "latest_nav_snapshot_missing": "等待最新净值观察",
+            "latest_batch_snapshot_missing": "等待本次批次观察",
+            "daily_snapshot_without_nav": "等待净值数据",
+            "daily_nav_revision_pending": "等待净值修订观察",
+            "fund_nav_unavailable": "本次基金净值未取得",
+            "daily_source_unavailable": "观察来源待核验",
+            "entry_not_executed": "买卖申请待执行",
+            "entry_nav_not_available": "等待申请日净值",
+            "daily_observation_unavailable": "日度观察待核验",
+            "daily_snapshot_unverified": "日度快照待核验",
+            "freshness_unavailable": "净值进度待核验",
+            "final_nav_revision_pending": "等待退出日净值核对",
+        }.get(freshness.get("reason"))
+        if not freshness_text:
+            freshness_text = {
+                "current": "与最近批次一致",
+                "ended": "退出日已观察",
+                "waiting": "等待更新",
+                "unknown": "待核验",
+            }.get(freshness_state, "未评估")
         daily = item.get("daily_supervision")
         observations = daily.get("observations", []) if isinstance(daily, dict) else []
         observations = observations if isinstance(observations, list) else []
@@ -325,6 +349,7 @@ def horizon_rows(items):
                     "created": "已建立",
                 }.get(status, status or "未知"),
                 "观察净值日": str(latest.get("valuation_date") or "待观察"),
+                "净值进度": freshness_text,
                 "观察时间": beijing(latest.get("captured_at")),
                 "最新观察": "待核验"
                 if newest and newest != latest
@@ -384,6 +409,7 @@ def horizon_summary_rows(rows):
             "状态": row["状态"] + " · 最新观察待核验"
             if row["最新观察"] == "待核验"
             else row["状态"],
+            "净值进度": row["净值进度"],
             "观察净值日": row["观察净值日"],
             "暂定价格盈亏（元）": row["暂定价格盈亏（元）"],
             "到账净利（元）": row["买入到账净利（元）"]
@@ -762,7 +788,7 @@ def render(path):
         st.caption(
             f"最近观察：{beijing(horizon['report_observed_at'])} · "
             "价格盈亏为暂定观察；到账净利扣除模拟交易费，公司行为覆盖待核验。"
-            "影子结果与主账户胜率分开统计。"
+            "净值进度按最近已验证批次比较；影子结果与主账户胜率分开统计。"
         )
         observed_at = datetime.fromisoformat(horizon["report_observed_at"].replace("Z", "+00:00"))
         age_hours = (datetime.now(timezone.utc) - observed_at).total_seconds() / 3600

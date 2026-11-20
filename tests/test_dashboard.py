@@ -112,6 +112,7 @@ def test_shadow_horizon_shows_verified_daily_and_paid_results(monkeypatch, tmp_p
                 "origin": "sentiment",
                 "scenario_id": "shadow-buy",
                 "status": "observed",
+                "daily_freshness": {"status": "current", "reason": None},
                 "daily_supervision": {
                     "observations": [
                         {
@@ -132,6 +133,10 @@ def test_shadow_horizon_shows_verified_daily_and_paid_results(monkeypatch, tmp_p
                 "origin": "main_strategy_v3",
                 "scenario_id": "shadow-sell",
                 "status": "observed",
+                "daily_freshness": {
+                    "status": "ended",
+                    "reason": "simulation_payments_completed_with_final_snapshot",
+                },
                 "archive": recorded(
                     {
                         "status": "observed",
@@ -148,6 +153,7 @@ def test_shadow_horizon_shows_verified_daily_and_paid_results(monkeypatch, tmp_p
                 "action": "buy",
                 "scenario_id": "pending",
                 "status": "waiting",
+                "daily_freshness": {"status": "waiting", "reason": "latest_nav_snapshot_missing"},
                 "reason": "exit_payment_pending",
             },
             {
@@ -156,6 +162,13 @@ def test_shadow_horizon_shows_verified_daily_and_paid_results(monkeypatch, tmp_p
                 "scenario_id": "unknown",
                 "status": "unknown",
                 "reason": "binding_unavailable",
+                "daily_freshness": {"status": "unknown", "reason": "daily_source_unavailable"},
+            },
+            {
+                "fund_code": "022653",
+                "action": "buy",
+                "scenario_id": "old-report",
+                "status": "waiting",
             },
         ],
     }
@@ -180,6 +193,7 @@ def test_shadow_horizon_shows_verified_daily_and_paid_results(monkeypatch, tmp_p
         "基金",
         "建议",
         "状态",
+        "净值进度",
         "观察净值日",
         "暂定价格盈亏（元）",
         "到账净利（元）",
@@ -190,6 +204,11 @@ def test_shadow_horizon_shows_verified_daily_and_paid_results(monkeypatch, tmp_p
     assert summary.loc[1, "到账净利（元）"] == "5.00"
     assert summary.loc[2, "到账净利（元）"] == "待到账"
     assert summary.loc[3, "到账净利（元）"] == "待核验"
+    assert summary.loc[0, "净值进度"] == "与最近批次一致"
+    assert summary.loc[1, "净值进度"] == "退出日已观察"
+    assert summary.loc[2, "净值进度"] == "等待最新净值观察"
+    assert summary.loc[3, "净值进度"] == "观察来源待核验"
+    assert summary.loc[4, "净值进度"] == "未评估"
     table = next(
         frame.value for frame in app.dataframe if "买入到账净利（元）" in frame.value.columns
     )
