@@ -110,7 +110,7 @@ def _legacy_record(live, decision_id, source_bundle):
     ],
 )
 def test_known_v1_chains_are_verified_from_original_records(tmp_path, bundle, version):
-    live, clock, _, ids = _make_rig(tmp_path)
+    live, clock, _, ids = _make_rig(tmp_path, ticking=True)
     clock[0] += timedelta(minutes=5)
     event = decisions.freeze_missing_decision(live, **ids)["event"]
     legacy_id = _legacy_record(live, event["record_id"], bundle)
@@ -119,7 +119,7 @@ def test_known_v1_chains_are_verified_from_original_records(tmp_path, bundle, ve
 
 
 def test_unknown_writers_and_changed_runtime_remain_unavailable(tmp_path, monkeypatch):
-    live, clock, _, ids = _make_rig(tmp_path)
+    live, clock, _, ids = _make_rig(tmp_path, ticking=True)
     clock[0] += timedelta(minutes=5)
     event = decisions.freeze_missing_decision(live, **ids)["event"]
     legacy_id = _legacy_record(live, event["record_id"], history._V1_DECISION_SOURCES)
@@ -149,7 +149,7 @@ def test_unknown_writers_and_changed_runtime_remain_unavailable(tmp_path, monkey
 
 
 def test_published_v2_records_remain_historically_readable(tmp_path, monkeypatch):
-    live, clock, _, ids = _make_rig(tmp_path)
+    live, clock, _, ids = _make_rig(tmp_path, ticking=True)
     clock[0] += timedelta(minutes=5)
     event = decisions.freeze_missing_decision(live, **ids)["event"]
     identity = copy.deepcopy(event["identity"])
@@ -200,7 +200,7 @@ def _capture(live, clock, ids, folder):
 
 
 def test_v2_capture_remains_unknown_and_original_contract_still_verifies(tmp_path):
-    live, clock, _, ids = _make_rig(tmp_path)
+    live, clock, _, ids = _make_rig(tmp_path, ticking=True)
     run_id, _ = _capture(live, clock, ids, tmp_path / "collection" / "web")
     clock[0] += timedelta(minutes=5)
     event = decisions.freeze_missing_decision(live, **ids)["event"]
@@ -218,7 +218,7 @@ def test_v2_capture_remains_unknown_and_original_contract_still_verifies(tmp_pat
 
 
 def test_v3_forged_capture_declaration_stays_unknown(tmp_path):
-    live, clock, _, ids = _make_rig(tmp_path)
+    live, clock, _, ids = _make_rig(tmp_path, ticking=True)
     run_id, _ = _capture(live, clock, ids, tmp_path / "collection" / "web")
     clock[0] += timedelta(minutes=5)
     event = decisions.freeze_missing_decision(
@@ -236,7 +236,7 @@ def test_v3_forged_capture_declaration_stays_unknown(tmp_path):
 
 
 def test_v3_capture_verifier_change_stays_unknown(tmp_path, monkeypatch):
-    live, clock, _, ids = _make_rig(tmp_path)
+    live, clock, _, ids = _make_rig(tmp_path, ticking=True)
     clock[0] += timedelta(minutes=5)
     event = decisions.freeze_missing_decision(live, **ids)["event"]
     monkeypatch.setattr(decisions, "_verify_capture_declarations", lambda *args: None)
@@ -246,7 +246,7 @@ def test_v3_capture_verifier_change_stays_unknown(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("dependency", ["_cycle_baseline", "_verify_collection"])
 def test_changed_historical_semantics_are_not_used(tmp_path, monkeypatch, dependency):
-    live, clock, _, ids = _make_rig(tmp_path)
+    live, clock, _, ids = _make_rig(tmp_path, ticking=True)
     clock[0] += timedelta(minutes=5)
     event = decisions.freeze_missing_decision(live, **ids)["event"]
     monkeypatch.setattr(decisions, dependency, lambda *args, **kwargs: None)
@@ -256,7 +256,7 @@ def test_changed_historical_semantics_are_not_used(tmp_path, monkeypatch, depend
 
 @pytest.mark.parametrize("change", ["model", "validator", "verifier", "contracts"])
 def test_replaced_model_validator_or_verifier_stays_unknown(tmp_path, monkeypatch, change):
-    live, clock, _, ids = _make_rig(tmp_path)
+    live, clock, _, ids = _make_rig(tmp_path, ticking=True)
     clock[0] += timedelta(minutes=5)
     event = decisions.freeze_missing_decision(live, **ids)["event"]
     if change == "model":
@@ -272,7 +272,7 @@ def test_replaced_model_validator_or_verifier_stays_unknown(tmp_path, monkeypatc
 
 
 def test_original_snapshot_damage_does_not_become_historical_evidence(tmp_path):
-    live, clock, _, ids = _make_rig(tmp_path)
+    live, clock, _, ids = _make_rig(tmp_path, ticking=True)
     clock[0] += timedelta(minutes=5)
     event = decisions.freeze_missing_decision(live, **ids)["event"]
     manifest = json.loads((live.root / "cycle-latest.json").read_text())
@@ -288,7 +288,7 @@ def test_v1_unreviewed_capture_is_not_upgraded_to_verified(tmp_path):
     from fund_research.models import SearchRunInput
     from fund_research.terra_handoff import record_capture
 
-    live, clock, _, ids = _make_rig(tmp_path)
+    live, clock, _, ids = _make_rig(tmp_path, ticking=True)
     plan = collection_dispatch._read_plan(live.ledger, ids["dispatch_id"])
     folder = tmp_path / "collection" / "web"
     folder.mkdir(parents=True, exist_ok=True)

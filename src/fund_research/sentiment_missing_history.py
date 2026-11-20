@@ -35,7 +35,7 @@ _POLICY_MODEL_VALIDATE = _POLICY_MODEL.model_validate.__func__
 _METHOD_VALIDATOR = Method.__pydantic_validator__
 _POLICY_SCHEMA_SHA256 = "75e422fdbac3738b82a70fbf122f2876c01556df24b61d44ae1b8aa2f4b35f9a"
 _POLICY_CLASS_AST_SHA256 = "0328cea32bd649227757325f0b529ff935dfcb08f10b0a557d177c72dedb3751"
-_HISTORY_CONFIGURATION_SHA256 = "a3593c566113d48ea13500afde93e2002f92f6d055cd4cc8c950f6f3f854d4b6"
+_HISTORY_CONFIGURATION_SHA256 = "cf0ba71cdcdbfe2d275832b953e040c3106f1364b91b7ad03d778959957b0904"
 _V1_POLICY_SOURCES = {
     "local_event_proofs.py": "12a94c00976e2f84eb139013b4368b4283570a1e3a428f5ab910664a80cfbdf6",
     "paired_portfolio_protocol.py": "0ba80f125484acc6daa833193859680fec95a19f40de532eee6c633c8d5ef063",
@@ -85,7 +85,7 @@ _ADDITIONAL_RUNTIME_SOURCES = {
 }
 _SEMANTICS = {
     "sentiment_missing_frozen_baseline.py": {
-        "read_frozen_baseline": "8ffe352da03d8a657200d7c97c0648a2218563a0542ef2c638673f58d32ba986",
+        "read_frozen_baseline": "c4b065425dd7da2d707b55bfedbe21ec42c5c0da9c92bd768f6414c2b1b9c7fb",
     },
     "sentiment_missing_history.py": {
         "_semantic_digest": "5576e82c1a7a1bbb5e2a6ff85358120884f1db9337dd97951b3b8743d3f88bd5",
@@ -93,7 +93,7 @@ _SEMANTICS = {
         "_contract": "3474b64e1bf4c05042421f4eeddd3b112e84242a911f560ec264ef1309927374",
         "_v4_source_contract": "5a955c3dd982d18d5c10be89c77fce196cca40f0ec2e1d9cb2d2dae835857724",
         "_verify_v1_collection": "1e2b584fc433c6b88aa260e139c2400bda3e865b0ddd8b0810ce57619ed9c939",
-        "_verified": "aa91df74d108ae183564d23a4a20c205d4a83ac6308e890d29ea454ef07ab8ca",
+        "_verified": "92ebf9443e741d40e16d4af7db359c98a7bb63422f57d87c10c3145e54079c73",
         "read_historical_missing_decision": "19f890fc56fd96ae904d199f38cbda4f27ad7d523f3058c4d7b6aef6e8c85929",
     },
     "sentiment_missing_decision.py": {
@@ -146,7 +146,12 @@ _LOADED_CHECKS = {
         "_sync_v2_plan",
         "historical_sources_match",
     ),
-    "forward_cycle_registry.py": ("read_cycle", "_paper_guard", "cycle_order_authentication"),
+    "forward_cycle_registry.py": (
+        "read_cycle",
+        "_paper_guard",
+        "cycle_proof_lower_bound",
+        "cycle_order_authentication",
+    ),
     "sentiment_input_registry.py": ("_registry",),
     "paired_action_rules.py": ("nav_intent",),
 }
@@ -515,6 +520,15 @@ def _verified(session, db, decision_id):
     )
     context = cycle["context"]
     cycle_time = _instant(cycle["event"]["recorded_at"])
+    if (
+        cycles.cycle_order_authentication(cycle, baseline.issued_at) != "recorded_before"
+        or not _instant(context["information_cutoff"])
+        <= _instant(baseline.issued_at)
+        < _instant(event["recorded_at"])
+        or _instant(baseline.issued_at) > _instant(context["deadline"])
+        or _instant(baseline.issued_at) > now
+    ):
+        raise ValueError("historical baseline decision timing unavailable")
     zone = ZoneInfo("Asia/Shanghai")
     scheduled = datetime.combine(
         cycle_time.astimezone(zone).date(), time.fromisoformat(deps["forecast_time"]), zone

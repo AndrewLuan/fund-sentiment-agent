@@ -103,6 +103,9 @@ def read_frozen_baseline(session, cycle_id, fund_code, *, dispatch_id):
             or item.data_snapshot_sha256 != context["snapshot_sha256"]
             or _instant(item.deadline) != _instant(context["deadline"])
             or _instant(item.information_cutoff) != _instant(context["information_cutoff"])
+            or _instant(item.issued_at) < _instant(context["information_cutoff"])
+            or _instant(item.issued_at) > _instant(context["deadline"])
+            or _instant(item.issued_at) > now
             or item.late
             for item in forecasts
         )
