@@ -14,6 +14,8 @@ import pandas as pd
 from live_proof_fixtures import add_proven_forecast
 from test_shadow_advice_horizon_protocol import configured as configured
 
+from fund_research import paid_shadow_adoption_assessment as adoption_assessment
+from fund_research import paid_shadow_adoption_policy as adoption_policy
 from fund_research import paid_shadow_future as future
 from fund_research import paid_shadow_future_evaluation as evaluation
 from fund_research import shadow_advice_horizon_binding as bindings
@@ -91,6 +93,13 @@ def test_actual_horizon_signal_paid_and_score_with_model_standin(configured, mon
     }
     plan = future.register_plan(live, request)
     assert plan["status"] == "locally_recorded", plan
+    clock[0] += timedelta(seconds=1)
+    adoption = adoption_policy.register_policy(
+        live,
+        plan["plan_id"],
+        {"threshold": 0.7, "min_cases": 1, "min_dates": 1, "min_net_improvement": 0},
+    )
+    assert adoption["status"] == "locally_recorded", adoption
     clock[0] = start + timedelta(minutes=1)
     live._synthetic_fetch_state["last"] = clock[0].astimezone(horizons._ZONE).date()
     live.cycle()
@@ -153,6 +162,21 @@ def test_actual_horizon_signal_paid_and_score_with_model_standin(configured, mon
     assert item["prediction_id"] == prediction.prediction_id
     signal = future.record_signal(live, plan_id=plan["plan_id"], binding_id=bound["binding_id"])
     assert signal["status"] == "locally_recorded", signal
+    baseline_scenario = next(
+        identity
+        for identity, raw in rows
+        if json.loads(raw)["strategy_account"] == "frequency"
+        and json.loads(raw)["intent"]["action"] == "buy"
+        and json.loads(raw)["intent"]["fund_code"] == baseline.fund_code
+    )
+    baseline_binding = bindings.register_binding(
+        live, protocol_id=horizon["protocol_id"], scenario_id=baseline_scenario
+    )
+    assert baseline_binding["status"] == "ready", baseline_binding
+    baseline_signal = future.record_signal(
+        live, plan_id=plan["plan_id"], binding_id=baseline_binding["binding_id"]
+    )
+    assert baseline_signal["status"] == "locally_recorded", baseline_signal
     initial = daily.advance_registered_advice(live)
     row = next(
         value for value in initial["items"] if value.get("binding_id") == bound["binding_id"]
@@ -197,6 +221,12 @@ def test_actual_horizon_signal_paid_and_score_with_model_standin(configured, mon
         value for value in completed["items"] if value.get("binding_id") == bound["binding_id"]
     )
     assert final["status"] == "observed", final
+    baseline_final = next(
+        value
+        for value in completed["items"]
+        if value.get("binding_id") == baseline_binding["binding_id"]
+    )
+    assert baseline_final["status"] == "observed", baseline_final
     score = evaluation.evaluate(live, plan["plan_id"])
     assert score["status"] == "observed", score
     paired = next(
@@ -205,3 +235,7 @@ def test_actual_horizon_signal_paid_and_score_with_model_standin(configured, mon
     assert paired["target"] == "paid_buy_net_profit"
     assert paired["model_probability"] == 0.6
     assert score["main_strategy_promotion"] == "not_established"
+    assessed = adoption_assessment.assess_policy(live, adoption["policy_id"])
+    assert assessed["status"] == "observed", assessed
+    assert assessed["comparison"]["case_count"] >= 1
+    assert assessed["main_strategy_authorized"] is False
