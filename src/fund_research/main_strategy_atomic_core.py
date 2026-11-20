@@ -10,6 +10,7 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation, localcontext
 from zoneinfo import ZoneInfo
 
+from . import main_strategy_order_identity as order_identity
 from . import main_strategy_sizing_v2 as sizing
 from .paper import ALLOCATION_CONTEXT, AdviceIntent, FundRules, _day, _instant
 
@@ -76,9 +77,8 @@ def _existing(store, db, account_id, intent, rules, state, hold_reason):
     if len(orders) != 1:
         raise ValueError("order request identity unavailable")
     order = orders[0]
-    keys = ("fund_code", "side", "execution_date", "rules", "amount", "units", "prediction_id")
     if (
-        payload != {key: order[key] for key in keys}
+        not order_identity.request_matches_order(payload, order)
         or payload["fund_code"] != intent.fund_code
         or payload["side"] != intent.action
         or payload["execution_date"] != intent.execution_date.isoformat()

@@ -296,3 +296,51 @@ def test_existing_order_and_intent_mismatch_rejected(setup_account):
             apply(store, db, altered_rules, intent("001"))
         assert store._load(db, "sentiment")["orders"][0]["order_id"] == first["order"]["order_id"]
         db.rollback()
+
+
+def test_buy_confirmed_and_sell_paid_retry_validate_original_requests(setup_account):
+    store, clock, rules = setup_account
+    buy = intent("001")
+    with closing(store._connect()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        original = apply(store, db, rules, buy)
+        db.commit()
+    clock[0] = datetime(2026, 11, 4, 9, tzinfo=timezone.utc)
+    history = [
+        {
+            "fund_code": "001",
+            "nav_date": "2026-11-04",
+            "nav": "1",
+            "observed_at": clock[0].isoformat(),
+        }
+    ]
+    store.advance(history)
+    clock[0] = datetime(2026, 11, 5, 9, tzinfo=timezone.utc)
+    store.advance(history)
+    sale = intent("001", action="sell", day="2026-11-06", deadline="2026-11-05T14:00:00+00:00")
+    with closing(store._connect()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        retried = apply(store, db, rules, buy)
+        assert retried["order"]["status"] == "confirmed"
+        assert retried["order"]["order_id"] == original["order"]["order_id"]
+        sold = apply(store, db, rules, sale)
+        db.commit()
+    clock[0] = datetime(2026, 11, 6, 9, tzinfo=timezone.utc)
+    sell_history = [
+        {
+            "fund_code": "001",
+            "nav_date": "2026-11-06",
+            "nav": "1.1",
+            "observed_at": clock[0].isoformat(),
+        }
+    ]
+    store.advance(sell_history)
+    clock[0] = datetime(2026, 11, 9, 9, tzinfo=timezone.utc)
+    store.advance(sell_history)
+    with closing(store._connect()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        retry = apply(store, db, rules, sale)
+        assert retry["order"]["status"] == "paid"
+        assert retry["order"]["order_id"] == sold["order"]["order_id"]
+        assert len(store._load(db, "sentiment")["orders"]) == 2
+        db.rollback()
