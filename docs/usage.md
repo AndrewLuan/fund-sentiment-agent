@@ -1262,6 +1262,8 @@ Terra 运行子会话可在基线周期完成后登记一次交接计划。预�
 
 结果 JSON 包含 `dispatch_id`、`worker_id`、`status`、`started_at`、`completed_at`、`usage` 和 `capture_ids`；失败或超时附 `error`。时间采用带时区格式，未知用量及失联时间使用 JSON `null`。材料须先通过 `forward-handoff-capture` 登记。汇合分别报告预算一致性、汇合截止和信息截止；迟到原件保留供后续研究。三个命令管理计划和记录；原生子会话的派发由 Codex 执行。
 
+汇合逐条返回 `worker_report_status`：`reported_before_cutoff` 表示报告的写后观察发生在信息截止前，`reported_after_cutoff` 表示观察发生在截止后，`report_observation_missing` 表示报告已有引用但写后观察缺失，`unreported` 表示已有采集登记但子会话结果未引用。发现遗漏时，在仍可操作的时间内核查交接；预测材料继续以 `prediction_input_status` 和实际截止为准。
+
 冻结输入包前运行 `.venv/bin/fund-research forward-collection-preflight DISPATCH_ID input.json --live-config config/forward.json`，使用与 `forward-sentiment-input` 相同的请求和附件预检逐条证据、完整快照依赖及既有输入身份。冻结后可运行 `.venv/bin/fund-research forward-collection-input-audit DISPATCH_ID BUNDLE_ID --live-config config/forward.json`，复核证据、SearchRun、原件与写后时点。直接资料可重复传入 `--direct-evidence EVIDENCE_ID`；其来源标为调用方声明。两项检查输出本地关联状态，来源真实性与独立时间保持未知。
 
 ### 逐基金只读观察

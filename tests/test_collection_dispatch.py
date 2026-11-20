@@ -144,9 +144,38 @@ def test_duplicate_expressions_remain_separate_and_cutoff_is_distinct(tmp_path):
     summary = summarize_dispatch(ledger, plan["dispatch_id"])
     a, b = summary["workers"]
     assert a["captures"][0]["available_before_cutoff"] is True
+    assert a["captures"][0]["worker_report_status"] == "reported_before_cutoff"
     assert b["captures"][0]["available_before_cutoff"] is False
+    assert b["captures"][0]["worker_report_status"] == "reported_after_cutoff"
     assert b["result"]["completed_at"] == clock[0].isoformat()
     assert summary["information_cutoff_status"] == "passed"
+
+
+def test_completed_worker_identifies_omitted_registered_capture(tmp_path):
+    ledger, clock, handoff, args = make_plan(tmp_path)
+    args["workers"][0]["budget"]["search"] = 2
+    args["workers"][1]["budget"]["search"] = 0
+    plan = freeze_dispatch(ledger, **args)
+    first = capture(ledger, clock, handoff, tmp_path / "raw/a", "1.txt")
+    second = capture(ledger, clock, handoff, tmp_path / "raw/a", "2.txt")
+    record_worker_result(
+        ledger,
+        dispatch_id=plan["dispatch_id"],
+        worker_id="a",
+        status="completed",
+        started_at=clock[0],
+        completed_at=clock[0],
+        usage=dict(search=2, open=0, read=0),
+        capture_ids=[first],
+    )
+    items = {
+        row["search_run_id"]: row
+        for row in summarize_dispatch(ledger, plan["dispatch_id"])["workers"][0]["captures"]
+    }
+    assert items[first]["worker_report_status"] == "reported_before_cutoff"
+    assert items[first]["prediction_input_status"] == "available_caller_declared"
+    assert items[second]["worker_report_status"] == "unreported"
+    assert items[second]["prediction_input_status"] == "unavailable"
 
 
 def test_failed_or_unreported_work_is_never_invented_as_zero(tmp_path):

@@ -5,6 +5,7 @@ freeze_dispatch 绑定已有 terra_handoff 周期，按任务固定独立目录�
 追加调用方声明的完成时间、用量、失败和已有 SearchRun 引用，允许超时后追加迟到结果，
 相同提交可重试；summarize_dispatch 检查现有 handoff 原件和真实登记时点，分别列出
 截止前后材料、未返回任务、登记数与声明用量。相同内容及 URL 的不同调用各自保留。
+摘要逐条区分截止前报告、截止后报告、报告观察缺失及尚未报告，便于检查材料遗漏。
 本模块复用 Ledger 锁、同步追加、terra_handoff 的计划身份及来源检查，不启动会话、
 访问网络或登记预测。模型与实际工具用量由运行子会话声明；失联时用量保持未知。
 时钟、网页真实性及非项目锁写入依赖运行环境，汇合结果供预测入口进一步核验。
@@ -599,6 +600,19 @@ def summarize_dispatch(ledger, dispatch_id):
                 and _instant(result_observations[item["event_id"]]["observed_at"]) <= cutoff
                 for capture_id in item["capture_ids"]
             }
+            observed_reported = {
+                capture_id
+                for item in events.values()
+                if item["worker_id"] == slot["worker_id"]
+                and item["event_id"] in result_observations
+                for capture_id in item["capture_ids"]
+            }
+            reported = {
+                capture_id
+                for item in events.values()
+                if item["worker_id"] == slot["worker_id"]
+                for capture_id in item["capture_ids"]
+            }
             captures = []
             for row in rows:
                 run = runs.get(row["search_run_id"])
@@ -637,6 +651,15 @@ def summarize_dispatch(ledger, dispatch_id):
                     {
                         "search_run_id": row["search_run_id"],
                         "kind": row["kind"],
+                        "worker_report_status": (
+                            "reported_before_cutoff"
+                            if row["search_run_id"] in timely_reported
+                            else "reported_after_cutoff"
+                            if row["search_run_id"] in observed_reported
+                            else "report_observation_missing"
+                            if row["search_run_id"] in reported
+                            else "unreported"
+                        ),
                         "time_before_cutoff": time_available,
                         "available_before_cutoff": available,
                         "prediction_input_status": (
