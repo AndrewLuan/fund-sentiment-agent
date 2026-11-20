@@ -39,3 +39,16 @@ def test_unbound_timely_advice_precedes_history_and_uses_earliest_deadline():
     ordered = priority.order_rows(rows, now=now, bound_scenarios={"bound"})
     assert [row[0] for row in ordered] == ["new-a", "new-b", "new-late", "old", "bound"]
     assert priority.order_rows(list(reversed(rows)), now=now, bound_scenarios={"bound"}) == ordered
+    assert [
+        row[0]
+        for row in ordered
+        if priority.is_timely_unbound(row, now=now, bound_scenarios={"bound"})
+    ] == ["new-a", "new-b", "new-late"]
+    at_deadline = datetime(2025, 3, 3, 12, 35, tzinfo=timezone.utc)
+    assert not priority.is_timely_unbound(rows[2], now=at_deadline, bound_scenarios=set())
+    assert [row[0] for row in priority.order_timely(rows, now=now)] == [
+        "bound",
+        "new-a",
+        "new-b",
+        "new-late",
+    ]

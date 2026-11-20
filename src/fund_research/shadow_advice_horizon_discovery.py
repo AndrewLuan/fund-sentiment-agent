@@ -16,6 +16,7 @@ from . import shadow_advice_horizon_protocol as plans
 from .paper import AdviceIntent, _instant
 
 _ORDER = "unbound_timely_first_deadline_ascending_scenario_id_ascending"
+_TIMELY_ORDER = "deadline_ascending_scenario_id_ascending"
 
 
 def _read_advice(session, scenario_id):
@@ -120,14 +121,17 @@ def _process_one(session, scenario_id):
         }
 
 
-def discover_registered_advice(session):
-    """读取场景快照，优先处理未绑定且截止前建议，逐项重新核验。"""
+def discover_registered_advice(session, *, timely_only=False):
+    """读取场景快照，逐项核验；可只处理截止前的已提交买卖建议。"""
+    if type(timely_only) is not bool:
+        raise ValueError("timely_only must be boolean")
     common = {
         "scope": "local_shadow_simulation",
         "main_account_win_rate": "excluded",
         "independent_time_authentication": "unknown",
         "source_authentication": "unknown",
-        "discovery_order": _ORDER,
+        "discovery_order": _TIMELY_ORDER if timely_only else _ORDER,
+        "discovery_scope": "timely_submitted" if timely_only else "all_scenarios",
     }
     try:
         with session.lock, session.ledger.lock:
@@ -161,7 +165,11 @@ def discover_registered_advice(session):
                 rows = db.execute(
                     "SELECT id,payload,status,detail FROM shadow_advice ORDER BY id"
                 ).fetchall()
-            rows = priority.order_rows(rows, now=now, bound_scenarios=bound)
+            rows = (
+                priority.order_timely(rows, now=now)
+                if timely_only
+                else priority.order_rows(rows, now=now, bound_scenarios=bound)
+            )
         items = []
         for row in rows:
             result = _process_one(session, row[0])

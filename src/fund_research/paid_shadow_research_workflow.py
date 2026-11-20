@@ -11,7 +11,10 @@ from . import (
     paid_shadow_future_defaults,
     paid_shadow_plan_defaults,
     paid_shadow_research_daily,
+    shadow_advice_horizon_discovery,
+    shadow_advice_horizon_run,
     shadow_counterfactual_rearchive,
+    shadow_v3_orchestration,
     workflow_alert_refresh,
 )
 
@@ -49,9 +52,43 @@ def run_research_workflow(session, *, project_root):
         result = workflow_alert_refresh.refresh_workflow_alert(session)
         return {"status": "unknown" if result["inspection_error"] else "observed", **result}
 
+    def summarize_items(result):
+        if result.get("status") == "observed" and any(
+            item.get("status") == "unknown" for item in result.get("items", [])
+        ):
+            return {**result, "status": "partial"}
+        if result.get("status") == "observed" and any(
+            item.get("status") in {"waiting", "submitted"} for item in result.get("items", [])
+        ):
+            return {**result, "status": "waiting"}
+        return result
+
     # 已登记窗口的信号有预测截止时间，应先于可能耗时的训练和计划准备。
     run("future_signal", lambda: paid_shadow_future_daily.advance_signals(session))
+    run(
+        "shadow_binding_urgent",
+        lambda: summarize_items(
+            shadow_advice_horizon_discovery.discover_registered_advice(session, timely_only=True)
+        ),
+    )
+    run(
+        "future_signal_after_urgent_binding",
+        lambda: paid_shadow_future_daily.advance_signals(session),
+    )
+    run("v3_shadow_recover", lambda: shadow_v3_orchestration.scan_actions(session))
+    run(
+        "shadow_binding",
+        lambda: summarize_items(
+            shadow_advice_horizon_discovery.discover_registered_advice(session, timely_only=True)
+        ),
+    )
+    # 新绑定先形成信号，再推进可能耗时的历史监督。
+    run("future_signal_after_binding", lambda: paid_shadow_future_daily.advance_signals(session))
     run("adoption_accounts", lambda: paid_shadow_adoption_runner.advance_registered(session))
+    run(
+        "shadow_horizon",
+        lambda: summarize_items(shadow_advice_horizon_run.advance_registered_advice(session)),
+    )
     run("adoption_refresh", lambda: paid_shadow_adoption_runner.refresh_latest(session))
     run("workflow_alert", refresh_alert)
     run("future_plan", lambda: paid_shadow_future_defaults.prepare_future_plans(session))
@@ -72,7 +109,18 @@ def run_research_workflow(session, *, project_root):
         "adoption_prepare_accounts", lambda: paid_shadow_adoption_prepare.prepare(session, assessed)
     )
     run("historical_rearchive", lambda: shadow_counterfactual_rearchive.rearchive_stale(session))
-    statuses = [item["result"]["status"] for item in stages]
+    superseded = {"future_signal", "future_signal_after_urgent_binding"}
+    final_binding = next(item["result"] for item in stages if item["stage"] == "shadow_binding")
+    statuses = [
+        item["result"]["status"]
+        for item in stages
+        if item["stage"] not in superseded
+        and not (
+            item["stage"] == "shadow_binding_urgent"
+            and item["result"]["status"] == "waiting"
+            and final_binding["status"] == "observed"
+        )
+    ]
     return {
         "status": "partial"
         if any(

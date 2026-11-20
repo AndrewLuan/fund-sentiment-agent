@@ -35,6 +35,21 @@ def test_research_workflow_continues_after_plan_error(monkeypatch, tmp_path):
         lambda value: calls.append(("signal", value)) or {"status": "observed"},
     )
     monkeypatch.setattr(
+        workflow.shadow_v3_orchestration,
+        "scan_actions",
+        lambda value: calls.append(("v3", value)) or {"status": "unknown"},
+    )
+    monkeypatch.setattr(
+        workflow.shadow_advice_horizon_discovery,
+        "discover_registered_advice",
+        lambda value, **_: calls.append(("binding", value)) or {"status": "observed"},
+    )
+    monkeypatch.setattr(
+        workflow.shadow_advice_horizon_run,
+        "advance_registered_advice",
+        lambda value: calls.append(("horizon", value)) or {"status": "observed"},
+    )
+    monkeypatch.setattr(
         workflow.paid_shadow_adoption_runner,
         "advance_registered",
         lambda value: calls.append(("accounts", value)) or {"status": "observed"},
@@ -64,7 +79,13 @@ def test_research_workflow_continues_after_plan_error(monkeypatch, tmp_path):
     result = workflow.run_research_workflow(session, project_root=tmp_path)
     assert calls == [
         ("signal", session),
+        ("binding", session),
+        ("signal", session),
+        ("v3", session),
+        ("binding", session),
+        ("signal", session),
         ("accounts", session),
+        ("horizon", session),
         ("refresh", session),
         ("alert", session),
         ("prepare", session),
@@ -79,6 +100,108 @@ def test_research_workflow_continues_after_plan_error(monkeypatch, tmp_path):
         == "stage_unavailable"
     )
     assert result["main_account_win_rate"] == "excluded"
+
+
+def test_new_horizon_binding_is_seen_by_second_signal_pass(monkeypatch, tmp_path):
+    session = object()
+    binding = []
+    passes = []
+    monkeypatch.setattr(
+        workflow.shadow_v3_orchestration, "scan_actions", lambda _: {"status": "observed"}
+    )
+    monkeypatch.setattr(
+        workflow.shadow_advice_horizon_discovery,
+        "discover_registered_advice",
+        lambda _, **__: binding.append("binding") or {"status": "observed"},
+    )
+    monkeypatch.setattr(
+        workflow.paid_shadow_future_daily,
+        "advance_signals",
+        lambda _: passes.append(list(binding)) or {"status": "observed"},
+    )
+    result = workflow.run_research_workflow(session, project_root=tmp_path)
+    assert passes == [[], ["binding"], ["binding", "binding"]]
+    assert [stage["stage"] for stage in result["stages"][:6]] == [
+        "future_signal",
+        "shadow_binding_urgent",
+        "future_signal_after_urgent_binding",
+        "v3_shadow_recover",
+        "shadow_binding",
+        "future_signal_after_binding",
+    ]
+
+
+def test_unknown_horizon_item_is_visible_as_partial_stage(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        workflow.shadow_advice_horizon_run,
+        "advance_registered_advice",
+        lambda _: {
+            "status": "observed",
+            "items": [{"status": "unknown", "reason": "binding_unavailable"}],
+        },
+    )
+    result = workflow.run_research_workflow(object(), project_root=tmp_path)
+    horizon = next(
+        stage["result"] for stage in result["stages"] if stage["stage"] == "shadow_horizon"
+    )
+    assert horizon["status"] == "partial"
+    assert horizon["items"][0]["reason"] == "binding_unavailable"
+
+
+def test_submitted_horizon_exit_remains_waiting(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        workflow.shadow_advice_horizon_run,
+        "advance_registered_advice",
+        lambda _: {"status": "observed", "items": [{"status": "submitted"}]},
+    )
+    result = workflow.run_research_workflow(object(), project_root=tmp_path)
+    horizon = next(
+        stage["result"] for stage in result["stages"] if stage["stage"] == "shadow_horizon"
+    )
+    assert horizon["status"] == "waiting"
+
+
+def test_signal_retry_replaces_earlier_partial_in_final_status(monkeypatch, tmp_path):
+    states = iter([{"status": "partial"}, {"status": "partial"}, {"status": "observed"}])
+    monkeypatch.setattr(
+        workflow.paid_shadow_future_daily, "advance_signals", lambda _: next(states)
+    )
+    for module, name in [
+        (workflow.shadow_v3_orchestration, "scan_actions"),
+        (workflow.shadow_advice_horizon_discovery, "discover_registered_advice"),
+        (workflow.shadow_advice_horizon_run, "advance_registered_advice"),
+        (workflow.paid_shadow_adoption_runner, "advance_registered"),
+        (workflow.paid_shadow_adoption_runner, "refresh_latest"),
+        (workflow.paid_shadow_future_defaults, "prepare_future_plans"),
+        (workflow.paid_shadow_research_daily, "advance_research"),
+        (workflow.paid_shadow_future_daily, "score_registered"),
+        (workflow.paid_shadow_adoption_daily, "assess_policies"),
+        (workflow.shadow_counterfactual_rearchive, "rearchive_stale"),
+    ]:
+        monkeypatch.setattr(module, name, lambda *_, **__: {"status": "observed"})
+    monkeypatch.setattr(
+        workflow.workflow_alert_refresh,
+        "refresh_workflow_alert",
+        lambda _: {"inspection_error": None},
+    )
+    monkeypatch.setattr(workflow.paid_shadow_plan_defaults, "load_defaults", lambda _: ({}, {}))
+    monkeypatch.setattr(
+        workflow.paid_shadow_plan_defaults,
+        "prepare_default_plans",
+        lambda *_, **__: {"status": "observed"},
+    )
+    monkeypatch.setattr(workflow.paid_shadow_adoption_daily, "load_defaults", lambda _: {})
+    monkeypatch.setattr(
+        workflow.paid_shadow_adoption_daily,
+        "prepare_policies",
+        lambda *_, **__: {"status": "observed"},
+    )
+    monkeypatch.setattr(
+        workflow.paid_shadow_adoption_prepare, "prepare", lambda *_: {"status": "observed"}
+    )
+    result = workflow.run_research_workflow(object(), project_root=tmp_path)
+    assert result["status"] == "observed"
+    assert result["stages"][0]["result"]["status"] == "partial"
 
 
 def test_research_workflow_cli_uses_existing_accounts(monkeypatch):

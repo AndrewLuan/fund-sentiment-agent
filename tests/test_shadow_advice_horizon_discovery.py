@@ -23,12 +23,17 @@ def test_discovery_recovers_existing_buy_binding(bound):
     repeated = discovery.discover_registered_advice(live)
     assert repeated["status"] == "observed"
     assert len(live.ledger._read(bindings._EVENTS)) == count
+    urgent = discovery.discover_registered_advice(live, timely_only=True)
+    assert urgent["discovery_order"] == "deadline_ascending_scenario_id_ascending"
+    assert (
+        next(row for row in urgent["items"] if row["scenario_id"] == scenario)["status"] == "ready"
+    )
 
 
 def test_discovery_creates_and_reuses_holding_control(sell_binding):
     live, saved = sell_binding
     scenario = saved["event"]["identity"]["binding"]["scenario_id"]
-    result = discovery.discover_registered_advice(live)
+    result = discovery.discover_registered_advice(live, timely_only=True)
     item = next(row for row in result["items"] if row["scenario_id"] == scenario)
     assert item["status"] == "ready", item
     assert item["control_id"]
@@ -37,6 +42,24 @@ def test_discovery_creates_and_reuses_holding_control(sell_binding):
     again = next(row for row in repeated["items"] if row["scenario_id"] == scenario)
     assert again["status"] == "ready" and again["control_id"] == item["control_id"]
     assert len(live.ledger._read(controls._CREATIONS)) == count
+
+
+def test_urgent_scan_recovers_sell_control_after_temporary_failure(sell_binding, monkeypatch):
+    live, saved = sell_binding
+    scenario = saved["event"]["identity"]["binding"]["scenario_id"]
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            controls,
+            "create_control",
+            lambda *_: {"status": "unknown", "reason": "synthetic_interruption"},
+        )
+        first = discovery.discover_registered_advice(live, timely_only=True)
+    assert (
+        next(row for row in first["items"] if row["scenario_id"] == scenario)["status"] == "unknown"
+    )
+    recovered = discovery.discover_registered_advice(live, timely_only=True)
+    item = next(row for row in recovered["items"] if row["scenario_id"] == scenario)
+    assert item["status"] == "ready" and item["control_id"]
 
 
 def test_expired_unbound_advice_is_not_backfilled(configured):
@@ -55,3 +78,5 @@ def test_expired_unbound_advice_is_not_backfilled(configured):
     assert item["status"] == "unknown"
     assert item["protocol_id"] == plan["protocol_id"]
     assert not live.ledger._read(bindings._EVENTS)
+    urgent = discovery.discover_registered_advice(live, timely_only=True)
+    assert all(row["scenario_id"] != scenario for row in urgent["items"])

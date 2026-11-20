@@ -8,6 +8,39 @@ from datetime import datetime, timezone
 from .paper import AdviceIntent, _instant
 
 
+def is_timely_advice(row, *, now):
+    """识别已提交且截止仍在未来的买卖建议。"""
+    _scenario, raw, status, _detail = row
+    try:
+        intent = AdviceIntent.model_validate(json.loads(raw)["intent"])
+        return (
+            status == "submitted"
+            and intent.action in {"buy", "sell"}
+            and _instant(intent.deadline) > _instant(now)
+        )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def is_timely_unbound(row, *, now, bound_scenarios):
+    """识别尚未绑定且截止仍在未来的已提交买卖建议。"""
+    return row[0] not in bound_scenarios and is_timely_advice(row, now=now)
+
+
+def order_timely(rows, *, now):
+    """按截止时间排序全部准时建议，覆盖已有绑定的对照恢复。"""
+    if len({row[0] for row in rows}) != len(rows):
+        raise ValueError("duplicate shadow scenario identity")
+    eligible = [row for row in rows if is_timely_advice(row, now=now)]
+    return sorted(
+        eligible,
+        key=lambda row: (
+            _instant(AdviceIntent.model_validate(json.loads(row[1])["intent"]).deadline),
+            row[0],
+        ),
+    )
+
+
 def order_rows(rows, *, now, bound_scenarios):
     """先处理未绑定且仍准时的建议，组内按截止与场景 ID 排序。"""
     now = _instant(now)

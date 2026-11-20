@@ -19,6 +19,7 @@ from fund_research import paid_shadow_adoption_policy as adoption_policy
 from fund_research import paid_shadow_future as future
 from fund_research import paid_shadow_future_evaluation as evaluation
 from fund_research import shadow_advice_horizon_binding as bindings
+from fund_research import shadow_advice_horizon_discovery as discovery
 from fund_research import shadow_advice_horizon_protocol as horizons
 from fund_research import shadow_advice_horizon_run as daily
 from fund_research.context_adjustment import adjusted_probability, read_policy
@@ -154,10 +155,16 @@ def test_actual_horizon_signal_paid_and_score_with_model_standin(configured, mon
         and json.loads(raw)["intent"]["action"] == "buy"
         and json.loads(raw)["intent"]["fund_code"] == baseline.fund_code
     )
-    bound = bindings.register_binding(
-        live, protocol_id=horizon["protocol_id"], scenario_id=scenario
-    )
+    urgent = discovery.discover_registered_advice(live, timely_only=True)
+    discovered = next(item for item in urgent["items"] if item["scenario_id"] == scenario)
+    assert discovered["status"] == "ready", discovered
+    bound = bindings.read_binding(live, discovered["binding_id"])
     assert bound["status"] == "ready", bound
+    repeated = discovery.discover_registered_advice(live, timely_only=True)
+    assert (
+        next(item for item in repeated["items"] if item["scenario_id"] == scenario)["binding_id"]
+        == bound["binding_id"]
+    )
     item = bound["event"]["identity"]["binding"]
     assert item["prediction_id"] == prediction.prediction_id
     signal = future.record_signal(live, plan_id=plan["plan_id"], binding_id=bound["binding_id"])

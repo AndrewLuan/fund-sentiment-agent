@@ -178,6 +178,11 @@ def test_interrupted_binding_remains_unknown(configured, monkeypatch, stage):
         == "unknown"
     )
     assert len(live.ledger._read(binding._EVENTS)) == 1
+    from fund_research import shadow_advice_horizon_discovery as discovery
+
+    result = discovery.discover_registered_advice(live, timely_only=True)
+    item = next(row for row in result["items"] if row["scenario_id"] == scenario_id)
+    assert item["status"] == "unknown"
 
 
 def test_concurrent_binding_does_not_duplicate(configured):
