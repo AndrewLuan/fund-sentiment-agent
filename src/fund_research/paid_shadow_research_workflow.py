@@ -34,10 +34,11 @@ def run_research_workflow(session, *, project_root):
             session, defaults=defaults, selection_policy=selection_policy
         )
 
+    # 已登记窗口的信号有预测截止时间，应先于可能耗时的训练和计划准备。
+    run("future_signal", lambda: paid_shadow_future_daily.advance_signals(session))
     run("research_plan", prepare)
     run("research_advance", lambda: paid_shadow_research_daily.advance_research(session))
     run("future_plan", lambda: paid_shadow_future_defaults.prepare_future_plans(session))
-    run("future_signal", lambda: paid_shadow_future_daily.advance_signals(session))
     run("future_score", lambda: paid_shadow_future_daily.score_registered(session))
     statuses = [item["result"]["status"] for item in stages]
     return {
