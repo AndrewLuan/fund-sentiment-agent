@@ -101,7 +101,10 @@ def _batch_rows(db, identity):
 
 def _protocol(session, view, now):
     identity = view["identity"]
-    if identity["protocol"].get("schema_version") == "generic_paired_carrier_v2":
+    if identity["protocol"].get("schema_version") in {
+        "generic_paired_carrier_v2",
+        "generic_paired_carrier_v3",
+    }:
         from . import generic_paired_carrier_registry as generic
 
         try:
@@ -149,7 +152,10 @@ def _protocol(session, view, now):
 def _require_historical_binding(binding):
     """校验 v2 载体来源；配置停用可继续推进可信的已有订单。"""
     protocol = binding["protocol"]
-    if protocol["protocol"].get("schema_version") == "generic_paired_carrier_v2" and (
+    if protocol["protocol"].get("schema_version") in {
+        "generic_paired_carrier_v2",
+        "generic_paired_carrier_v3",
+    } and (
         protocol.get("status") != "ready"
         or protocol.get("preplan_status") != "verified"
         or protocol.get("current_method_status") != "matching"
@@ -296,7 +302,10 @@ def refresh_paired(session, path, batch):
         ):
             now = _instant(session.clock())
             protocol_id = _protocol(session, view, now)
-            if view["identity"]["protocol"].get("schema_version") == "generic_paired_carrier_v2":
+            if view["identity"]["protocol"].get("schema_version") in {
+                "generic_paired_carrier_v2",
+                "generic_paired_carrier_v3",
+            }:
                 from . import generic_paired_carrier_registry as generic
 
                 for name in (

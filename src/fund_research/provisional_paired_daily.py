@@ -579,13 +579,21 @@ def _execute_arm(store, db, account_id, arm, event, state, policy):
     elif action == "sell" and available <= 0:
         status, reason = "blocked", "no_available_units"
     else:
-        amount = (
-            min(Decimal(policy["funds"][code]["initial_budget"]), Decimal(state["cash"])).quantize(
-                Decimal("0.01")
-            )
-            if action == "buy"
-            else None
+        buy_limit = (
+            policy["equal_sleeve_cap"]
+            if policy.get("schema_version") == "generic_paired_carrier_v3"
+            else policy["funds"][code]["initial_budget"]
         )
+        if action != "buy":
+            amount = None
+        elif policy.get("schema_version") == "generic_paired_carrier_v3":
+            from . import main_strategy_sizing_v2 as sizing
+
+            if policy["sizing_rule"] != sizing.RULE:
+                raise ValueError("paired sizing rule unavailable")
+            amount = sizing.exact_order_amount(buy_limit, state["cash"])
+        else:
+            amount = min(Decimal(buy_limit), Decimal(state["cash"])).quantize(Decimal("0.01"))
         if action == "buy" and amount < Decimal("1"):
             status, reason = "blocked", "insufficient_cash"
         else:

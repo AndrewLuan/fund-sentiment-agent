@@ -10,6 +10,7 @@ prepare_default_fixed_paired 先复用已登记的唯一未来评价及现有 NA
 import hashlib
 import json
 from datetime import date, timedelta
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -22,6 +23,7 @@ from . import fixed_horizon_paired_guard as guard
 from . import fixed_horizon_paired_policy as fixed_policy
 from . import generic_paired_carrier_policy as generic_policy
 from . import generic_paired_carrier_registry as generic_registry
+from . import main_strategy_sizing_v2 as sizing
 from . import paired_portfolio_protocol as directories
 from . import provisional_comparison_defaults as comparison_defaults
 from . import provisional_comparison_registry as registry
@@ -30,10 +32,30 @@ from . import provisional_paired_lot_liquidation as liquidation
 from . import shadow_counterfactual_evaluation_defaults as evaluation_defaults
 from . import shadow_counterfactual_evaluation_plan as evaluation_plans
 from . import shadow_counterfactual_protocol as shadow_plans
-from .paper import _instant
+from .paper import ALLOCATION_CONTEXT, _instant
 
 _ZONE = ZoneInfo("Asia/Shanghai")
 _PREFIX = "fixed-auto-"
+
+
+def _live_budget(total, funds):
+    """冻结主账户每只基金满额买入的分位金额与未分配现金。"""
+    initial = Decimal(str(total))
+    if not initial.is_finite() or initial <= 0 or not funds:
+        raise ValueError("main initial cash unavailable")
+    with localcontext(ALLOCATION_CONTEXT):
+        if initial != initial.quantize(Decimal("0.01")):
+            raise ValueError("main initial cash requires whole cents")
+        cap = sizing.equal_sleeve_cap(initial, len(funds))
+        reserve = initial
+        budgets = {}
+        for code in sorted(funds):
+            allocated = sizing.exact_order_amount(cap, reserve)
+            if allocated <= 0 or allocated > reserve:
+                raise ValueError("main equal sleeve amount unavailable")
+            budgets[code] = str(allocated)
+            reserve -= allocated
+    return budgets, str(reserve), str(cap)
 
 
 class FixedPairedDefaults(BaseModel):
@@ -171,7 +193,7 @@ def _continue(session, plan, now):
     )
     if prepared["status"] != "ready":
         return {"status": "waiting", "reason": prepared.get("reason"), "plan_id": plan["plan_id"]}
-    if carrier.get("schema_version") == "generic_paired_carrier_v2":
+    if carrier.get("schema_version") in {"generic_paired_carrier_v2", "generic_paired_carrier_v3"}:
         initialized = control.initialize_comparison(session, carrier, preplan_id=plan["plan_id"])
         registered = initialized["protocol"]
     else:
@@ -267,7 +289,12 @@ def prepare_default_fixed_paired(
                     "reason": "overlapping_comparison",
                     "protocol_id": event["protocol_id"],
                 }
-        budgets = comparison_defaults._budget(session.settings.initial_cash, session.funds)
+        try:
+            budgets, cash_reserve, sleeve_cap = _live_budget(
+                session.settings.initial_cash, session.funds
+            )
+        except ValueError:
+            return {"status": "waiting", "reason": "fixed_equal_sleeve_budget_unavailable"}
         funds = {
             code: {"initial_budget": budgets[code], "rules": fund.rules.model_dump(mode="json")}
             for code, fund in sorted(session.funds.items())
@@ -304,8 +331,11 @@ def prepare_default_fixed_paired(
         template = fixed_policy.FixedHorizonPairedPolicy.model_validate(
             {**template, "frozen_at": now}
         ).model_dump(mode="json", exclude={"frozen_at"})
-        carrier = generic_policy.GenericPairedCarrierPolicy(
+        carrier = generic_policy.GenericPairedCarrierPolicyV3(
             fixed_template_sha256=directories._digest(template),
+            initial_cash=str(session.settings.initial_cash),
+            cash_reserve=cash_reserve,
+            equal_sleeve_cap=sleeve_cap,
             nav_method_id=method.method_id,
             frozen_at=now,
             start_at=start,

@@ -14,6 +14,7 @@ initialize 在同步、事务和最终读取之间继续核对同一文件身份
 初始化记录和协议事件身份由调用方声明，账本关联及未来订单执行由后续入口核验。
 按协议 schema 分派原 v1 身份或无旧模型依赖的通用 v2 载体；两者使用不同的库标记，
 原 v1 策略序列化、身份哈希及账户 ID 保持不变。
+通用 v3 使用独立库标记，并以冻结本金初始化两臂，保留现金余数。
 paired_valuation_batches 预留按基金记录净值日期、观察时间、版本与哈希及共同可用
 掩码；后续刷新入口验证与写入，两臂完整行情一致后才生成可比较权益。
 该模块不获取行情、下单、使用真实资金或修改主账户；调用方控制存储路径及其祖先。
@@ -41,6 +42,7 @@ from .sentiment_timing_score import _account_state, _validate_accounts_schema
 
 _KIND = "provisional-paired-portfolio-v1"
 _KIND_V2 = "generic-paired-portfolio-v2"
+_KIND_V3 = "generic-paired-portfolio-v3"
 
 
 def _read_json(raw):
@@ -53,10 +55,10 @@ def _identity(protocol, protocol_event_id, protocol_event_sha256):
         if isinstance(protocol, dict)
         else getattr(protocol, "schema_version", None)
     )
-    if version == "generic_paired_carrier_v2":
-        from .generic_paired_carrier_policy import GenericPairedCarrierPolicy
+    if version in ("generic_paired_carrier_v2", "generic_paired_carrier_v3"):
+        from .generic_paired_carrier_policy import parse_generic_policy
 
-        content = GenericPairedCarrierPolicy.model_validate(protocol).model_dump(mode="json")
+        content = parse_generic_policy(protocol).model_dump(mode="json")
     else:
         content = ProvisionalComparisonPolicy.model_validate(protocol).model_dump(mode="json")
     if (
@@ -80,10 +82,9 @@ def _identity(protocol, protocol_event_id, protocol_event_sha256):
 
 def _kind(identity):
     """根据规范协议版本选择独立库标记。"""
-    return (
-        _KIND_V2
-        if identity["protocol"].get("schema_version") == "generic_paired_carrier_v2"
-        else _KIND
+    version = identity["protocol"].get("schema_version")
+    return {"generic_paired_carrier_v2": _KIND_V2, "generic_paired_carrier_v3": _KIND_V3}.get(
+        version, _KIND
     )
 
 

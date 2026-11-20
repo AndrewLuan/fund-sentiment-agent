@@ -94,7 +94,7 @@ def test_prepares_and_retries_same_planned_carrier(automatic):
     assert first["lot_terms_prior_failure_resolution"] == "unknown"
     assert first["policy_id"] and first["plan_id"]
     event = live.ledger._read(generic._EVENTS)[0]
-    assert event["identity"]["policy"]["schema_version"] == "generic_paired_carrier_v2"
+    assert event["identity"]["policy"]["schema_version"] == "generic_paired_carrier_v3"
     assert "candidate_model_id" not in event["identity"]["policy"]
     assert not live.ledger._read(old_models._NAME)
     again = prepare()
@@ -106,6 +106,16 @@ def test_prepares_and_retries_same_planned_carrier(automatic):
     )
     assert len(live.ledger._read(defaults.plans._EVENTS)) == 1
     assert len(live.ledger._read(evidence._POLICIES)) == 1
+
+
+def test_default_live_sleeves_preserve_residual_and_reject_overspend():
+    budgets, reserve, cap = defaults._live_budget("100000", ["000003", "000001", "000002"])
+    assert budgets == {"000001": "33333.33", "000002": "33333.33", "000003": "33333.33"}
+    assert reserve == "0.01"
+    assert cap == "33333.33"
+    budgets, reserve, cap = defaults._live_budget("100000.01", ["000003", "000001", "000002"])
+    assert list(budgets.values()) == ["33333.34", "33333.34", "33333.33"]
+    assert reserve == "0.00" and cap == "33333.34"
 
 
 def test_interruption_after_carrier_registration_recovers_same_plan(automatic, monkeypatch):

@@ -164,3 +164,74 @@ def test_concurrent_claim_and_legacy_transaction_serialize(store):
         with pytest.raises(ValueError, match="blocks legacy"):
             inspect(db)
         db.rollback()
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_prior_order_can_be_verified_after_completion(store, side):
+    now = [datetime(2026, 11, 3, 12, tzinfo=timezone.utc)]
+    store.clock = lambda: now[0]
+    rules = {
+        "calendar": "XSHG",
+        "purchase_fee_rate": "0.01",
+        "redemption_fee_bands": [{"fee_rate": "0.01"}],
+        "confirmation_sessions": 1,
+        "redemption_available_sessions": 1,
+        "redemption_payment_sessions": 1,
+    }
+    buy = store.submit_order(
+        "sentiment",
+        "request-buy",
+        "001",
+        "buy",
+        "2026-11-04",
+        rules,
+        amount="10",
+        prediction_id="p",
+    )
+    now[0] = datetime(2026, 11, 4, 9, tzinfo=timezone.utc)
+    history = [
+        {
+            "fund_code": "001",
+            "nav_date": "2026-11-04",
+            "nav": "1",
+            "observed_at": now[0].isoformat(),
+        }
+    ]
+    store.advance(history)
+    now[0] = datetime(2026, 11, 5, 9, tzinfo=timezone.utc)
+    store.advance(history)
+    request, target, order, claim = "request-buy", "2026-11-04", buy, "2026-11-03T13:00:00+00:00"
+    if side == "sell":
+        with closing(store._connect()) as db:
+            units = store._load(db, "sentiment")["lots"][0]["units"]
+        order = store.submit_order(
+            "sentiment",
+            "request-sell",
+            "001",
+            "sell",
+            "2026-11-06",
+            rules,
+            units=units,
+            prediction_id="p",
+        )
+        request, target, claim = "request-sell", "2026-11-06", "2026-11-05T14:00:00+00:00"
+        now[0] = datetime(2026, 11, 6, 9, tzinfo=timezone.utc)
+        history = [
+            {
+                "fund_code": "001",
+                "nav_date": "2026-11-06",
+                "nav": "1.1",
+                "observed_at": now[0].isoformat(),
+            }
+        ]
+        store.advance(history)
+        now[0] = datetime(2026, 11, 9, 9, tzinfo=timezone.utc)
+        store.advance(history)
+    with closing(store._connect()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        create_claim(db, observed=claim)
+        db.execute("UPDATE main_strategy_atomic_claims_v1 SET target_nav_date=?", (target,))
+        result = inspect(db, target=target, request=request, observed=now[0].isoformat())
+        assert result["status"] == "prior_order_only"
+        assert result["prior_order_id"] == order["order_id"]
+        db.rollback()

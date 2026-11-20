@@ -28,9 +28,12 @@
 
 ## 20:30 预测
 
+每日 08:30 刷新后、预测窗口开始前执行 `forward-shadow-horizon-prepare --live-config config/forward.json`，为已配置基金固定逐建议影子监督协议，并记录 `effective_start_at` 与 `next_forecast_at`。默认持有 10 个基金开放日，退出申请截止北京时间 23:30；窗口、持有期限及截止可在命令参数中调整。首次在 20:30 执行准备时，按返回的未来预测日生效；已登记窗口沿用原规则，配置或证明不完整时保留返回原因。
+
 1. 读取 `config/forward.json`、本文件和 `config/forward-sentiment-method.md`。检查基金管理人公告中的暂停申赎、费用变更、分红或拆分。无法确认的规则继续标为模拟假设；发现与已冻结规则实质冲突时暂停新指令并报告，不静默重置账户。现金分红须先有显式方式选择及已核验事件登记，见下节；再投资和拆分仍未支持，不能宣称已处理未知事件后的总回报。
 2. 用配置中的 `exchange_calendars` 日历检查今天是否为所有基金开放日。非开放日执行 `forward-refresh`，并按下方“净值更新与复盘”推进已有账户和场景；本轮只获取一次净值批次。日历超出范围或各基金日历不一致时报告错误，不猜测工作日。
 3. 在项目目录执行 `.venv/bin/fund-research forward-cycle`。它实际取得净值、保存快照、确认旧订单、结算旧预测、登记上涨频率基线，并按固定规则产生基线及买入持有模拟申请。缺失当天净值或超过截止时停止新预测；不回填、伪造观察时间或循环重试。`--bootstrap` 只用于已经完成的首次启动，以后不使用。
+   周期生成后在实际截止前执行 `forward-shadow-horizon-step --live-config config/forward.json`，发现已登记的基线买卖建议并固定其期限绑定；卖出建议同时准备假设持有对照。读取每项返回的状态，保留未提交、缺配置和未知原因。
 4. 读取 `data/forward/cycle-latest.json`，固定其中的 base/target/deadline/snapshot。按[广域采集派发与汇合](../../../../docs/usage.md#广域采集派发与汇合)冻结 handoff 与多个开放范围的采集任务，留出逐基金冻结预测和模拟申请的时间。使用 Codex 原生 `gpt-6.1-terra`、`medium` 子会话并行收集；每个子会话在独立目录保存原件、调用参数及实际起止时间，协调子会话收到结果后立即串行登记 SearchRun、原件和任务结果。汇合时结合 `prediction_input_status`、汇合完成时间和逐条截止状态判断材料，保留失败、失联和迟到状态。新浪财经、知乎、bilibili 是起点，子会话依据发现扩展其他可读入口。保留重复、反对意见和旧日期；搜索摘要与可读正文分开，不将少数文章当作人群比例。
 5. 把实际工具返回及时存入 `data/forward/research/日期/`。每次调用保存 `started_at`、`completed_at`、`parameters` 和 `result`，协调者用 `prepare-web-capture --request-only` 生成 SearchRun 请求，通过 `--data-dir data/forward/ledger search-run` 登记，再用 `forward-handoff-capture` 关联与 `raw_response` 完全一致的 UTF-8 原文；任务结果的 `capture_ids` 引用这些 SearchRun ID。正文用 `--data-dir data/forward/ledger prepare-web-evidence` 生成草稿，再用 `evidence` 登记实际证据并取得逐基金引用的 evidence ID。所有通用账本命令显式加 `--data-dir data/forward/ledger`。SearchRun 写入后若返回丢失，按原始时间、参数和原文查询已有记录，歧义时报告；每次 SearchRun 生成新 ID。先用 `--help` 核对具体参数；未知发布时间留空。
 6. 依据已冻结的舆情方法逐基金判断。当前 `codex_context_bounded_adjustment` 方法同时登记 `config/forward-sentiment-method.md`、`config/context-adjustment-policy.json` 和 `src/fund_research/context_adjustment.py` 全文；旧方法记录继续留存，新预测引用这次完整登记的身份。每条填写 `context_adjustment.baseline_prediction_id/delta/support`，基线 ID 取第 4 步周期的同基金频率预测。方向支持不足时填 `support="insufficient"`、`delta=0`；最终概率复用 `adjusted_probability` 的策略截断，理由说明原文与调整依据。登记方法及证据后，准备输入请求，先执行 `.venv/bin/fund-research forward-collection-preflight DISPATCH_ID input.json --live-config config/forward.json`，检查逐条来源与截止；直接资料显式声明。再按[逐基金登记说明](../../../../docs/usage.md#逐基金登记舆情预测)依次执行 `forward-sentiment-input`、`forward-sentiment-intent` 和 `forward-sentiment-predict`。先选定带时区的信息截止时间，留足完成输入与意图冻结的时间；实际时钟到达该时间后登记预测，并留足申请时间。请求引用本轮周期 ID、行情快照 SHA256、目标及基础日期、deadline 和实际证据，mode=forward。材料或时间不足时记录缺失；已登记预测及同轮成功部分保留。
@@ -38,6 +41,8 @@
    使用 `forward-counterfactual-list` 发现处于窗口内且该基金允许创建的共同影子计划；对符合其冻结 NAV 买入阈值的准时预测，截止前执行 `forward-counterfactual-create PLAN_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID`。无模型计划保持无信号身份；绑定模型的计划仅在对应信号可用时传入 `--signal-id`。保留创建失败、缺证据或迟到原因，不补造场景。
    使用 `forward-counterfactual-evaluation-list` 查找已登记、活动且对应该影子计划和目标日的未来评价；截止前对符合其入选条件的预测执行 `forward-counterfactual-evaluation-signal EVALUATION_PLAN_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID`。模型由事前评价协议固定，缺模型、逾期和失败状态按实际返回保留；不要对同一预测另造旧版信号。
 7. 每只基金的舆情预测登记完成后，在截止前执行 `.venv/bin/fund-research forward-apply METHOD_ID --fund-code 003096`，基金代码按实际预测替换。单基金申请固定预测、概率、动作及账户门限；其他基金可在同一方法下分别申请。也可在三只预测齐备后沿用不带 `--fund-code` 的全量入口；同一目标日采用一种申请方式和一个方法。重复执行复用已核验的建议与订单；截止后只恢复既有申请的结果。账户在无交易信号时持有现金或原持仓，这是正常决策。核对 `applications/目标日.json`、`report.json` 和订单状态后才报告成功。
+   `forward-apply` 逐基金报告 `routing` 与选择原因；当前 V3 互斥条件尚未就绪时沿用舆情分支。启用 V3 后只选择事前登记、处于活动窗口且预测方法契约一致的已资格策略，资格不可用时继续舆情分支。已冻结的新策略动作若尚未完成，保存状态并按原身份恢复。
+   V3 账户已有买卖回执时，申请入口同时尝试建立逐建议影子场景，`shadow_supervision` 返回提交、等待、过期或未知状态；独立 V3 apply 入口采用同一处理。中断恢复时执行 `forward-shadow-v3-recover --live-config config/forward.json`，逐项核对已有建议和回执。实际截止前可恢复场景申请；截止后保留已有场景或记录实际过期观察。每次申请后在实际截止前执行 `forward-shadow-horizon-step`，为新登记的舆情、V3 或缺证回退买卖建议建立对应绑定及所需持有对照。
 8. 用 `forward-paired-list` 查找账户绑定有效且窗口为 `active` 的协议，确认当轮目标净值日不晚于协议 `end_date`，并核对协议绑定的 NAV 方法和模型；当模型可用且有时间时，为该模型生成对应收益信号。按协议冻结的基金代码顺序执行 `forward-paired-action PROTOCOL_ID --intent-id INTENT_ID --prediction-id PREDICTION_ID`，取得决策 ID 后执行 `forward-paired-apply PROTOCOL_ID DECISION_ID`。有该协议绑定模型的可用收益信号时传入 `--signal-id`；缺失信号时比较臂沿用净值预测动作。采集汇合后资料缺失的基金按顺序使用 `forward-paired-skip PROTOCOL_ID FUND_CODE TARGET_DATE REASON` 固定原因，再执行其决策；截止后保留已有结果和缺失记录。比较账户的交易与主账户分别保存。
    已冻结动作因依赖失效或过期而无法申请时，执行 `forward-paired-abandon PROTOCOL_ID DECISION_ID` 固定终态，再处理顺序中的下一只基金。已执行动作继续按原结果恢复，错误和未完成状态均保留。
 
@@ -57,6 +62,8 @@
 
 08:30 / 22:30 执行 `.venv/bin/fund-research forward-refresh`。它只取得真实数据并推进已存在的订单、结算和报告，不产生新订单。逐基金核对本轮采集状态、净值日期、版本交接和错误：成功基金可继续结算，失败基金保持未知，受影响持仓不计算总权益，本批暂停权益曲线。全部取数失败时，已有成交的确认、到账及已登记分红仍按模拟规则推进，命令保留错误。原完整行情快照继续留存；已保存批次及其观察时间可供审阅，账户推进中断后的新一轮刷新重新采集。刷新不代表所有订单已成交。
 
+每次刷新后执行 `forward-shadow-horizon-step --live-config config/forward.json`。该步骤复用报告中的同一净值批次，读取逐建议日度观察，在冻结开放日与实际截止内为已登记买入场景或卖出持有对照提交模拟退出；后续刷新按实际净值、确认和到账规则推进。当天官方净值缺失时记录原因并等待；错过原窗口后按实际下一个可交易日期申请，保存延迟与本次观察原因。两臂到账后分别归档扣费净利和卖出相对持有对照差额。影子案例与主账户胜率分开；外部来源、独立时钟、公司行为覆盖和跨进程最终持久认证按返回状态披露。
+
 每次刷新后立即用 `forward-paired-list` 查找已建立的协议，对活动窗口及仍有待处理订单、持仓或分红的到期协议执行 `forward-paired-refresh PROTOCOL_ID`，复用本轮 `report.json` 保存的相同净值批次，再运行 `forward-paired-evaluation PROTOCOL_ID` 和 `forward-paired-cases PROTOCOL_ID` 并保存输出。逐基金净值未发布时对应观察保持待定；协议到期后的已有订单继续结算，评价窗口按冻结协议固定。配置停用时仍可推进已有配对订单。配对比较收益与主账户胜率分别统计。
 
 对到期且仍有持仓的协议，分别用 `forward-paired-liquidation-terms PROTOCOL_ID` 和 `forward-paired-lot-terms PROTOCOL_ID` 核对已冻结条款，并依据实际取得的基金公告逐基金准备赎回状态 JSON：可核验开放记为 `open`，暂停记为 `closed`，尚无法核验记为 `unknown`。全仓条款为 `ready` 时执行 `forward-paired-liquidate PROTOCOL_ID --redemption-status-file 状态文件`；逐批条款为 `ready` 时执行 `forward-paired-liquidate-lots PROTOCOL_ID --redemption-status-file 状态文件`。保留实际调用时刻、公告来源和输出。成交、确认及到账由后续净值刷新推进；逐批清算按各批实际成交日分别计算净值和费用。基金状态未知、可用份额不足或精度不支持时保持待处理；历史 `legacy` 协议保留原有持仓及订单记录。
@@ -70,6 +77,26 @@
 官方日频净值更新后，分别看次日方向与 Brier 分数、相同日期的候选/频率对照、扣模拟费用后的账户收益。晚间申请使用未来开放日未知净值成交，买入之前的那一段涨跌不能算收益。少量正负案例只提出改进假设；新提示词/特征/非 LLM 模型另存方法，不能回写历史或直接宣称有效。只用已结算且早于当前预测的资料研究改进。
 
 每天完成净值刷新后运行 `.venv/bin/fund-research forward-shadow-daily-cases --live-config config/forward.json`，归档影子买卖的日度价格观察。再运行 `.venv/bin/fund-research forward-provisional-trade-research --live-config config/forward.json`，归档当前暂定交易案例并评价现有非 LLM 候选。影子观察和主账户已结清交易分别统计；`insufficient_data` 表示继续积累样本，其他失败或过期状态保留原因。研究状态为 `completed` 时，取返回的 `run_id` 执行 `.venv/bin/fund-research forward-provisional-select --run-id RUN_ID --live-config config/forward.json`，按冻结策略重算候选，并将输出和实际调用时间保存至 `data/forward/research/日期/`。研究结果和分折只用于开发评价，未来窗口比较和策略切换按独立记录执行。
+
+逐建议期限场景到账后，确定晚于实际执行和预计训练完成时间的带时区截止，分别执行 `forward-shadow-paid-research --action buy --training-cutoff 截止时间` 和 `--action sell` 并保存完整结果与实际执行时间。命令自动发现已绑定案例，分别评价买入扣费净利和卖出相对持有对照；零收益、未到账和未知案例保留各自状态。默认要求可核验来源 URL；需要探索缺 URL 的材料时显式使用 `--source-overlap-policy exploratory_unknown`，结果标记来源重叠未知。开发折使用本机历史记录并保留独立时间与跨进程完成认证状态；新模型推广须另经未来窗口验证。
+
+需要冻结到账研究时，在研究开始前准备计划 JSON：`action` 为 `buy` 或 `sell`，`training_cutoff` 为未来带时区时间，`source_overlap_policy` 为 `require_verified` 或 `exploratory_unknown`，`n_splits` 和 `min_train_samples` 均为至少 2 的整数。`selection_policy` 包含正整数 `min_cases`、`min_dates`、`min_per_class`，非负 `min_brier_improvement`，候选顺序 `candidate_order`（支持 `numeric_logistic`、`char_tfidf_logistic`），以及 `evaluation_mode="development_only"`、`status="provisional"`。买入和卖出分别登记计划。依次运行 `forward-shadow-paid-plan-register 请求.json`、`forward-shadow-paid-plan PLAN_ID`、`forward-shadow-paid-freeze PLAN_ID`，保存返回的计划、评价 ID 和实际调用时间；使用 `forward-shadow-paid-evaluation EVALUATION_ID` 在截止后只读复核。计划和评价需在各自截止前完成登记，`locally_recorded` 表示本机记录与写后回执可读，`waiting` 和 `unknown` 保留原因并继续跟进；独立时钟、跨进程完成和最终持久性按返回状态披露。冻结结果包含完整案例投影、分折和候选开发评价；候选选择、最终拟合与未来对照另行执行。
+
+日常运行可执行 `forward-shadow-paid-plan-prepare`，读取 `config/paid-shadow-plan-defaults.json` 的北京时间截止、提前量和分折设置，并沿用 `config/trade-candidate-development-policy.json` 的开发候选门槛，分别事前登记买入和卖出计划。相同方向和截止重复运行时复用原计划；新配置与原计划不同会返回 `configuration_changed`，新配置用于未来新计划。两个方向分别记录 ID 和状态，随后在实际截止前调用冻结入口。开发候选的案例数门槛与主账户胜率提醒分别统计。
+
+运行 `forward-shadow-paid-research-advance` 可发现已有计划：截止前尝试冻结评价，截止后对已冻结评价执行候选选择，并登记选中的非基线模型。已错过截止的计划保留过期状态；单个计划失败时继续处理其他计划。模型仅供后续未来对照，主账户胜率仍独立统计。
+
+频率基线和隔离折完整时，冻结结果保留每个候选的实际状态；部分候选失败时，评价保持 `partial` 并保存失败原因。后续选择须逐候选核对全部共同验证案例和冻结门槛。频率基线、输入或分折无法核验时，冻结入口返回 `unknown`。
+
+训练截止之后，运行 `forward-shadow-paid-select PLAN_ID EVALUATION_ID`，再用 `forward-shadow-paid-selection SELECTION_ID` 核对冻结的选择。选择为候选且状态可核验时，用 `forward-shadow-paid-model-publish SELECTION_ID CANDIDATE TARGET` 拟合并登记模型；买入 `TARGET` 为 `paid_buy_net_profit`，卖出 `TARGET` 为 `paid_sell_minus_holding_control_net_profit`。`forward-shadow-paid-model MODEL_ID` 只读核对登记和模型字节哈希。选择为 `baseline` 时继续使用基线；候选登记结果用于后续影子预测与未来对照，主账户策略按独立验证结果决定。
+
+未来对照在开始前准备独立 JSON：填写已登记 `model_id`、`horizon_protocol_id`、`action` 与对应 `target`、排序后的 `fund_codes`、北京时间 `forecast_start_time`、`forecast_window_minutes`，以及带时区的未来 `start_at`、`end_at`。模型和期限协议须在计划登记前完成；期限协议固定每只基金的费用、金额和持有规则。运行 `forward-shadow-paid-future-register 请求.json` 并用 `forward-shadow-paid-future-plan PLAN_ID` 核对。每条实际建议完成期限绑定后，在该建议真实截止前运行 `forward-shadow-paid-future-signal PLAN_ID BINDING_ID`，以 `forward-shadow-paid-future-signal-read SIGNAL_ID` 核对；模型与频率基线使用同一预测材料。首次使用模型时按冻结样本重新拟合并核对模型字节，后续同进程复核依赖并加载新实例；耗时跨过截止时保留过期状态。使用 `forward-shadow-paid-future-coverage PLAN_ID` 查看冻结窗口内的本机建议覆盖，使用 `forward-shadow-paid-future-score PLAN_ID` 复核到账案例并输出同例分数。未发现的建议、其他动作、受阻、逾期、待退出、待到账及来源未知分别保存；评分、模型和主账户胜率分别统计。
+
+每次完成期限绑定后，也可执行 `forward-shadow-paid-future-advance`，自动发现已登记计划并为等待信号的实际建议逐条调用现有登记入口。读取各计划的覆盖及信号结果；未知、过期和等待绑定保留为部分完成，后续运行按实际时间重试。
+
+净值刷新与影子场景推进后，运行 `forward-shadow-paid-future-score-all` 逐计划复核到账案例，保存输出和实际调用时间。未到账或没有非零配对案例的计划保持等待；单个计划核验失败时继续报告其他计划。
+
+已有模型后可运行 `forward-shadow-paid-future-prepare`，按当前基金名单、下次预测时间及已登记期限协议准备未来窗口。已有窗口继续沿用原计划；模型或窗口身份无法核验时保留未知状态。
 
 影子案例分别运行 `.venv/bin/fund-research forward-shadow-research --action buy --horizon 1 --live-config config/forward.json` 和对应 `--action sell`，按下一个基金开放日分别评价；输出及调用时间保存至当日研究目录。样本不足时继续积累，候选结果用于未来验证。
 
@@ -86,6 +113,12 @@
 运行 `forward-counterfactual-evaluation-prepare --live-config config/forward.json`，按配置为已有可用固定期限模型准备未来评价窗口；缺模型、计划或时间时记录 waiting。通过 `forward-counterfactual-evaluation-list` 发现既有窗口，对每个已登记窗口执行 `forward-counterfactual-coverage ID` 和 `forward-counterfactual-score ID` 并保存结果。读取事前评价绑定通道 `signal_versions.v2`；顶层兼容指标属于旧版信号。来源无共同规范化 URL 只描述 URL 关系，主账户 20 笔胜率提醒仍单独统计。
 
 配置中的申购/赎回费和确认/到账周期是有来源与假设的模拟口径；非销售渠道回执。初始本金、名单和交易规则随账户初始化冻结，已有账户改变这些设置会报错。变更需要有记录的迁移或新账户实验，不能删除数据库以隐藏旧收益。已选择并登记的现金分红由刷新推进；再投资、份额拆分及渠道舍入仍未处理，收益始终标为暂定。
+
+## 未来主策略接口
+
+V3 计划和资格使用事前登记的配对比较及严格门槛。运行 `forward-main-strategy-v3-register REQUEST.json` 登记计划，使用 `forward-main-strategy-v3-plan PLAN_ID` 核验；计划开始前运行 `forward-main-strategy-v3-qualify PLAN_ID BINDING_ID PAIRED_PATH` 并保存资格 ID，使用 `forward-main-strategy-v3-qualification ELIGIBILITY_ID PAIRED_PATH` 复核。`PAIRED_PATH` 可以使用相对项目根目录的路径。
+
+在已登记的逐基金预测上使用 `forward-main-strategy-v3-freeze PLAN_ID INTENT_ID PREDICTION_ID` 固定动作，再以 `forward-main-strategy-v3-apply ACTION_ID ELIGIBILITY_ID PAIRED_PATH` 提交模拟建议。`forward-main-strategy-v3-execution ACTION_ID` 在当前时刻读取已有建议及订单。旧入口跨版本互斥完成前，计划登记和申请返回 `waiting`；日常运行继续使用既有入口，并保留已提交订单的刷新与结算。
 
 ## 显式现金分红
 

@@ -273,7 +273,10 @@ def assess_local_snapshot(promotion, *, points, terminal, cases_by_arm, opportun
         if len(set(dates)) != len(dates):
             raise ValueError("duplicate observation date")
         carrier = live_evaluation.evaluation._parse_policy(promotion["carrier_policy"])
-        generic = getattr(carrier, "schema_version", None) == "generic_paired_carrier_v2"
+        generic = getattr(carrier, "schema_version", None) in {
+            "generic_paired_carrier_v2",
+            "generic_paired_carrier_v3",
+        }
         carrier = carrier.model_copy(update={"start_at": policy.start_at})
         expected_dates = live_evaluation.expected_observation_dates(carrier, as_of=now)
         if sorted(day.isoformat() for day in dates) != expected_dates:

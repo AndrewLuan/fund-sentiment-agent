@@ -23,7 +23,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 from zoneinfo import ZoneInfo
 
 from . import paired_store, provisional_paired_store
-from .generic_paired_carrier_policy import GenericPairedCarrierPolicy
+from .generic_paired_carrier_policy import is_generic_schema, parse_generic_policy
 from .paired_portfolio_protocol import FundProtocol, _digest
 from .paper import PaperStore, _close, _instant, _session
 from .provisional_comparison_policy import ProvisionalComparisonPolicy
@@ -66,12 +66,9 @@ def _parse_policy(policy):
         if isinstance(policy, dict)
         else getattr(policy, "schema_version", None)
     )
-    model = (
-        GenericPairedCarrierPolicy
-        if version == "generic_paired_carrier_v2"
-        else ProvisionalComparisonPolicy
-    )
-    return model.model_validate(policy)
+    if is_generic_schema(version):
+        return parse_generic_policy(policy)
+    return ProvisionalComparisonPolicy.model_validate(policy)
 
 
 def _identity(identity):

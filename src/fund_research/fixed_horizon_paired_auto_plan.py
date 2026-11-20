@@ -45,16 +45,16 @@ def _carrier_policy(value):
         if isinstance(value, dict)
         else getattr(value, "schema_version", None)
     )
-    if version == "generic_paired_carrier_v2":
-        from .generic_paired_carrier_policy import GenericPairedCarrierPolicy
+    if version in {"generic_paired_carrier_v2", "generic_paired_carrier_v3"}:
+        from .generic_paired_carrier_policy import parse_generic_policy
 
-        return GenericPairedCarrierPolicy.model_validate(value).model_dump(mode="json")
+        return parse_generic_policy(value).model_dump(mode="json")
     return registry._policy(value)
 
 
 def _carrier_events(session, now, policy):
     """分开读取两版事件，不将不同 schema 归入同一摘要命名空间。"""
-    if policy.get("schema_version") == "generic_paired_carrier_v2":
+    if policy.get("schema_version") in {"generic_paired_carrier_v2", "generic_paired_carrier_v3"}:
         from . import generic_paired_carrier_registry as generic
 
         events, _, _ = generic._records(session.ledger, now)
@@ -217,7 +217,8 @@ def _all(session, now):
         template = ident["fixed_policy_template"]
         expected_schema = (
             _SCHEMA_V2
-            if ident["carrier_policy"].get("schema_version") == "generic_paired_carrier_v2"
+            if ident["carrier_policy"].get("schema_version")
+            in {"generic_paired_carrier_v2", "generic_paired_carrier_v3"}
             else _SCHEMA
         )
         if event["schema"] != expected_schema:
@@ -229,7 +230,8 @@ def _all(session, now):
             raise ValueError("automatic fixed strategy template invalid")
         guard._scope(policy, ident["carrier_policy"])
         if (
-            ident["carrier_policy"].get("schema_version") == "generic_paired_carrier_v2"
+            ident["carrier_policy"].get("schema_version")
+            in {"generic_paired_carrier_v2", "generic_paired_carrier_v3"}
             and ident["carrier_policy"]["fixed_template_sha256"]
             != ident["fixed_policy_template_sha256"]
         ):
@@ -537,9 +539,10 @@ def reserve_plan(session, *, carrier_policy, fixed_policy_template, executor_ide
     )
     template = policy.model_dump(mode="json", exclude={"frozen_at"})
     guard._scope(policy, carrier)
-    if carrier.get("schema_version") == "generic_paired_carrier_v2" and carrier[
-        "fixed_template_sha256"
-    ] != directories._digest(template):
+    if carrier.get("schema_version") in {
+        "generic_paired_carrier_v2",
+        "generic_paired_carrier_v3",
+    } and carrier["fixed_template_sha256"] != directories._digest(template):
         raise ValueError("generic carrier template identity invalid")
     with session.lock, session.ledger.lock, directories._pinned_root(session.ledger) as check:
         now = _instant(session.clock())
@@ -631,7 +634,8 @@ def reserve_plan(session, *, carrier_policy, fixed_policy_template, executor_ide
         else:
             event = {
                 "schema": _SCHEMA_V2
-                if carrier.get("schema_version") == "generic_paired_carrier_v2"
+                if carrier.get("schema_version")
+                in {"generic_paired_carrier_v2", "generic_paired_carrier_v3"}
                 else _SCHEMA,
                 "event_id": str(uuid.uuid4()),
                 "record_id": directories._digest(identity),

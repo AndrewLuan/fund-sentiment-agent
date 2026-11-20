@@ -7,6 +7,11 @@
 import json
 import re
 from datetime import date, datetime
+from pathlib import Path
+
+from . import main_strategy_order_identity as order_identity
+
+MAIN_STRATEGY_GUARD_READY = False
 
 _TABLE = "main_strategy_atomic_claims_v1"
 _DDL = (
@@ -102,19 +107,8 @@ def _prior_order(db, target, request_id, claim):
         if len(matches) != 1 or state["account_id"] != "sentiment":
             raise ValueError("prior order unavailable")
         order = matches[0]
-        fields = (
-            "fund_code",
-            "side",
-            "execution_date",
-            "rules",
-            "amount",
-            "units",
-            "prediction_id",
-        )
         if (
-            not isinstance(payload, dict)
-            or set(payload) != set(fields)
-            or any(payload[key] != order[key] for key in fields)
+            not order_identity.request_matches_order(payload, order)
             or payload["execution_date"] != target
             or _instant(order["submitted_at"]) >= _instant(claim["claimed_at"])
         ):
@@ -149,5 +143,78 @@ def inspect_legacy_write_tx(db, *, account_id, target_date, observed_at, existin
         "transaction_lock_authentication": "caller_declared",
         "observation_time_authentication": "caller_declared",
         "connection_identity_authentication": "caller_declared",
+        "execution_authorized": False,
+    }
+
+
+def require_strategy_guard(session, db, *, action, action_id, receipt):
+    """在已持锁的 LiveSession 主库事务内检查共享请求与旧建议冲突。"""
+    lock = session.lock
+    ledger_lock = session.ledger.lock
+    held = getattr(ledger_lock, "is_locked", None)
+    if held is None:
+        held = getattr(getattr(ledger_lock, "inner", None), "is_locked", False)
+    expected_lock = Path(session.root) / "cycle.lock"
+    if (
+        not getattr(lock, "is_locked", False)
+        or Path(lock.lock_file).absolute() != expected_lock.absolute()
+        or expected_lock.is_symlink()
+        or not held
+        or not db.in_transaction
+    ):
+        raise ValueError("shared session and account transaction locks required")
+    fund, target = action["fund_code"], _target(action["target_nav_date"])
+    request = f"sentiment:{fund}:{target}"
+    if not isinstance(action_id, str) or _HASH.fullmatch(action_id) is None:
+        raise ValueError("frozen rolling action identity unavailable")
+    inspection = inspect_legacy_write_tx(
+        db, account_id="sentiment", target_date=target, observed_at=session.clock()
+    )
+    if inspection["status"] != "no_local_claim":
+        raise ValueError("existing strategy claim unavailable")
+    from . import main_strategy_rolling_action as rolling
+
+    rolling._no_legacy_freeze(session, fund, target, _instant(session.clock()))
+    account = db.execute("SELECT state FROM main.accounts WHERE id='sentiment'").fetchone()
+    if account is None:
+        raise ValueError("sentiment account unavailable")
+    state = json.loads(account[0])
+    if state.get("account_id") != "sentiment":
+        raise ValueError("sentiment account identity unavailable")
+    matches = [
+        row
+        for row in state.get("advices", [])
+        if row["intent"]["fund_code"] == fund and row["intent"]["execution_date"] == target
+    ]
+    orders = [
+        row
+        for row in state["orders"]
+        if row["fund_code"] == fund and row["execution_date"] == target
+    ]
+    requests = db.execute(
+        "SELECT request,payload,order_id FROM main.requests WHERE account='sentiment'"
+    ).fetchall()
+    scoped = []
+    for request_id, payload, order_id in requests:
+        data = json.loads(payload)
+        if data["fund_code"] == fund and data["execution_date"] == target:
+            scoped.append((request_id, order_id))
+    if receipt is None:
+        if matches or orders or scoped:
+            raise ValueError("existing legacy advice or request conflicts")
+    elif (
+        receipt["action_id"] != action_id
+        or receipt["request_id"] != request
+        or len(matches) != 1
+        or matches[0]["intent"]["request_id"] != request
+        or any(row[0] != request for row in scoped)
+        or len(orders) > 1
+        or len(scoped) > 1
+    ):
+        raise ValueError("existing strategy transaction identity conflicts")
+    return {
+        "status": "checked",
+        "scope": "cooperating_live_session_and_canonical_request",
+        "direct_database_write_authentication": "unknown",
         "execution_authorized": False,
     }

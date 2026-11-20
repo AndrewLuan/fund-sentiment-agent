@@ -47,6 +47,7 @@ _EXECUTOR_MODULES = (
     "provisional_paired_store.py",
     "provisional_paired_control.py",
     "paired_action_rules.py",
+    "main_strategy_sizing_v2.py",
     "paired_cash_conservation.py",
     "paper.py",
     "ledger.py",

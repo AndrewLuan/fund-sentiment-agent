@@ -7,6 +7,8 @@
 # 最近预测周期显示目标日、截止及报告生成时的应用状态；旧报告保留未知或无记录，
 # v2 周期按基金显示申请状态，校验错误时逐基金显示未知；v1 沿用整体状态。
 # 逐建议反馈展示各估值日价格观察、影子假设及未知原因，最终净收益以证据核验为准。
+# horizon 侧报告按场景展示实际观察时间、退出状态及到账结果；缓存结果标记待复核。
+# 主账户胜率读取独立保存的本地审计快照，展示完成样本、待到账和暂定阈值。
 # 数据错误优先显示未能核验，不推断计划任务状态或将净值刷新解释成新预测。
 # 不从页面预测明细重算分数；旧报告未附评分与没有预测分别提示，金额和方向成绩不混合。
 # 报告生成时间超过24小时则提示陈旧；此阈值只判断文件更新，不推断基金净值发布日历。
@@ -16,11 +18,14 @@ import argparse
 import json
 import math
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
+
+from fund_research.provisional_win_rate_report import read_saved_win_rate
 
 
 def load_report(path):
@@ -214,10 +219,232 @@ def advice_daily_rows(items):
     return rows
 
 
+def load_horizon_report(path):
+    """读取与前向报告同目录的影子期限报告，损坏和尚未生成分开呈现。"""
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+        if (
+            not isinstance(value, dict)
+            or value.get("report_schema") != "shadow_advice_horizon_report_v1"
+            or not isinstance(value.get("items"), list)
+            or any(not isinstance(item, dict) for item in value["items"])
+            or not isinstance(value.get("report_observed_at"), str)
+        ):
+            raise ValueError("影子期限报告格式不完整")
+        stamp = datetime.fromisoformat(value["report_observed_at"].replace("Z", "+00:00"))
+        if stamp.tzinfo is None or stamp.utcoffset() is None:
+            raise ValueError("影子期限报告时间缺少时区")
+        if any(
+            item.get(key) is not None and not isinstance(item[key], str)
+            for item in value["items"]
+            for key in ("status", "action", "origin", "scenario_id", "fund_code", "reason")
+        ):
+            raise ValueError("影子期限报告条目字段无效")
+        return value, None
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError, UnicodeError) as exc:
+        return None, f"影子期限报告读取失败：{exc}"
+
+
+def _horizon_amount(value, fallback):
+    try:
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            return fallback
+        number = Decimal(str(value))
+        return str(value) if number.is_finite() else fallback
+    except InvalidOperation:
+        return fallback
+
+
+def horizon_rows(items):
+    """按场景呈现最新已核验价格观察和已归档的模拟到账结果。"""
+    rows = []
+    for item in items:
+        daily = item.get("daily_supervision")
+        observations = daily.get("observations", []) if isinstance(daily, dict) else []
+        observations = observations if isinstance(observations, list) else []
+        valid = [
+            row
+            for row in observations
+            if isinstance(row, dict)
+            and row.get("calculation_verified") is True
+            and isinstance(row.get("result"), dict)
+        ]
+        latest = max(
+            valid,
+            key=lambda row: (
+                str(row.get("valuation_date") or ""),
+                str(row.get("captured_at") or ""),
+            ),
+            default={},
+        )
+        newest = max(
+            (row for row in observations if isinstance(row, dict)),
+            key=lambda row: (
+                str(row.get("valuation_date") or ""),
+                str(row.get("captured_at") or ""),
+            ),
+            default={},
+        )
+        observation = latest.get("result", {})
+        archive = item.get("archive") if isinstance(item.get("archive"), dict) else {}
+        archive_status = archive.get("status")
+        saved = None
+        if archive_status == "observed" and item.get("status") == "observed":
+            event = archive.get("event")
+            if isinstance(event, dict):
+                identity = event.get("identity")
+                case = identity.get("case") if isinstance(identity, dict) else None
+                content = case.get("content") if isinstance(case, dict) else None
+                saved = content.get("result") if isinstance(content, dict) else None
+        elif archive_status == "archived_unchanged" and item.get("status") == "archived_unchanged":
+            saved = archive.get("previously_recorded_result")
+        saved = saved if isinstance(saved, dict) and saved.get("status") == "observed" else {}
+        label = saved.get("label") if isinstance(saved.get("label"), dict) else {}
+        comparison = saved.get("comparison") if isinstance(saved.get("comparison"), dict) else {}
+        status = item.get("status")
+        net_fallback = "待到账" if status in {"waiting", "submitted", "created"} else "待核验"
+        rows.append(
+            {
+                "基金": item.get("fund_code") or "未知",
+                "建议": {"buy": "买入", "sell": "卖出"}.get(item.get("action"), "未知"),
+                "来源": {
+                    "frequency": "频率基线",
+                    "sentiment": "舆情预测",
+                    "missing_evidence_fallback": "缺证回退",
+                    "main_strategy_v3": "新主策略",
+                }.get(item.get("origin"), item.get("origin") or "未知"),
+                "场景": item.get("scenario_id") or "未知",
+                "状态": {
+                    "waiting": "等待处理",
+                    "unknown": "待核验",
+                    "observed": "已观察",
+                    "archived_unchanged": "历史记录待复核",
+                    "submitted": "退出申请已提交",
+                    "created": "已建立",
+                }.get(status, status or "未知"),
+                "观察净值日": str(latest.get("valuation_date") or "待观察"),
+                "观察时间": beijing(latest.get("captured_at")),
+                "最新观察": "待核验"
+                if newest and newest != latest
+                else "已核验"
+                if latest
+                else "待观察",
+                "观察来源": "文件已核验"
+                if latest.get("source_file_integrity") == "verified"
+                else "待核验",
+                "暂定价格盈亏（元）": _horizon_amount(
+                    observation.get(
+                        "provisional_price_profit_before_distributions_conversions_future_exit_fees_exact"
+                    ),
+                    "未知",
+                ),
+                "买入到账净利（元）": _horizon_amount(label.get("net_profit_exact"), net_fallback)
+                if item.get("action") == "buy"
+                else "—",
+                "卖出到账净利（元）": _horizon_amount(
+                    comparison.get("sell_now_net_profit_exact"), net_fallback
+                )
+                if item.get("action") == "sell"
+                else "—",
+                "持有对照净利（元）": _horizon_amount(
+                    comparison.get("hold_then_sell_net_profit_exact"), net_fallback
+                )
+                if item.get("action") == "sell"
+                else "—",
+                "卖出减持有（元）": _horizon_amount(
+                    comparison.get("sell_minus_hold_exact"), net_fallback
+                )
+                if item.get("action") == "sell"
+                else "—",
+                "结果认证": "本次观察"
+                if saved and archive_status == "observed"
+                else "历史记录待复核"
+                if saved
+                else "待核验",
+                "等待原因": {
+                    "exit_payment_pending": "退出款待到账",
+                    "sale_or_control_payment_pending": "卖出或持有对照待到账",
+                    "refresh_batch_unavailable": "等待净值批次",
+                    "schedule_unavailable": "退出计划待核验",
+                    "binding_unavailable": "建议关联待核验",
+                }.get(item.get("reason"), item.get("reason") or "—"),
+            }
+        )
+    return rows
+
+
+def horizon_summary_rows(rows):
+    """在主表中合并买卖互斥净利；场景身份及核验细节由明细表保留。"""
+    return [
+        {
+            "基金": row["基金"],
+            "建议": row["建议"],
+            "状态": row["状态"] + " · 最新观察待核验"
+            if row["最新观察"] == "待核验"
+            else row["状态"],
+            "观察净值日": row["观察净值日"],
+            "暂定价格盈亏（元）": row["暂定价格盈亏（元）"],
+            "到账净利（元）": row["买入到账净利（元）"]
+            if row["建议"] == "买入"
+            else row["卖出到账净利（元）"]
+            if row["建议"] == "卖出"
+            else "待核验",
+            "卖出减持有（元）": row["卖出减持有（元）"],
+            "等待原因": row["等待原因"],
+        }
+        for row in rows
+    ]
+
+
+def render_saved_win_rate(path):
+    """只读展示主账户上一次胜率审计，记录时间与当前账户状态分别说明。"""
+    st.subheader("舆情模拟账户交易胜率")
+    report = read_saved_win_rate(Path(path).parent / "provisional-alerts.sqlite3")
+    if report["status"] == "waiting":
+        st.caption("尚无保存的主账户胜率观察。")
+        return
+    if report["status"] != "observed":
+        st.warning("保存的主账户胜率观察暂时无法核验。")
+        return
+    sample = report["sample"]
+    completed, profitable = sample["completed_associated"], sample["profitable"]
+    rate = f"{100 * profitable / completed:.2f}%" if completed else "待结算"
+    st.caption(
+        f"最近保存的观察：{beijing(report['observed_at'])} · "
+        "当前账户状态尚未重新核验，公司行为覆盖待核验。"
+    )
+    st.caption("每个买入批次全部卖出并到账后计一笔；零盈利计入完成笔数。")
+    st.dataframe(
+        [
+            {
+                "已完成（笔）": completed,
+                "净盈利（笔）": profitable,
+                "暂定胜率": rate,
+                "待到账（笔）": sample["pending_payment"],
+                "持有中（笔）": sample["holding"],
+                "关联待核验（笔）": sample["unresolved"]
+                + sample["completed_identity_unknown"]
+                + sample["completed_cycle_order_unknown"],
+            }
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+    if report["provisional_alert_eligible"]:
+        st.caption("已达到暂定条件：至少 20 笔，净盈利笔数严格超过一半。")
+    elif completed < report["minimum_completed"]:
+        st.caption(f"暂定条件：至少 20 笔；当前还需 {report['minimum_completed'] - completed} 笔。")
+    else:
+        st.caption("已完成至少 20 笔；暂定净盈利笔数尚未超过一半。")
+
+
 def render(path):
     st.set_page_config(layout="wide")
     st.title("基金模拟收益")
     st.caption("模拟订单与收益按数据源的日频净值更新。")
+    render_saved_win_rate(path)
     report, error = load_report(path)
     if error:
         st.warning(error)
@@ -524,6 +751,33 @@ def render(path):
                         )
         for error in advice_view.get("errors", []):
             st.caption(f"反馈核验：{error}")
+    horizon, horizon_error = load_horizon_report(Path(path).parent / "shadow-horizon-report.json")
+    st.subheader("影子建议退出与到账")
+    if horizon_error:
+        st.warning(horizon_error)
+    elif horizon is None:
+        st.caption("影子期限监督尚无报告。")
+    else:
+        st.caption(
+            f"最近观察：{beijing(horizon['report_observed_at'])} · "
+            "价格盈亏为暂定观察；到账净利扣除模拟交易费，公司行为覆盖待核验。"
+            "影子结果与主账户胜率分开统计。"
+        )
+        observed_at = datetime.fromisoformat(horizon["report_observed_at"].replace("Z", "+00:00"))
+        age_hours = (datetime.now(timezone.utc) - observed_at).total_seconds() / 3600
+        if age_hours > 24:
+            st.warning("影子监督报告已超过24小时未更新，结果截至上方观察时间。")
+        elif age_hours < 0:
+            st.warning("影子监督报告时间晚于本机时间，暂时无法判断时效。")
+        if horizon.get("status") != "observed":
+            st.warning(f"影子监督状态：{horizon.get('reason') or '等待处理'}")
+        rows = horizon_rows(horizon["items"])
+        if rows:
+            st.dataframe(horizon_summary_rows(rows), hide_index=True, width="stretch")
+            with st.expander("查看影子场景核验明细"):
+                st.dataframe(rows, hide_index=True, width="stretch")
+        else:
+            st.caption("暂无影子建议退出记录。")
     st.subheader("前向预测")
     scores = report.get("prediction_scores")
     if scores is None:

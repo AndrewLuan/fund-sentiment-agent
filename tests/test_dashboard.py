@@ -8,9 +8,12 @@
 # 代码库关系：对应 src/fund_research/dashboard.py，不启动网络或交易流程。
 # 输入输出与副作用：在临时目录创建报告，测试结束后由 pytest 清理。
 import json
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from filelock import FileLock
 from streamlit.testing.v1 import AppTest
 
 SCRIPT = str(Path(__file__).resolve().parents[1] / "src/fund_research/dashboard.py")
@@ -25,6 +28,257 @@ def test_missing_report(monkeypatch, tmp_path):
     app = run_app(monkeypatch, tmp_path / "missing.json")
     assert not app.exception
     assert "尚未生成" in app.warning[0].value
+
+
+@pytest.mark.parametrize(
+    ("profits", "threshold_text"),
+    [
+        ([], "当前还需 20 笔"),
+        (["1"] * 19, "当前还需 1 笔"),
+        (["1"] * 10 + ["-1"] * 10, "尚未超过一半"),
+        (["1"] * 11 + ["0"] + ["-1"] * 8, "已达到暂定条件"),
+    ],
+)
+def test_saved_main_account_win_rate_is_separate_and_read_only(
+    monkeypatch, tmp_path, profits, threshold_text
+):
+    from test_provisional_workflow_win_rate import audit, batch
+
+    from fund_research.provisional_alert_outbox import record_observation
+
+    path = tmp_path / "report.json"
+    path.write_text("{}")
+    alert = tmp_path / "provisional-alerts.sqlite3"
+    source = audit(profits)
+    pending = batch(90)
+    pending.update(
+        status="pending_payment",
+        reasons=[],
+        ledger_profit_exact=None,
+        workflow_status="not_completed",
+        identity=None,
+    )
+    source["batches"].append(pending)
+    record_observation(alert, source)
+    before = alert.read_bytes()
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    table = next(frame.value for frame in app.dataframe if "暂定胜率" in frame.value.columns)
+    assert table.loc[0, "已完成（笔）"] == len(profits)
+    assert table.loc[0, "净盈利（笔）"] == profits.count("1")
+    assert table.loc[0, "待到账（笔）"] == 1
+    assert table.loc[0, "暂定胜率"] == (
+        f"{100 * profits.count('1') / len(profits):.2f}%" if profits else "待结算"
+    )
+    assert any(threshold_text in item.value for item in app.caption)
+    assert any("公司行为覆盖待核验" in item.value for item in app.caption)
+    assert not any("提醒已送达" in item.value for item in app.caption)
+    assert alert.read_bytes() == before
+
+
+def test_saved_main_account_win_rate_missing_or_corrupt(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text("{}")
+    alert = tmp_path / "provisional-alerts.sqlite3"
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("尚无保存的主账户胜率观察" in item.value for item in app.caption)
+    assert not alert.exists()
+    alert.write_bytes(b"bad sqlite")
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("主账户胜率观察暂时无法核验" in item.value for item in app.warning)
+
+
+def test_shadow_horizon_shows_verified_daily_and_paid_results(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text("{}")
+    sidecar = tmp_path / "shadow-horizon-report.json"
+
+    def recorded(value):
+        return {
+            "status": "observed",
+            "event": {"identity": {"case": {"content": {"result": value}}}},
+        }
+
+    report = {
+        "report_schema": "shadow_advice_horizon_report_v1",
+        "report_observed_at": "2026-11-20T14:30:00+00:00",
+        "status": "observed",
+        "items": [
+            {
+                "fund_code": "003096",
+                "action": "buy",
+                "origin": "sentiment",
+                "scenario_id": "shadow-buy",
+                "status": "observed",
+                "daily_supervision": {
+                    "observations": [
+                        {
+                            "valuation_date": "2026-11-20",
+                            "captured_at": "2026-11-20T14:29:00Z",
+                            "calculation_verified": True,
+                            "result": {
+                                "provisional_price_profit_before_distributions_conversions_future_exit_fees_exact": "3.25"
+                            },
+                        }
+                    ]
+                },
+                "archive": recorded({"status": "observed", "label": {"net_profit_exact": "2.50"}}),
+            },
+            {
+                "fund_code": "022653",
+                "action": "sell",
+                "origin": "main_strategy_v3",
+                "scenario_id": "shadow-sell",
+                "status": "observed",
+                "archive": recorded(
+                    {
+                        "status": "observed",
+                        "comparison": {
+                            "sell_now_net_profit_exact": "5.00",
+                            "hold_then_sell_net_profit_exact": "2.00",
+                            "sell_minus_hold_exact": "3.00",
+                        },
+                    }
+                ),
+            },
+            {
+                "fund_code": "023520",
+                "action": "buy",
+                "scenario_id": "pending",
+                "status": "waiting",
+                "reason": "exit_payment_pending",
+            },
+            {
+                "fund_code": "003096",
+                "action": "sell",
+                "scenario_id": "unknown",
+                "status": "unknown",
+                "reason": "binding_unavailable",
+            },
+        ],
+    }
+    from fund_research.shadow_advice_horizon_run import _publish_report
+
+    session = SimpleNamespace(
+        root=tmp_path,
+        lock=FileLock(str(tmp_path / "cycle.lock")),
+        clock=lambda: datetime(2026, 11, 20, 14, 30, tzinfo=timezone.utc),
+    )
+    published = _publish_report(
+        session, {key: value for key, value in report.items() if not key.startswith("report_")}
+    )
+    assert published == report
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("影子建议退出与到账" in item.value for item in app.subheader)
+    summary = next(
+        frame.value for frame in app.dataframe if "到账净利（元）" in frame.value.columns
+    )
+    assert list(summary.columns) == [
+        "基金",
+        "建议",
+        "状态",
+        "观察净值日",
+        "暂定价格盈亏（元）",
+        "到账净利（元）",
+        "卖出减持有（元）",
+        "等待原因",
+    ]
+    assert summary.loc[0, "到账净利（元）"] == "2.50"
+    assert summary.loc[1, "到账净利（元）"] == "5.00"
+    assert summary.loc[2, "到账净利（元）"] == "待到账"
+    assert summary.loc[3, "到账净利（元）"] == "待核验"
+    table = next(
+        frame.value for frame in app.dataframe if "买入到账净利（元）" in frame.value.columns
+    )
+    assert table.loc[0, "暂定价格盈亏（元）"] == "3.25"
+    assert table.loc[0, "买入到账净利（元）"] == "2.50"
+    assert table.loc[1, "卖出减持有（元）"] == "3.00"
+    assert table.loc[1, "来源"] == "新主策略"
+    assert table.loc[2, "等待原因"] == "退出款待到账"
+    assert table.loc[0, "场景"] == "shadow-buy"
+    assert any("查看影子场景核验明细" in item.label for item in app.expander)
+    assert json.loads(sidecar.read_text()) == report
+
+
+def test_shadow_horizon_cache_and_bad_sidecar(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text("{}")
+    sidecar = tmp_path / "shadow-horizon-report.json"
+    sidecar.write_text(
+        json.dumps(
+            {
+                "report_schema": "shadow_advice_horizon_report_v1",
+                "report_observed_at": "2026-11-20T14:30:00Z",
+                "status": "observed",
+                "items": [
+                    {
+                        "fund_code": "003096",
+                        "action": "buy",
+                        "status": "archived_unchanged",
+                        "archive": {
+                            "status": "archived_unchanged",
+                            "previously_recorded_result": {
+                                "status": "observed",
+                                "label": {"net_profit_exact": "1.20"},
+                            },
+                        },
+                    }
+                ],
+            }
+        )
+    )
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    table = next(
+        frame.value for frame in app.dataframe if "买入到账净利（元）" in frame.value.columns
+    )
+    assert table.loc[0, "结果认证"] == "历史记录待复核"
+    sidecar.write_text("{bad")
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("影子期限报告读取失败" in x.value for x in app.warning)
+
+
+def test_shadow_horizon_rejects_invalid_item_and_marks_unverified_latest(monkeypatch, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text("{}")
+    sidecar = tmp_path / "shadow-horizon-report.json"
+    report = {
+        "report_schema": "shadow_advice_horizon_report_v1",
+        "report_observed_at": "2026-11-20T14:30:00Z",
+        "status": "observed",
+        "items": [{"action": [], "status": "waiting"}],
+    }
+    sidecar.write_text(json.dumps(report))
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    assert any("影子期限报告读取失败" in x.value for x in app.warning)
+    report["items"] = [
+        {
+            "fund_code": "003096",
+            "action": "buy",
+            "status": "waiting",
+            "daily_supervision": {
+                "observations": [
+                    {"valuation_date": "2026-11-19", "calculation_verified": True, "result": {}},
+                    {"valuation_date": "2026-11-20", "calculation_verified": False, "result": {}},
+                ]
+            },
+        }
+    ]
+    sidecar.write_text(json.dumps(report))
+    app = run_app(monkeypatch, path)
+    assert not app.exception
+    table = next(frame.value for frame in app.dataframe if "最新观察" in frame.value.columns)
+    assert table.loc[0, "观察净值日"] == "2026-11-19"
+    assert table.loc[0, "最新观察"] == "待核验"
+    summary = next(
+        frame.value for frame in app.dataframe if "到账净利（元）" in frame.value.columns
+    )
+    assert "最新观察待核验" in summary.loc[0, "状态"]
 
 
 @pytest.mark.parametrize(
@@ -65,6 +319,7 @@ def test_legacy_report_does_not_invent_cycle(monkeypatch, tmp_path):
     app = run_app(monkeypatch, path)
     assert not app.exception
     assert any("报告未提供周期信息" in item.value for item in app.caption)
+    assert any("影子期限监督尚无报告" in item.value for item in app.caption)
 
 
 def test_partial_cycle_displays_each_fund_state(monkeypatch, tmp_path):

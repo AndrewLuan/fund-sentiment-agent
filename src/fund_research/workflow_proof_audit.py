@@ -77,6 +77,8 @@ def audit_proven_workflow(session, account_id="sentiment"):
                 state = {}
 
             def verify(account, prediction, intent, order):
+                from . import main_strategy_rolling_action as v3_actions
+                from . import main_strategy_v3_history as v3_history
                 from . import sentiment_missing_apply as missing_apply
                 from . import sentiment_missing_decision as missing
                 from . import sentiment_missing_history as missing_history
@@ -105,6 +107,35 @@ def audit_proven_workflow(session, account_id="sentiment"):
                     and item["identity"]["baseline_prediction"]["prediction_id"]
                     == prediction.prediction_id
                 ]
+                v3_events, _, _ = v3_actions._records(session, started)
+                v3_scoped = [
+                    item
+                    for item in v3_events.values()
+                    if item["identity"]["fund_code"] == intent.fund_code
+                    and item["identity"]["target_date"] == intent.execution_date.isoformat()
+                ]
+                if v3_scoped:
+                    if (
+                        len(v3_scoped) != 1
+                        or matching
+                        or fallback
+                        or v3_scoped[0]["identity"]["action"]["prediction_id"]
+                        != prediction.prediction_id
+                    ):
+                        raise ValueError("V3 and legacy advice sources are ambiguous")
+                    verified = v3_history.verify_v3_trade_locked(
+                        session, db, prediction=prediction, intent=intent, order=order
+                    )
+                    cycle = cycles.read_cycle(ledger, verified["cycle_id"])
+                    _check_account_cycle(view, cycle)
+                    _forecast_snapshot_history(ledger, prediction, session.clock())
+                    result = {
+                        "cycle": cycle,
+                        "application_verified": True,
+                        "v3_decision_source": verified["decision_source"],
+                    }
+                    verified_orders.append((account, prediction, intent, order, result))
+                    return result
                 if fallback:
                     if len(fallback) != 1 or matching:
                         raise ValueError("fallback and sentiment advice are ambiguous")
@@ -230,6 +261,20 @@ def audit_proven_workflow(session, account_id="sentiment"):
             for account, prediction, intent, order, prior in list(verified_orders):
                 if verify(account, prediction, intent, order) != prior:
                     raise ValueError("workflow proof changed during audit")
+            v3_sources = {
+                order["order_id"]: proof["v3_decision_source"]
+                for _, _, _, order, proof in verified_orders
+                if "v3_decision_source" in proof
+            }
+            for batch in result["batches"]:
+                if batch["workflow_status"] == "associated":
+                    if batch["buy_order_id"] in v3_sources:
+                        batch["identity"]["buy"]["decision_source"] = v3_sources[
+                            batch["buy_order_id"]
+                        ]
+                    for sale in batch["identity"]["sales"]:
+                        if sale["order_id"] in v3_sources:
+                            sale["decision_source"] = v3_sources[sale["order_id"]]
             try:
                 final_environment = _source_material()[1]
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -280,7 +325,9 @@ def audit_proven_workflow(session, account_id="sentiment"):
             cycle_authentication="local_frozen_evidence",
             account_view_scope="sqlite_snapshot_at_observed_at",
             application_authentication=(
-                "mixed_frozen_fallback_and_current_content"
+                "local_v3_and_legacy_sources"
+                if v3_sources
+                else "mixed_frozen_fallback_and_current_content"
                 if verified_fallbacks
                 else "current_content_only"
             ),

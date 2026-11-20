@@ -6,6 +6,7 @@
 # 未初始化文件以供调查。文件会 fsync，目录项的断电持久性尚未验证。
 # 路径祖先须由调用方控制，外部替换仅尽力检测；
 # 协议身份为调用者声明，execution_authorized 始终为 false。
+# 通用载体 v3 的两臂本金取自冻结 initial_cash，其他协议使用基金预算之和。
 
 import json
 import os
@@ -52,7 +53,11 @@ def _states(identity):
     )
     with localcontext() as context:
         context.prec = precision
-        total = str(sum(budgets, Decimal(0)))
+        total = (
+            str(Decimal(identity["protocol"]["initial_cash"]))
+            if identity["protocol"].get("schema_version") == "generic_paired_carrier_v3"
+            else str(sum(budgets, Decimal(0)))
+        )
     ident = _digest(identity)
     result = []
     for arm in _ARMS:

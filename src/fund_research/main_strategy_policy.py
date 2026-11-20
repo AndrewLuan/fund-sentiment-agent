@@ -380,6 +380,11 @@ def register_main_strategy_plan(session, request):
                 ) != (path_info.st_dev, path_info.st_ino):
                     raise ValueError("main strategy account path changed")
                 events, _, _ = _records(session.ledger, now)
+                from . import main_strategy_policy_v2 as plans_v2
+                from . import main_strategy_policy_v3 as plans_v3
+
+                plans_v2.assert_no_overlap(session.ledger, spec, now)
+                plans_v3.assert_no_overlap(session.ledger, spec, now)
                 payload = _dump_plan(spec)
                 matching = [item for item in events.values() if item["identity"]["plan"] == payload]
                 if matching:
@@ -421,6 +426,8 @@ def register_main_strategy_plan(session, request):
                     ):
                         raise ValueError("main strategy account path changed")
                     _window(session, spec)
+                    plans_v2.assert_no_overlap(session.ledger, spec, _instant(session.clock()))
+                    plans_v3.assert_no_overlap(session.ledger, spec, _instant(session.clock()))
                     check()
 
                 result = proofs._save(

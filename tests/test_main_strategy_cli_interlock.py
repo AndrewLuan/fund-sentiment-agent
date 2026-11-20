@@ -1,0 +1,141 @@
+"""隔离模拟验证旧 CLI 与未来主策略的共同周期锁。"""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timezone
+from threading import Event
+
+import pytest
+from filelock import FileLock, Timeout
+from test_main_strategy_atomic_executor import legacy_intent
+
+from fund_research import main_strategy_cli_interlock as interlock
+from fund_research import main_strategy_rolling_action as rolling
+from fund_research.paper import PaperStore
+
+pytest_plugins = ("test_main_strategy_atomic_executor",)
+
+
+def test_future_frozen_first_blocks_only_same_fund_and_target(configured):
+    scenario, _ = configured
+    session = scenario.session
+    with session.lock:
+        with pytest.raises(ValueError, match="frozen future action"):
+            interlock.require_legacy_cli_clear(
+                session, target_date="2026-11-04", fund_codes=["001"]
+            )
+        interlock.require_legacy_cli_clear(session, target_date="2026-11-04", fund_codes=["002"])
+        interlock.require_legacy_cli_clear(session, target_date="2026-11-05", fund_codes=["001"])
+
+
+def test_old_advice_first_is_preserved_and_blocks_future_order(scenario, tmp_path, monkeypatch):
+    from fund_research import main_strategy_atomic_executor as executor
+
+    session = scenario.session
+    session.root = tmp_path
+    session.lock = FileLock(str(tmp_path / "cycle.lock"), timeout=0)
+    session.paper = PaperStore(tmp_path / "paper.sqlite", clock=session.clock)
+    session.paper.create_account("sentiment", "Sentiment", "100")
+    scenario.rule.mode = "disabled_baseline"
+    scenario.spec.minimum_buy_amount = 1
+    plan = rolling.plans.read_main_strategy_plan(session, "plan")
+    event = {"identity": {"plan_id": "plan", "plan_proof": plan}}
+    monkeypatch.setattr(
+        executor.eligibility,
+        "read_main_strategy_eligibility",
+        lambda *_: {"status": "eligible", "event": event},
+    )
+    monkeypatch.setattr(
+        executor.eligibility, "inspect_eligibility_locked", lambda *_: {"event": event}
+    )
+    monkeypatch.setattr(executor.plans, "verify_plan_locked", lambda *_: plan)
+    with session.lock:
+        interlock.require_legacy_cli_clear(session, target_date="2026-11-04", fund_codes=["001"])
+        session.paper.record_advice_batch("sentiment", [legacy_intent("hold")])
+    frozen = rolling.freeze_rolling_action(
+        session, plan_id="plan", intent_id="intent", prediction_id="prediction"
+    )
+    assert frozen["status"] == "recorded"
+    result = executor.apply_future_strategy(
+        session,
+        action_id=frozen["event"]["record_id"],
+        eligibility_id="eligibility",
+        paired_path="synthetic",
+    )
+    assert result["status"] == "unknown" and "legacy advice" in result["detail"]
+    with closing(session.paper._connect()) as db:
+        state = session.paper._load(db, "sentiment")
+        assert len(state["advices"]) == 1 and not state["orders"]
+
+
+def test_shared_lock_rejects_competitor_then_observes_frozen_action(configured):
+    scenario, _ = configured
+    session = scenario.session
+    entered, release = Event(), Event()
+
+    def future_holder():
+        with session.lock:
+            entered.set()
+            if not release.wait(10):
+                raise AssertionError("synthetic barrier not released")
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(future_holder)
+        try:
+            assert entered.wait(10)
+            with pytest.raises(Timeout):
+                with FileLock(str(session.root / "cycle.lock"), timeout=0):
+                    pass
+        finally:
+            release.set()
+        task.result(timeout=10)
+    with session.lock, pytest.raises(ValueError, match="frozen future action"):
+        interlock.require_legacy_cli_clear(session, target_date="2026-11-04", fund_codes=["001"])
+
+
+def test_absent_v3_action_keeps_legacy_route_open(configured, monkeypatch):
+    scenario, _ = configured
+    monkeypatch.setattr(rolling, "_records", lambda *_: ({}, {}, {}))
+    with scenario.session.lock:
+        interlock.require_legacy_cli_clear(
+            scenario.session, target_date="2026-11-04", fund_codes=["001"]
+        )
+
+
+def test_prior_same_fund_order_can_settle_after_future_action_is_frozen(scenario, tmp_path):
+    session = scenario.session
+    session.root = tmp_path
+    session.lock = FileLock(str(tmp_path / "cycle.lock"), timeout=0)
+    session.paper = PaperStore(tmp_path / "paper.sqlite", clock=session.clock)
+    session.paper.create_account("sentiment", "Sentiment", "100")
+    rules = rolling.plans.read_main_strategy_plan(session, "plan")["event"]["identity"]["account"][
+        "policy"
+    ]["rules"]["001"]
+    original = session.paper.submit_order(
+        "sentiment", "old-request", "001", "buy", "2026-11-04", rules, amount="10"
+    )
+    scenario.rule.mode = "disabled_baseline"
+    frozen = rolling.freeze_rolling_action(
+        session, plan_id="plan", intent_id="intent", prediction_id="prediction"
+    )
+    assert frozen["status"] == "recorded"
+    with session.lock, pytest.raises(ValueError, match="frozen future action"):
+        interlock.require_legacy_cli_clear(session, target_date="2026-11-04", fund_codes=["001"])
+    now = [datetime(2026, 11, 4, 9, tzinfo=timezone.utc)]
+    session.paper.clock = lambda: now[0]
+    history = [
+        {
+            "fund_code": "001",
+            "nav_date": "2026-11-04",
+            "nav": "1",
+            "observed_at": now[0].isoformat(),
+        }
+    ]
+    with session.lock:
+        session.paper.advance(history)
+        now[0] = datetime(2026, 11, 5, 9, tzinfo=timezone.utc)
+        session.paper.advance(history)
+    with closing(session.paper._connect()) as db:
+        orders = session.paper._load(db, "sentiment")["orders"]
+    assert len(orders) == 1
+    assert orders[0]["order_id"] == original["order_id"] and orders[0]["status"] == "confirmed"

@@ -327,6 +327,68 @@ def test_frozen_buy_and_sale_link_without_writes(frozen_trades):
     assert {p: p.read_bytes() for p in live.ledger.root.glob("*.jsonl")} == before
 
 
+@pytest.mark.parametrize("different_prediction", [False, True])
+def test_v3_and_legacy_source_conflict_never_counts(
+    frozen_trades, monkeypatch, different_prediction
+):
+    from fund_research import main_strategy_rolling_action as rolling
+
+    live, pairs = frozen_trades
+    prediction = pairs["buy"][1]
+    fake = {
+        "identity": {
+            "fund_code": prediction.fund_code,
+            "target_date": prediction.target_nav_date.isoformat(),
+            "action": {
+                "prediction_id": "different" if different_prediction else prediction.prediction_id
+            },
+        }
+    }
+    monkeypatch.setattr(rolling, "_records", lambda *_: ({"event": fake}, {}, {}))
+    result = audit_proven_workflow(live)
+    assert result["summary"]["associated_completed"] == 0
+    assert result["summary"]["identity_unknown"] == 1
+
+
+def test_v3_verifier_routes_paid_trade_to_existing_profit_audit(frozen_trades, monkeypatch):
+    """使用真实模拟买卖和净值；V3 来源 verifier 由隔离替身提供。"""
+    from fund_research import main_strategy_rolling_action as rolling
+    from fund_research import main_strategy_v3_history as v3_history
+    from fund_research.provisional_workflow_win_rate import decide_provisional_win_rate
+
+    live, pairs = frozen_trades
+    events = {}
+    cycle_by_prediction = {}
+    for name, (frozen, prediction) in pairs.items():
+        events[name] = {
+            "identity": {
+                "fund_code": prediction.fund_code,
+                "target_date": prediction.target_nav_date.isoformat(),
+                "action": {"prediction_id": prediction.prediction_id},
+            }
+        }
+        cycle_by_prediction[prediction.prediction_id] = frozen["event"]["cycle_id"]
+    monkeypatch.setattr(rolling, "_records", lambda *_: (events, {}, {}))
+    monkeypatch.setattr(freezes, "_records", lambda *_: ({}, {}, {}))
+    monkeypatch.setattr(
+        v3_history,
+        "verify_v3_trade_locked",
+        lambda _session, _db, *, prediction, intent, order: {
+            "cycle_id": cycle_by_prediction[prediction.prediction_id],
+            "decision_source": "nav_baseline",
+        },
+    )
+    result = audit_proven_workflow(live)
+    assert result["summary"]["associated_completed"] == 1, result
+    assert result["alert_authorized"] is False
+    batch = next(item for item in result["batches"] if item["workflow_status"] == "associated")
+    assert batch["identity"]["buy"]["decision_source"] == "nav_baseline"
+    assert batch["identity"]["sales"][0]["decision_source"] == "nav_baseline"
+    decision = decide_provisional_win_rate(result)
+    assert decision["sample"]["completed_associated"] == 1
+    assert decision["sample"]["completed_associated"] < 20
+
+
 def test_directly_registered_legacy_prediction_is_unknown(sentiment_cycles):
     live, _ = sentiment_cycles
     result = audit_proven_workflow(live)

@@ -296,9 +296,111 @@ def forward_apply(
     fund_code: str | None = None,
 ):
     """将完整预测或显式选定的单基金预测交给模拟账户。"""
+    from .main_strategy_auto_route import apply_selected, refresh_local_report, select_route
+    from .main_strategy_cli_interlock import require_legacy_cli_clear
+    from .shadow_v3_orchestration import prepare_action
+
     session = _live_session(ctx, live_config)
-    report = session.apply_sentiment(method_id, fund_code=fund_code)
-    output({"status": report["status"], "report": str(session.root / "report.json")})
+    with session.lock:
+        cycle = read_json(session.root / "cycle-latest.json")
+        funds = [fund_code] if fund_code is not None else list(session.funds)
+        routes = {
+            code: select_route(
+                session,
+                target_date=cycle["target_nav_date"],
+                fund_code=code,
+                sentiment_method_id=method_id,
+            )
+            for code in funds
+        }
+        if all(value["route"] == "legacy_sentiment" for value in routes.values()):
+            require_legacy_cli_clear(
+                session, target_date=cycle["target_nav_date"], fund_codes=funds
+            )
+            report = session.apply_sentiment(method_id, fund_code=fund_code)
+            status = report["status"]
+            report_update = {"status": "updated_by_legacy_application"}
+        else:
+            statuses = []
+            report_path = session.root / "report.json"
+            previous = None
+            previous_error = None
+            if report_path.exists():
+                try:
+                    previous = read_json(report_path)
+                    if not isinstance(previous, dict):
+                        raise ValueError("previous report is not an object")
+                except (OSError, ValueError, TypeError) as exc:
+                    previous_error = f"{type(exc).__name__}: {exc}"
+            future_applied = False
+            shadow_pending = False
+            for code in funds:
+                try:
+                    route = apply_selected(session, routes[code])
+                    routes[code] = route
+                    if route["route"] == "legacy_sentiment":
+                        require_legacy_cli_clear(
+                            session, target_date=cycle["target_nav_date"], fund_codes=[code]
+                        )
+                        result = session.apply_sentiment(method_id, fund_code=code)
+                        statuses.append(result["status"])
+                    else:
+                        execution = route.get("execution", {})
+                        execution_status = execution.get("status", "waiting")
+                        statuses.append(execution_status)
+                        if isinstance(execution.get("receipt"), dict):
+                            future_applied = True
+                            intent = execution.get("receipt", {}).get("intent", {})
+                            if intent.get("action") in {"buy", "sell"}:
+                                action_id = route.get("action_id") or (
+                                    route.get("action", {}).get("event", {}).get("record_id")
+                                )
+                                if action_id:
+                                    try:
+                                        route["shadow_supervision"] = prepare_action(
+                                            session, action_id=action_id
+                                        )
+                                    except Exception as exc:
+                                        route["shadow_supervision"] = {
+                                            "status": "unknown",
+                                            "reason": "v3_shadow_preparation_failed",
+                                            "detail": f"{type(exc).__name__}: {exc}",
+                                        }
+                                else:
+                                    route["shadow_supervision"] = {
+                                        "status": "unknown",
+                                        "reason": "v3_action_id_unavailable",
+                                    }
+                                if route["shadow_supervision"]["status"] != "submitted":
+                                    shadow_pending = True
+                except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+                    routes[code] = {**routes[code], "error": f"{type(exc).__name__}: {exc}"}
+                    statuses.append("unknown")
+            status = (
+                "completed"
+                if all(value in {"recorded", "observed", "ok", "provisional"} for value in statuses)
+                else "partial"
+            )
+            if shadow_pending:
+                status = "partial"
+            if future_applied:
+                report_update = (
+                    {"status": "failed", "detail": previous_error}
+                    if previous_error
+                    else refresh_local_report(session, previous)
+                )
+                if report_update["status"] != "updated":
+                    status = "partial"
+            else:
+                report_update = {"status": "no_future_application"}
+    output(
+        {
+            "status": status,
+            "report": str(session.root / "report.json"),
+            "report_update": report_update,
+            "routing": routes,
+        }
+    )
 
 
 @app.command("forward-distribution-status")
@@ -545,13 +647,21 @@ def forward_missing_decision(
     ctx: typer.Context, request_file: Path, live_config: Path = Path("config/forward.json")
 ):
     """按实际采集和审阅声明冻结单基金缺证决策。"""
-    from .sentiment_missing_decision import freeze_missing_decision
+    from .main_strategy_cli_interlock import require_legacy_cli_clear
+    from .sentiment_missing_decision import _cycle_baseline, freeze_missing_decision
 
     request = MissingDecisionRequest.model_validate(read_json(request_file))
     with _existing_research_session(
         ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
     ) as session:
-        result = freeze_missing_decision(session, **request.model_dump())
+        with session.lock:
+            cycle, _, _ = _cycle_baseline(session, request.cycle_id, request.fund_code)
+            require_legacy_cli_clear(
+                session,
+                target_date=cycle["context"]["target_nav_date"],
+                fund_codes=[request.fund_code],
+            )
+            result = freeze_missing_decision(session, **request.model_dump())
     output(result)
 
 
@@ -589,12 +699,173 @@ def forward_missing_apply(
     ctx: typer.Context, decision_id: str, live_config: Path = Path("config/forward.json")
 ):
     """复验缺证决策并按冻结规则提交模拟申请。"""
+    from .main_strategy_cli_interlock import require_legacy_cli_clear
     from .sentiment_missing_apply import apply_missing_decision
+    from .sentiment_missing_decision import read_missing_decision
 
     with _existing_research_session(
         ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
     ) as session:
-        result = apply_missing_decision(session, decision_id)
+        with session.lock:
+            decision = read_missing_decision(session, decision_id)
+            if decision.get("status") == "recorded":
+                identity = decision["event"]["identity"]
+                require_legacy_cli_clear(
+                    session, target_date=identity["target_date"], fund_codes=[identity["fund_code"]]
+                )
+            result = apply_missing_decision(session, decision_id)
+    output(result)
+
+
+@app.command("forward-main-strategy-v3-register")
+@friendly_errors
+def forward_main_strategy_v3_register(
+    ctx: typer.Context, request_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """按实际时间登记未来主策略计划。"""
+    from .main_strategy_policy_v3 import register_main_strategy_plan
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = register_main_strategy_plan(session, read_json(request_file))
+    output(result)
+
+
+@app.command("forward-main-strategy-v3-plan")
+@friendly_errors
+def forward_main_strategy_v3_plan(
+    ctx: typer.Context, plan_id: str, live_config: Path = Path("config/forward.json")
+):
+    """读取已登记的未来主策略计划。"""
+    from .main_strategy_policy_v3 import read_main_strategy_plan
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        result = read_main_strategy_plan(session, plan_id)
+    output(result)
+
+
+@app.command("forward-main-strategy-v3-qualify")
+@friendly_errors
+def forward_main_strategy_v3_qualify(
+    ctx: typer.Context,
+    plan_id: str,
+    binding_id: str,
+    paired_path: Path,
+    live_config: Path = Path("config/forward.json"),
+):
+    """在主计划生效前复核比较结果并登记资格。"""
+    from .main_strategy_eligibility_v3 import record_main_strategy_eligibility
+
+    paired_path = paired_path if paired_path.is_absolute() else ctx.obj["root"] / paired_path
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = record_main_strategy_eligibility(
+            session, paired_path, plan_id=plan_id, binding_id=binding_id
+        )
+    output(result)
+
+
+@app.command("forward-main-strategy-v3-qualification")
+@friendly_errors
+def forward_main_strategy_v3_qualification(
+    ctx: typer.Context,
+    eligibility_id: str,
+    paired_path: Path,
+    live_config: Path = Path("config/forward.json"),
+):
+    """只读复核已有主策略资格。"""
+    from .main_strategy_eligibility_v3 import read_main_strategy_eligibility
+
+    paired_path = paired_path if paired_path.is_absolute() else ctx.obj["root"] / paired_path
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        result = read_main_strategy_eligibility(session, paired_path, eligibility_id)
+    output(result)
+
+
+@app.command("forward-main-strategy-v3-freeze")
+@friendly_errors
+def forward_main_strategy_v3_freeze(
+    ctx: typer.Context,
+    plan_id: str,
+    intent_id: str,
+    prediction_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """按事前规则冻结单基金动作。"""
+    from .main_strategy_rolling_action import freeze_rolling_action
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
+    ) as session:
+        result = freeze_rolling_action(
+            session, plan_id=plan_id, intent_id=intent_id, prediction_id=prediction_id
+        )
+    output(result)
+
+
+@app.command("forward-main-strategy-v3-apply")
+@friendly_errors
+def forward_main_strategy_v3_apply(
+    ctx: typer.Context,
+    action_id: str,
+    eligibility_id: str,
+    paired_path: Path,
+    live_config: Path = Path("config/forward.json"),
+):
+    """复验资格并应用已冻结的模拟动作。"""
+    from .main_strategy_atomic_executor import apply_future_strategy
+    from .main_strategy_policy_v3 import _LEGACY_INTERLOCK_READY
+    from .shadow_v3_orchestration import prepare_action
+
+    if not _LEGACY_INTERLOCK_READY:
+        output(
+            {
+                "status": "waiting",
+                "reason": "legacy_interlock_not_integrated",
+                "execution_authorized": False,
+            }
+        )
+        return
+    paired_path = paired_path if paired_path.is_absolute() else ctx.obj["root"] / paired_path
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = apply_future_strategy(
+            session, action_id=action_id, eligibility_id=eligibility_id, paired_path=paired_path
+        )
+        if isinstance(result.get("receipt"), dict):
+            try:
+                shadow = prepare_action(session, action_id=action_id)
+            except Exception as exc:
+                shadow = {
+                    "status": "unknown",
+                    "reason": "v3_shadow_preparation_failed",
+                    "detail": f"{type(exc).__name__}: {exc}",
+                }
+            result = {**result, "shadow_supervision": shadow}
+            if shadow.get("status") not in {"submitted", "skipped_hold"}:
+                result = {**result, "execution_status": result["status"], "status": "partial"}
+    output(result)
+
+
+@app.command("forward-main-strategy-v3-execution")
+@friendly_errors
+def forward_main_strategy_v3_execution(
+    ctx: typer.Context, action_id: str, live_config: Path = Path("config/forward.json")
+):
+    """按当前时刻只读检查已提交的模拟建议与订单。"""
+    from .main_strategy_atomic_executor import inspect_existing_execution
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        result = inspect_existing_execution(session, action_id=action_id)
     output(result)
 
 
@@ -1179,6 +1450,58 @@ def forward_provisional_future_evaluation(
     output(result)
 
 
+@app.command("forward-shadow-horizon-prepare")
+@friendly_errors
+def forward_shadow_horizon_prepare(
+    ctx: typer.Context,
+    holding_sessions: Annotated[int, typer.Option(min=1, max=1000)] = 10,
+    window_days: Annotated[int, typer.Option(min=1, max=3650)] = 30,
+    minimum_lead_minutes: Annotated[int, typer.Option(min=1, max=1440)] = 10,
+    exit_submission_cutoff: str = "23:30:00",
+    live_config: Path = Path("config/forward.json"),
+):
+    """事前准备逐建议影子期限协议，复用已登记窗口。"""
+    from .shadow_advice_horizon_defaults import prepare_default_protocol
+
+    session = _live_session(ctx, live_config, require_existing=True)
+    output(
+        prepare_default_protocol(
+            session,
+            {
+                "holding_sessions": holding_sessions,
+                "window_days": window_days,
+                "minimum_lead_minutes": minimum_lead_minutes,
+                "exit_submission_cutoff": exit_submission_cutoff,
+            },
+        )
+    )
+
+
+@app.command("forward-shadow-v3-recover")
+@friendly_errors
+def forward_shadow_v3_recover(ctx: typer.Context, live_config: Path = Path("config/forward.json")):
+    """扫描已有 V3 建议，恢复可执行影子场景并记录已过期的遗漏。"""
+    from .shadow_v3_orchestration import scan_actions
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = scan_actions(session)
+    output(result)
+
+
+@app.command("forward-shadow-horizon-step")
+@friendly_errors
+def forward_shadow_horizon_step(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """使用最近刷新批次推进已登记建议的影子期限监督。"""
+    from .shadow_advice_horizon_run import advance_registered_advice
+
+    session = _live_session(ctx, live_config, require_existing=True)
+    output(advance_registered_advice(session))
+
+
 @app.command("forward-shadow-learning")
 @friendly_errors
 def forward_shadow_learning(
@@ -1202,6 +1525,340 @@ def forward_shadow_learning(
             n_splits=n_splits,
             min_train_samples=min_train_samples,
         )
+    output(result)
+
+
+@app.command("forward-shadow-paid-research")
+@friendly_errors
+def forward_shadow_paid_research(
+    ctx: typer.Context,
+    action: Annotated[str, typer.Option("--action")],
+    training_cutoff: Annotated[str, typer.Option("--training-cutoff")],
+    n_splits: Annotated[int, typer.Option(min=2)] = 2,
+    min_train_samples: Annotated[int, typer.Option(min=2)] = 4,
+    source_overlap_policy: str = "require_verified",
+    live_config: Path = Path("config/forward.json"),
+):
+    """发现到账影子案例，评价买入净利或卖出持有对照的开发候选。"""
+    from .paid_shadow_training import discover_and_evaluate_paid_shadow
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = discover_and_evaluate_paid_shadow(
+            session,
+            action=action,
+            training_cutoff=training_cutoff,
+            n_splits=n_splits,
+            min_train_samples=min_train_samples,
+            source_overlap_policy=source_overlap_policy,
+        )
+    output(result)
+
+
+@app.command("forward-shadow-paid-research-advance")
+@friendly_errors
+def forward_shadow_paid_research_advance(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """推进已登记的到账研究计划、候选选择和本机模型登记。"""
+    from .paid_shadow_research_daily import advance_research
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = advance_research(session)
+    output(result)
+
+
+@app.command("forward-shadow-paid-plan-prepare")
+@friendly_errors
+def forward_shadow_paid_plan_prepare(
+    ctx: typer.Context,
+    defaults_file: Path = Path("config/paid-shadow-plan-defaults.json"),
+    selection_policy: Path = Path("config/trade-candidate-development-policy.json"),
+    live_config: Path = Path("config/forward.json"),
+):
+    """按项目配置准备买入及卖出未来研究计划。"""
+    from .paid_shadow_plan_defaults import prepare_default_plans
+
+    root = ctx.obj["root"]
+    defaults_path = defaults_file if defaults_file.is_absolute() else root / defaults_file
+    policy_path = selection_policy if selection_policy.is_absolute() else root / selection_policy
+    defaults, policy = read_json(defaults_path), read_json(policy_path)
+    with _existing_research_session(
+        root, live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = prepare_default_plans(session, defaults=defaults, selection_policy=policy)
+    output(result)
+
+
+@app.command("forward-shadow-paid-plan-register")
+@friendly_errors
+def forward_shadow_paid_plan_register(
+    ctx: typer.Context, request_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """在截止前登记到账影子研究计划。"""
+    from .paid_shadow_freeze import register_plan
+
+    request = read_json(request_file)
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = register_plan(session, request)
+    output(result)
+
+
+@app.command("forward-shadow-paid-plan")
+@friendly_errors
+def forward_shadow_paid_plan(
+    ctx: typer.Context, plan_id: str, live_config: Path = Path("config/forward.json")
+):
+    """只读检查到账影子研究计划。"""
+    from .paid_shadow_freeze import read_plan
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        result = read_plan(session, plan_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-freeze")
+@friendly_errors
+def forward_shadow_paid_freeze(
+    ctx: typer.Context, plan_id: str, live_config: Path = Path("config/forward.json")
+):
+    """按事前计划冻结到账案例和开发评价。"""
+    from .paid_shadow_freeze import freeze_evaluation
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = freeze_evaluation(session, plan_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-evaluation")
+@friendly_errors
+def forward_shadow_paid_evaluation(
+    ctx: typer.Context, evaluation_id: str, live_config: Path = Path("config/forward.json")
+):
+    """只读检查已冻结的到账影子开发评价。"""
+    from .paid_shadow_freeze import read_evaluation
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        result = read_evaluation(session, evaluation_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-select")
+@friendly_errors
+def forward_shadow_paid_select(
+    ctx: typer.Context,
+    plan_id: str,
+    evaluation_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """按事前冻结策略选择到账影子开发候选。"""
+    from .paid_shadow_selection import select_candidate
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = select_candidate(session, plan_id=plan_id, evaluation_id=evaluation_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-selection")
+@friendly_errors
+def forward_shadow_paid_selection(
+    ctx: typer.Context, selection_id: str, live_config: Path = Path("config/forward.json")
+):
+    """只读检查到账影子开发候选选择。"""
+    from .paid_shadow_selection import read_selection
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        result = read_selection(session, selection_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-model-publish")
+@friendly_errors
+def forward_shadow_paid_model_publish(
+    ctx: typer.Context,
+    selection_id: str,
+    candidate: str,
+    target: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """拟合并登记已选择的到账影子模型。"""
+    from .paid_shadow_model import publish_model
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True
+    ) as session:
+        result = publish_model(
+            session, selection_id=selection_id, candidate=candidate, target=target
+        )
+    output(result)
+
+
+@app.command("forward-shadow-paid-model")
+@friendly_errors
+def forward_shadow_paid_model(
+    ctx: typer.Context, model_id: str, live_config: Path = Path("config/forward.json")
+):
+    """只读检查到账影子模型登记和字节哈希。"""
+    from .paid_shadow_model import read_model
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["sentiment"], read_only=True
+    ) as session:
+        result = read_model(session, model_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-future-prepare")
+@friendly_errors
+def forward_shadow_paid_future_prepare(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """为已有到账影子模型准备未来评价窗口。"""
+    from .paid_shadow_future_defaults import prepare_future_plans
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = prepare_future_plans(session)
+    output(result)
+
+
+@app.command("forward-shadow-paid-future-register")
+@friendly_errors
+def forward_shadow_paid_future_register(
+    ctx: typer.Context, request_file: Path, live_config: Path = Path("config/forward.json")
+):
+    """事前登记到账影子模型的未来评价计划。"""
+    from .paid_shadow_future import register_plan
+
+    request = read_json(request_file)
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = register_plan(session, request)
+    output(result)
+
+
+@app.command("forward-shadow-paid-future-plan")
+@friendly_errors
+def forward_shadow_paid_future_plan(
+    ctx: typer.Context, plan_id: str, live_config: Path = Path("config/forward.json")
+):
+    """只读检查到账影子模型未来评价计划。"""
+    from .paid_shadow_future import read_plan
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], read_only=True
+    ) as session:
+        result = read_plan(session, plan_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-future-signal")
+@friendly_errors
+def forward_shadow_paid_future_signal(
+    ctx: typer.Context,
+    plan_id: str,
+    binding_id: str,
+    live_config: Path = Path("config/forward.json"),
+):
+    """按实际建议截止登记模型与频率对照的影子概率。"""
+    from .paid_shadow_future import record_signal
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = record_signal(session, plan_id=plan_id, binding_id=binding_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-future-signal-read")
+@friendly_errors
+def forward_shadow_paid_future_signal_read(
+    ctx: typer.Context, signal_id: str, live_config: Path = Path("config/forward.json")
+):
+    """只读检查已登记的到账影子未来概率。"""
+    from .paid_shadow_future import read_signal
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], read_only=True
+    ) as session:
+        result = read_signal(session, signal_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-future-advance")
+@friendly_errors
+def forward_shadow_paid_future_advance(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """发现未来评价计划并推进已有建议的影子信号。"""
+    from .paid_shadow_future_daily import advance_signals
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = advance_signals(session)
+    output(result)
+
+
+@app.command("forward-shadow-paid-future-score-all")
+@friendly_errors
+def forward_shadow_paid_future_score_all(
+    ctx: typer.Context, live_config: Path = Path("config/forward.json")
+):
+    """逐计划复核未来对照的到账案例和覆盖。"""
+    from .paid_shadow_future_daily import score_registered
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = score_registered(session)
+    output(result)
+
+
+@app.command("forward-shadow-paid-future-coverage")
+@friendly_errors
+def forward_shadow_paid_future_coverage(
+    ctx: typer.Context, plan_id: str, live_config: Path = Path("config/forward.json")
+):
+    """读取事前窗口中的实际建议及影子信号覆盖。"""
+    from .paid_shadow_future_evaluation import coverage
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], read_only=True
+    ) as session:
+        result = coverage(session, plan_id)
+    output(result)
+
+
+@app.command("forward-shadow-paid-future-score")
+@friendly_errors
+def forward_shadow_paid_future_score(
+    ctx: typer.Context, plan_id: str, live_config: Path = Path("config/forward.json")
+):
+    """复核已到账案例并输出模型与基线的同例评价。"""
+    from .paid_shadow_future_evaluation import evaluate
+
+    with _existing_research_session(
+        ctx.obj["root"], live_config, ["frequency", "sentiment"], paper_write_lock=True
+    ) as session:
+        result = evaluate(session, plan_id)
     output(result)
 
 

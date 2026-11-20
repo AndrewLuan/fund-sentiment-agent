@@ -92,6 +92,38 @@ def test_count_threshold_and_zero_profit(profits, eligible):
     assert source == before
 
 
+@pytest.mark.parametrize(
+    "profits,eligible",
+    [
+        (["1"] * 10 + ["0"] + ["-1"] * 9, False),
+        (["1"] * 11 + ["-1"] * 9, True),
+        (["1"] * 11 + ["0"] + ["-1"] * 8, True),
+    ],
+)
+def test_v3_sources_keep_zero_profit_and_twenty_trade_threshold(profits, eligible):
+    source = audit(profits)
+    for index, case in enumerate(source["batches"]):
+        if index % 2:
+            case["identity"]["buy"]["decision_source"] = "fixed_horizon_signal"
+            case["identity"]["sales"][0]["decision_source"] = "nav_baseline"
+    source["application_authentication"] = "local_v3_and_legacy_sources"
+    result = decide_provisional_win_rate(source)
+    assert result["sample"]["completed_associated"] == 20
+    assert result["sample"]["profitable"] == profits.count("1")
+    assert result["sample"]["zero_profit"] == profits.count("0")
+    assert result["provisional_alert_eligible"] is eligible
+
+
+def test_mixed_v3_and_legacy_duplicate_batch_is_rejected():
+    source = audit(["1"] * 20)
+    duplicate = deepcopy(source["batches"][0])
+    duplicate["identity"]["buy"]["decision_source"] = "fixed_horizon_signal"
+    source["batches"].append(duplicate)
+    source["application_authentication"] = "local_v3_and_legacy_sources"
+    with pytest.raises(ValueError, match="duplicate buy order"):
+        decide_provisional_win_rate(source)
+
+
 def test_unrelated_unresolved_and_missing_association_are_individually_excluded():
     source = audit(["1"] * 11 + ["-1"] * 9)
     for index, status in enumerate(("holding", "pending_payment", "unresolved"), start=20):

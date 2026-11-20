@@ -1,7 +1,8 @@
-"""登记无旧模型依赖的 v2 配对载体及事前本机观察。
+"""登记无旧模型依赖的通用配对载体及事前本机观察。
 
 依赖已观察的自动前置计划、现有 NAV 方法与当前基金配置；独立维护 v2
-账本，重试恢复使用实际时钟。该模块不创建账户、订单或模型。
+账本，重试恢复使用实际时钟。v3 配置验证本金及等额买入资金，
+v2 保留原预算总额语义。该模块不创建账户、订单或模型。
 """
 
 import hashlib
@@ -31,6 +32,7 @@ def _source():
     paths = (
         Path(__file__),
         Path(carrier_policy.__file__),
+        Path(carrier_policy.sizing.__file__),
         Path(legacy.__file__),
         Path(directories.__file__),
         Path(paired_store.__file__),
@@ -58,7 +60,7 @@ _LOADED_SOURCE = _source()
 
 
 def _policy(value):
-    return carrier_policy.GenericPairedCarrierPolicy.model_validate(value).model_dump(mode="json")
+    return carrier_policy.parse_generic_policy(value).model_dump(mode="json")
 
 
 def _records(ledger, now):
@@ -307,13 +309,21 @@ def _preplan(session, policy, preplan_id, now):
 def _configuration(session, policy):
     from decimal import Decimal
 
+    if policy.get("schema_version") == "generic_paired_carrier_v3":
+        policy = carrier_policy.parse_generic_policy(policy).model_dump(mode="json")
     base = legacy._configuration(session, policy)
     settings = session.settings
     if (
         settings.enabled is not True
         or policy["buy_threshold"] != settings.buy_threshold
         or policy["sell_threshold"] != settings.sell_threshold
-        or sum((Decimal(item["initial_budget"]) for item in policy["funds"].values()), Decimal(0))
+        or (
+            Decimal(policy["initial_cash"])
+            if policy.get("schema_version") == "generic_paired_carrier_v3"
+            else sum(
+                (Decimal(item["initial_budget"]) for item in policy["funds"].values()), Decimal(0)
+            )
+        )
         != Decimal(str(settings.initial_cash))
     ):
         raise ValueError("generic carrier configuration mismatch")

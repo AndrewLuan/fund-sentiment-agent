@@ -31,6 +31,18 @@ def scenario_identity(strategy_account, advice_request_id, scenario_version):
     return "shadow-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def holding_control_identity(source_scenario_id, binding_id):
+    """由原卖出场景和事前期限绑定确定持有对照账户身份。"""
+    if not re.fullmatch(r"shadow-[0-9a-f]{64}", source_scenario_id or "") or not re.fullmatch(
+        r"[0-9a-f]{64}", binding_id or ""
+    ):
+        raise ValueError("invalid holding control identity")
+    payload = json.dumps(
+        ["shadow-holding-control-v1", source_scenario_id, binding_id], separators=(",", ":")
+    )
+    return "shadow-control-" + hashlib.sha256(payload.encode()).hexdigest()
+
+
 def _identity(
     scenario_id, strategy_account, advice_request_id, scenario_version, snapshot_sha256, method_id
 ):
@@ -126,6 +138,33 @@ class ShadowStore:
                 db.execute("CREATE TABLE scenarios (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 db.commit()
         self.paper = PaperStore(self.path, clock=clock)
+
+    @staticmethod
+    def _initial_holding_state(scenario_id, initial, distribution_mode):
+        """用同一构造规则生成影子卖出和持有对照的初始账户。"""
+        return dict(
+            account_id=scenario_id,
+            name=scenario_id,
+            initial_cash=initial["cost"],
+            cash="0",
+            policy={"kind": "shadow", "distribution_mode": distribution_mode},
+            orders=[],
+            lots=[
+                dict(
+                    fund_code=initial["fund_code"],
+                    units=initial["units"],
+                    confirm_date=initial["confirm_date"],
+                    available_date=initial["available_date"],
+                    initial_holding_id=scenario_id,
+                    initial_units_exact=initial["units"],
+                    initial_cost_exact=initial["cost"],
+                    cost_remaining_exact=initial["cost"],
+                )
+            ],
+            initial_holding=initial,
+            fees_paid="0",
+            equity_curve=[],
+        )
 
     def create_buy(
         self,
@@ -325,29 +364,7 @@ class ShadowStore:
                 if available > local_day:
                     raise ValueError("initial units are not available")
                 initial["created_at"] = now.isoformat()
-                state = dict(
-                    account_id=scenario_id,
-                    name=scenario_id,
-                    initial_cash=str(basis),
-                    cash="0",
-                    policy={"kind": "shadow", "distribution_mode": distribution_mode},
-                    orders=[],
-                    lots=[
-                        dict(
-                            fund_code=fund_code,
-                            units=str(quantity),
-                            confirm_date=confirmed.isoformat(),
-                            available_date=available.isoformat(),
-                            initial_holding_id=scenario_id,
-                            initial_units_exact=str(quantity),
-                            initial_cost_exact=str(basis),
-                            cost_remaining_exact=str(basis),
-                        )
-                    ],
-                    initial_holding=initial,
-                    fees_paid="0",
-                    equity_curve=[],
-                )
+                state = self._initial_holding_state(scenario_id, initial, distribution_mode)
                 db.execute("INSERT INTO scenarios VALUES (?, ?)", (scenario_id, payload))
                 db.execute("INSERT INTO accounts VALUES (?, ?)", (scenario_id, json.dumps(state)))
             db.commit()
@@ -362,6 +379,118 @@ class ShadowStore:
             units=quantity,
             prediction_id=advice_id,
         )
+
+    def _create_hold_control_tx(self, db, *, source_scenario_id, binding_id):
+        """在调用方的活动写事务中建立或验证独立持仓。"""
+        if not db.in_transaction:
+            raise ValueError("active transaction required")
+        if (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='trigger' AND tbl_name IN ('accounts','scenarios') LIMIT 1"
+            ).fetchone()
+            or db.execute(
+                "SELECT 1 FROM sqlite_temp_master WHERE type='trigger' AND tbl_name IN ('accounts','scenarios') LIMIT 1"
+            ).fetchone()
+        ):
+            raise ValueError("holding control database trigger unavailable")
+        control_id = holding_control_identity(source_scenario_id, binding_id)
+        marker = db.execute("SELECT value FROM shadow_meta WHERE key='kind'").fetchone()
+        source = db.execute(
+            "SELECT payload FROM scenarios WHERE id=?", (source_scenario_id,)
+        ).fetchone()
+        advice = db.execute(
+            "SELECT payload,status,detail FROM shadow_advice WHERE id=?", (source_scenario_id,)
+        ).fetchone()
+        verified = db.execute(
+            "SELECT payload_sha256 FROM shadow_advice_verified WHERE id=?",
+            (source_scenario_id,),
+        ).fetchone()
+        source_account = db.execute(
+            "SELECT state FROM accounts WHERE id=?", (source_scenario_id,)
+        ).fetchone()
+        if (
+            marker != ("shadow-v1",)
+            or source is None
+            or advice is None
+            or verified is None
+            or source_account is None
+        ):
+            raise ValueError("source sell scenario unavailable")
+        if (
+            advice[1] != "submitted"
+            or hashlib.sha256(advice[0].encode()).hexdigest() != verified[0]
+        ):
+            raise ValueError("source sell verification unavailable")
+        original, state = json.loads(source[0]), json.loads(source_account[0])
+        initial = original.get("initial")
+        source_initial = state.get("initial_holding")
+        if (
+            original.get("action") != "sell"
+            or not isinstance(initial, dict)
+            or not isinstance(source_initial, dict)
+            or {key: value for key, value in source_initial.items() if key != "created_at"}
+            != initial
+            or initial.get("initial_holding_id") != source_scenario_id
+        ):
+            raise ValueError("source initial holding changed")
+        control_initial = {**initial, "initial_holding_id": control_id}
+        payload = json.dumps(
+            {
+                "schema": "shadow_hold_control_v1",
+                "source_scenario_id": source_scenario_id,
+                "binding_id": binding_id,
+                "source_scenario_sha256": hashlib.sha256(source[0].encode()).hexdigest(),
+                "source_advice_sha256": verified[0],
+                "initial": control_initial,
+                "rules": original["rules"],
+                "distribution_mode": original.get("distribution_mode"),
+                "cutoff": original["cutoff"],
+            },
+            sort_keys=True,
+        )
+        previous = db.execute("SELECT payload FROM scenarios WHERE id=?", (control_id,)).fetchone()
+        existing = db.execute("SELECT state FROM accounts WHERE id=?", (control_id,)).fetchone()
+        if previous is not None or existing is not None:
+            if previous != (payload,) or existing is None:
+                raise ValueError("holding control identity conflict")
+            saved = json.loads(existing[0])
+            saved_initial = saved.get("initial_holding", {})
+            if {
+                key: value for key, value in saved_initial.items() if key != "created_at"
+            } != control_initial or saved.get("account_id") != control_id:
+                raise ValueError("holding control account changed")
+            return {"status": "existing", "scenario_id": control_id, "created": False}
+        now = _instant(self.clock())
+        source_orders = [
+            order for order in state.get("orders", []) if order.get("order_id") == advice[2]
+        ]
+        if (
+            now >= _instant(original["cutoff"])
+            or _instant(source_initial["created_at"]) > now
+            or len(source_orders) != 1
+            or source_orders[0].get("status") != "pending"
+        ):
+            raise ValueError("holding control creation timing unavailable")
+        control_initial["created_at"] = now.isoformat()
+        control = self._initial_holding_state(
+            control_id, control_initial, original.get("distribution_mode")
+        )
+        db.execute("INSERT INTO scenarios VALUES (?, ?)", (control_id, payload))
+        db.execute("INSERT INTO accounts VALUES (?, ?)", (control_id, json.dumps(control)))
+        return {"status": "created", "scenario_id": control_id, "created": True}
+
+    def create_hold_control(self, *, source_scenario_id, binding_id):
+        """为已登记卖出场景建立独立持仓，调用方核验事前绑定。"""
+        with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                result = self._create_hold_control_tx(
+                    db, source_scenario_id=source_scenario_id, binding_id=binding_id
+                )
+                db.commit()
+                return result
+            finally:
+                db.rollback()
 
     def advance(self, history, *, record_equity=True):
         self.paper.advance(

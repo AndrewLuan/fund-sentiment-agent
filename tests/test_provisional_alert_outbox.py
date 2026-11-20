@@ -75,6 +75,31 @@ def test_new_completed_batch_does_not_repeat_alert_and_equal_amount_is_stable(tm
     assert len(pending_events(path)) == 1
 
 
+def test_v3_source_mixed_with_legacy_crosses_only_above_half(tmp_path):
+    path = tmp_path / "alerts.sqlite3"
+
+    def tagged(profits):
+        source = audit(profits)
+        source["application_authentication"] = "local_v3_and_legacy_sources"
+        for index, case in enumerate(source["batches"]):
+            if index % 2:
+                case["identity"]["buy"]["decision_source"] = "fixed_horizon_signal"
+                case["identity"]["sales"][0]["decision_source"] = "nav_baseline"
+        return source
+
+    not_over = tagged(["1"] * 10 + ["0"] + ["-1"] * 9)
+    assert record_observation(path, not_over)["event"] is None
+    over = tagged(["1"] * 11 + ["0"] + ["-1"] * 8)
+    over["observed_at"] = "2026-11-03T12:01:00+00:00"
+    event = record_observation(path, over)["event"]
+    assert event["kind"] == "threshold_crossed"
+    assert event["sample"]["completed_associated"] == 20
+    assert event["sample"]["profitable"] == 11
+    assert event["sample"]["zero_profit"] == 1
+    assert record_observation(path, over)["event"] is None
+    assert len(pending_events(path)) == 1
+
+
 def test_reported_cohort_is_monitored_after_rate_falls_below_threshold(tmp_path):
     path = tmp_path / "alerts.sqlite3"
     first_source = audit(["1"] * 11 + ["-1"] * 9)

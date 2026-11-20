@@ -1,0 +1,302 @@
+# 功能概述：按本机已登记的 V3 策略、资格和逐基金预测选择模拟交易分支。
+# 主要职责：验证预测方法契约，关联实际意图；不可用时返回原舆情分支及原因。
+# 代码库关系：复用现有计划、资格、预测和动作入口；调用方持共享周期锁。
+# 输入输出与副作用：选择过程只读取本机记录；订单由对应已有事务入口提交。
+
+import sqlite3
+
+from . import main_strategy_atomic_executor as executor
+from . import main_strategy_eligibility_v3 as eligibility
+from . import main_strategy_lock_state as locks
+from . import main_strategy_policy_v3 as plans
+from . import main_strategy_rolling_action as rolling
+from . import paired_portfolio_protocol as directories
+from . import sentiment_forecast_intent as forecasts
+from .paper import _instant
+
+
+def _legacy(reason):
+    return {"route": "legacy_sentiment", "reason": reason}
+
+
+def select_route(session, *, target_date, fund_code, sentiment_method_id):
+    """优先恢复已冻结动作；保持实际预测身份并防止旧分支重复申请。"""
+    try:
+        with session.ledger.lock, directories._pinned_root(session.ledger) as check:
+            locks.require_session_locks(session)
+            actions, _, _ = rolling._records(session, _instant(session.clock()))
+            matches = [
+                event
+                for event in actions.values()
+                if event["identity"]["fund_code"] == fund_code
+                and event["identity"]["target_date"] == target_date
+            ]
+            if len(matches) > 1:
+                raise ValueError("duplicate future action")
+            if matches:
+                action_id = matches[0]["record_id"]
+                existing = executor.inspect_existing_execution(session, action_id=action_id)
+                check()
+                if existing.get("status") == "observed":
+                    return {
+                        "route": "existing_strategy",
+                        "reason": "existing_execution_observed",
+                        "action_id": action_id,
+                        "execution": existing,
+                    }
+                selected = _select_new(
+                    session,
+                    target_date=target_date,
+                    fund_code=fund_code,
+                    sentiment_method_id=sentiment_method_id,
+                )
+                if selected["route"] == "future_strategy":
+                    return selected
+                return {
+                    "route": "future_pending",
+                    "reason": "frozen_action_requires_recovery",
+                    "action_id": action_id,
+                    "detail": selected["reason"],
+                }
+            return _select_new(
+                session,
+                target_date=target_date,
+                fund_code=fund_code,
+                sentiment_method_id=sentiment_method_id,
+            )
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        RuntimeError,
+        sqlite3.Error,
+    ) as exc:
+        return {
+            "route": "future_pending",
+            "reason": "action_discovery_unavailable",
+            "detail": f"{type(exc).__name__}: {exc}",
+        }
+
+
+def _select_new(session, *, target_date, fund_code, sentiment_method_id):
+    """调用方持同一周期锁，使用资格及预测的真实记录选择单基金分支。"""
+    if not plans._LEGACY_INTERLOCK_READY:
+        return _legacy("legacy_interlock_not_integrated")
+    try:
+        with session.ledger.lock, directories._pinned_root(session.ledger) as check:
+            locks.require_session_locks(session)
+            now = _instant(session.clock())
+            events, _, finals = plans._records(session.ledger, now)
+            active = []
+            for event_id, event in events.items():
+                spec = plans._parse(event["identity"]["plan"])
+                if _instant(spec.start_at) <= now < _instant(spec.end_at):
+                    if event_id not in finals:
+                        return _legacy("main_plan_incomplete")
+                    active.append((event, spec))
+            if not active:
+                return _legacy("no_active_main_strategy")
+            if len(active) != 1:
+                return _legacy("main_strategy_identity_ambiguous")
+            event, spec = active[0]
+            if spec.candidate.nav_method_id != sentiment_method_id:
+                return _legacy("prediction_method_contract_differs")
+            if fund_code not in event["identity"]["account"]["policy"]["rules"]:
+                return _legacy("fund_not_in_main_strategy")
+            predictions = forecasts._prediction_rows(session.ledger)
+            matches = [
+                p
+                for p in predictions.values()
+                if p.fund_code == fund_code
+                and p.target_nav_date.isoformat() == target_date
+                and p.method_id == sentiment_method_id
+                and p.mode == "forward"
+            ]
+            if len(matches) != 1:
+                return _legacy("sentiment_prediction_unavailable_or_ambiguous")
+            prediction = matches[0]
+            persistence = forecasts._persistence_observations(session.ledger, now)
+            observed = persistence.get(prediction.prediction_id)
+            if observed is None:
+                return _legacy("sentiment_prediction_proof_unavailable")
+            evidence = forecasts.verify_forecast_prediction(
+                session.ledger,
+                session.paper,
+                intent_id=observed["intent_id"],
+                prediction_id=prediction.prediction_id,
+            )
+            if (
+                evidence.get("authenticated_timing_score_eligibility")
+                != "eligible_if_other_checks_pass"
+            ):
+                return _legacy("sentiment_prediction_unverified")
+            plan_id = event["record_id"]
+            qualified, _, completed = eligibility._records(session, now)
+            matches = [
+                item
+                for key, item in qualified.items()
+                if item["identity"].get("plan_id") == plan_id and key in completed
+            ]
+            if len(matches) != 1:
+                return _legacy("main_strategy_qualification_unavailable")
+            selected = matches[0]
+            carrier_id = spec.carrier_protocol_id
+            path = session.root / "provisional-paired" / f"{carrier_id}.sqlite3"
+            check()
+            return {
+                "route": "future_strategy",
+                "reason": "eligible_plan_and_matching_prediction",
+                "plan_id": plan_id,
+                "eligibility_id": selected["record_id"],
+                "intent_id": observed["intent_id"],
+                "prediction_id": prediction.prediction_id,
+                "paired_path": str(path),
+            }
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        RuntimeError,
+        sqlite3.Error,
+    ) as exc:
+        return {
+            **_legacy("future_strategy_evidence_unavailable"),
+            "detail": f"{type(exc).__name__}: {exc}",
+        }
+
+
+def apply_selected(session, selection):
+    """资格复核通过后冻结并应用单基金；遇到不完整动作时保留其身份。"""
+    if selection.get("route") != "future_strategy":
+        return selection
+    result = eligibility.read_main_strategy_eligibility(
+        session, selection["paired_path"], selection["eligibility_id"]
+    )
+    if (
+        result.get("status") != "eligible"
+        or result["event"]["identity"]["plan_id"] != selection["plan_id"]
+    ):
+        return _legacy("main_strategy_qualification_unverified")
+    action = rolling.freeze_rolling_action(
+        session,
+        plan_id=selection["plan_id"],
+        intent_id=selection["intent_id"],
+        prediction_id=selection["prediction_id"],
+    )
+    if action.get("status") != "recorded":
+        return {
+            "route": "future_strategy",
+            "reason": "rolling_action_unavailable",
+            "action": action,
+        }
+    applied = executor.apply_future_strategy(
+        session,
+        action_id=action["event"]["record_id"],
+        eligibility_id=selection["eligibility_id"],
+        paired_path=selection["paired_path"],
+    )
+    return {
+        "route": "future_strategy",
+        "reason": selection["reason"],
+        "action": action,
+        "execution": applied,
+    }
+
+
+def refresh_local_report(session, previous):
+    """保留上次行情状态，刷新账户记录并显式标识缺失的刷新依据。"""
+    try:
+        from .live import atomic_json
+
+        funds = set(session.funds)
+        if not funds:
+            raise ValueError("configured funds unavailable")
+        prior = previous if isinstance(previous, dict) else {}
+        prior_market = prior.get("market_data")
+        market_complete = (
+            isinstance(prior_market, list)
+            and len(prior_market) == len(funds)
+            and all(
+                isinstance(row, dict) and isinstance(row.get("fund_code"), str)
+                for row in prior_market
+            )
+            and {row["fund_code"] for row in prior_market} == funds
+        )
+        warnings = prior.get("warnings", [])
+        if not isinstance(warnings, list) or any(not isinstance(item, str) for item in warnings):
+            raise ValueError("previous report warnings unavailable")
+        batch = previous.get("refresh_batch") if isinstance(previous, dict) else None
+        rows = batch.get("results") if isinstance(batch, dict) else None
+        valid_batch = (
+            isinstance(rows, list)
+            and len(rows) == len(funds)
+            and all(
+                isinstance(row, dict)
+                and isinstance(row.get("fund_code"), str)
+                and type(row.get("usable_for_settlement")) is bool
+                for row in rows
+            )
+            and {row["fund_code"] for row in rows} == funds
+            and market_complete
+        )
+        prior_error = prior.get("error")
+        if prior_error is not None and (not isinstance(prior_error, str) or not prior_error):
+            raise ValueError("previous report error unavailable")
+        error = prior_error or ("净值刷新来源未知" if not valid_batch else None)
+        if prior.get("status") == "data_error" and not error:
+            error = "上次行情刷新存在错误"
+        unavailable = (
+            [row["fund_code"] for row in rows if not row["usable_for_settlement"]]
+            if valid_batch
+            else sorted(funds)
+        )
+        report = session.write_report(
+            None,
+            error=error,
+            refresh_batch=batch if valid_batch else None,
+            unavailable_funds=unavailable,
+        )
+        if valid_batch:
+            actual_market = {row["fund_code"]: row for row in report["market_data"]}
+            recorded_market = {row["fund_code"]: row for row in prior_market}
+            if any(
+                row["usable_for_settlement"]
+                and any(
+                    actual_market.get(row["fund_code"], {}).get(key)
+                    != recorded_market[row["fund_code"]].get(key)
+                    for key in ("latest_nav_date", "observed_at")
+                )
+                for row in rows
+            ):
+                valid_batch = False
+                error = prior_error or "本地行情与上次刷新批次不一致"
+                report = session.write_report(None, error=error, unavailable_funds=sorted(funds))
+        if market_complete:
+            report["market_data"] = [dict(row) for row in prior_market]
+            if not valid_batch:
+                for row in report["market_data"]:
+                    row["status"] = "unknown"
+        elif not valid_batch:
+            report["market_data"] = [
+                {
+                    "fund_code": code,
+                    "latest_nav_date": None,
+                    "observed_at": None,
+                    "status": "unknown",
+                }
+                for code in sorted(funds)
+            ]
+        report["warnings"] = list(dict.fromkeys([*report.get("warnings", []), *warnings]))
+        atomic_json(session.root / "report.json", report)
+        return {
+            "status": "updated" if valid_batch else "unknown",
+            "reason": None if valid_batch else "refresh_source_unavailable",
+            "report_status": report["status"],
+            "market_data": report["market_data"],
+        }
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        return {"status": "failed", "detail": f"{type(exc).__name__}: {exc}"}

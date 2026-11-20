@@ -828,6 +828,7 @@ def real_prepared_pair(
     with_promotion=False,
     short_window=False,
     min_excess="0",
+    generic_version="v2",
 ):
     """真实生成同计划的两类影子结果，再按时间折训练。"""
     import json
@@ -1085,29 +1086,57 @@ def real_prepared_pair(
         from fund_research import fixed_horizon_paired_auto_plan as automatic
         from fund_research import fixed_horizon_paired_policy as fixed_policy_model
         from fund_research import paired_portfolio_protocol as directories
-        from fund_research.generic_paired_carrier_policy import GenericPairedCarrierPolicy
+        from fund_research.generic_paired_carrier_policy import (
+            GenericPairedCarrierPolicy,
+            GenericPairedCarrierPolicyV3,
+        )
 
         template = fixed_policy_model.FixedHorizonPairedPolicy.model_validate(
             fixed_policy
         ).model_dump(mode="json", exclude={"frozen_at"})
-        carrier = GenericPairedCarrierPolicy.model_validate(
-            {
-                **{
-                    key: carrier[key]
-                    for key in (
-                        "nav_method_id",
-                        "frozen_at",
-                        "start_at",
-                        "end_date",
-                        "funds",
-                        "buy_threshold",
-                        "sell_threshold",
-                        "evaluation",
+        generic_data = {
+            **{
+                key: carrier[key]
+                for key in (
+                    "nav_method_id",
+                    "frozen_at",
+                    "start_at",
+                    "end_date",
+                    "funds",
+                    "buy_threshold",
+                    "sell_threshold",
+                    "evaluation",
+                )
+            },
+            "fixed_template_sha256": directories._digest(template),
+        }
+        if generic_version == "v3":
+            from decimal import Decimal
+
+            generic_data.update(
+                schema_version="generic_paired_carrier_v3",
+                initial_cash=str(live.settings.initial_cash),
+                equal_sleeve_cap=str(
+                    (Decimal(str(live.settings.initial_cash)) / len(carrier["funds"])).quantize(
+                        Decimal("0.01")
                     )
-                },
-                "fixed_template_sha256": directories._digest(template),
-            }
-        ).model_dump(mode="json")
+                ),
+                cash_reserve=str(
+                    Decimal(str(live.settings.initial_cash))
+                    - sum(
+                        (Decimal(item["initial_budget"]) for item in carrier["funds"].values()),
+                        Decimal(0),
+                    )
+                ),
+            )
+            carrier = GenericPairedCarrierPolicyV3.model_validate(generic_data).model_dump(
+                mode="json"
+            )
+        else:
+            assert generic_version == "v2"
+            carrier = GenericPairedCarrierPolicy.model_validate(generic_data).model_dump(
+                mode="json"
+            )
         prepared = automatic.reserve_plan(
             live,
             carrier_policy=carrier,

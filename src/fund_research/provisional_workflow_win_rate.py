@@ -37,6 +37,7 @@ class _BoundOrder(BaseModel):
     cycle_id: StrictStr = Field(min_length=1)
     proof_completed_at: AwareDatetime = Field(strict=False)
     cycle_order_authentication: Literal["recorded_before", "unknown"]
+    decision_source: Literal["nav_baseline", "fixed_horizon_signal"] | None = None
 
     @field_validator("prediction_id", "method_id", "cycle_id")
     @classmethod
@@ -159,7 +160,9 @@ class _Audit(BaseModel):
     association_authentication: Literal["local_frozen_evidence_current_account"]
     account_view_scope: Literal["sqlite_snapshot_at_observed_at"]
     application_authentication: Literal[
-        "current_content_only", "mixed_frozen_fallback_and_current_content"
+        "current_content_only",
+        "mixed_frozen_fallback_and_current_content",
+        "local_v3_and_legacy_sources",
     ]
     order_persistence_timing: Literal["unknown"]
     historical_initial_cash_authentication: Literal["unknown"]

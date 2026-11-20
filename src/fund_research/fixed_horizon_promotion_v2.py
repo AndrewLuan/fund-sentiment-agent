@@ -206,7 +206,7 @@ def _carrier_binding(session, paired_path, fixed, reserved, db, view, now, check
         or (session.settings.enabled and protocol.get("current_configuration_status") != "matching")
     ):
         raise ValueError("v2 carrier binding unavailable")
-    carrier = carrier_mapping.GenericPairedCarrierPolicy.model_validate(protocol["protocol"])
+    carrier = carrier_mapping.parse_generic_policy(protocol["protocol"])
     if carrier.model_dump(mode="json") != protocol["protocol"]:
         raise ValueError("v2 carrier identity invalid")
     guard._scope(policy, protocol["protocol"])

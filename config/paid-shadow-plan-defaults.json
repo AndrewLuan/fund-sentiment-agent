@@ -1,0 +1,7 @@
+{
+  "cutoff_time": "23:30",
+  "minimum_lead_minutes": 10,
+  "n_splits": 2,
+  "min_train_samples": 4,
+  "source_overlap_policy": "require_verified"
+}

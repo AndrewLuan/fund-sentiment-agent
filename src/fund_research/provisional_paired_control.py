@@ -173,7 +173,10 @@ def _registered(session, protocol_id, reserved, check):
 
 
 def _ready(protocol):
-    generic = protocol["protocol"].get("schema_version") == "generic_paired_carrier_v2"
+    generic = protocol["protocol"].get("schema_version") in {
+        "generic_paired_carrier_v2",
+        "generic_paired_carrier_v3",
+    }
     return (
         protocol["timing_status"] == "before_start"
         and protocol["current_configuration_status"] == "matching"
@@ -196,7 +199,8 @@ def _binding_ready(protocol):
         and protocol["current_configuration_status"] == "matching"
         and protocol["current_source_status"] == "matching"
         and (
-            protocol["protocol"].get("schema_version") != "generic_paired_carrier_v2"
+            protocol["protocol"].get("schema_version")
+            not in {"generic_paired_carrier_v2", "generic_paired_carrier_v3"}
             or protocol.get("preplan_status") == "verified"
             and protocol.get("current_method_status") == "matching"
             and protocol.get("status") == "ready"
@@ -206,7 +210,10 @@ def _binding_ready(protocol):
 
 def _protocol_observed(protocol):
     """v2 使用真实完成观察，旧协议保留原回执时序。"""
-    if protocol["protocol"].get("schema_version") == "generic_paired_carrier_v2":
+    if protocol["protocol"].get("schema_version") in {
+        "generic_paired_carrier_v2",
+        "generic_paired_carrier_v3",
+    }:
         return _instant(
             protocol["completion"]["completion_observation"]["post_sync_observation"]["observed_at"]
         )
@@ -312,7 +319,7 @@ def initialize_comparison(session, protocol, *, preplan_id=None):
             if isinstance(protocol, dict)
             else getattr(protocol, "schema_version", None)
         )
-        if version == "generic_paired_carrier_v2":
+        if version in {"generic_paired_carrier_v2", "generic_paired_carrier_v3"}:
             from . import generic_paired_carrier_registry as generic
 
             if preplan_id is None:
