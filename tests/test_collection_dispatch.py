@@ -13,6 +13,7 @@ from fund_research.collection_dispatch import (
 )
 from fund_research.models import SearchRunInput
 from fund_research.terra_handoff import freeze_plan, record_capture
+from fund_research.collection_report_diagnostics import summarize_with_report_status
 
 
 def make_plan(tmp_path):
@@ -75,7 +76,7 @@ def test_plan_limits_worker_budgets_and_unique_directories(tmp_path):
     assert freeze_dispatch(ledger, **args) == plan
     assert all(worker["requested_model"] == "gpt-6.1-terra" for worker in plan["workers"])
     assert all(worker["requested_reasoning_effort"] == "medium" for worker in plan["workers"])
-    summary = summarize_dispatch(ledger, plan["dispatch_id"])
+    summary = summarize_with_report_status(ledger, plan["dispatch_id"])
     assert all(item["status"] == "awaiting_or_unreported" for item in summary["workers"])
     assert all(item["usage"]["search"] is None for item in summary["workers"])
     bad = make_plan(tmp_path / "overbudget")
@@ -141,7 +142,7 @@ def test_duplicate_expressions_remain_separate_and_cutoff_is_distinct(tmp_path):
     )
     assert late["previous_event_id"] == timeout["event_id"]
     assert first != second
-    summary = summarize_dispatch(ledger, plan["dispatch_id"])
+    summary = summarize_with_report_status(ledger, plan["dispatch_id"])
     a, b = summary["workers"]
     assert a["captures"][0]["available_before_cutoff"] is True
     assert a["captures"][0]["worker_report_status"] == "reported_before_cutoff"
@@ -170,7 +171,7 @@ def test_completed_worker_identifies_omitted_registered_capture(tmp_path):
     )
     items = {
         row["search_run_id"]: row
-        for row in summarize_dispatch(ledger, plan["dispatch_id"])["workers"][0]["captures"]
+        for row in summarize_with_report_status(ledger, plan["dispatch_id"])["workers"][0]["captures"]
     }
     assert items[first]["worker_report_status"] == "reported_before_cutoff"
     assert items[first]["prediction_input_status"] == "available_caller_declared"

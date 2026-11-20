@@ -10,6 +10,7 @@ from fund_research.cli import app
 
 def test_collection_commands_forward_existing_ledger_requests(tmp_path, monkeypatch):
     from fund_research import collection_dispatch
+    from fund_research import collection_report_diagnostics
 
     live, _, _ = test_live.rig.__wrapped__(tmp_path)
     live.initialize()
@@ -33,7 +34,7 @@ def test_collection_commands_forward_existing_ledger_requests(tmp_path, monkeypa
 
     monkeypatch.setattr(collection_dispatch, "freeze_dispatch", plan)
     monkeypatch.setattr(collection_dispatch, "record_worker_result", result)
-    monkeypatch.setattr(collection_dispatch, "summarize_dispatch", summary)
+    monkeypatch.setattr(collection_report_diagnostics, "summarize_with_report_status", summary)
     data = {
         "handoff_plan_id": "handoff",
         "output_root": str(tmp_path / "sources"),

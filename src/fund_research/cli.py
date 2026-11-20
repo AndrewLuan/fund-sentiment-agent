@@ -21,7 +21,7 @@ forward-provisional-publish/model-status/models 登记和检查本地暂定 skle
 forward-shadow-daily-cases 归档已生成的影子建议日度观察，保留修订和写后时间，
 影子假设的价格效果与主账户已结清交易的胜率分开。
 forward-collection-plan/result/summary 固定开放来源采集任务、登记子会话结果
-并汇合已有捕获；调用与模型身份为子会话声明，入口本身不发起采集。
+并汇合已有捕获；summary 附加逐条报告状态，调用与模型身份由子会话声明。
 forward-collection-preflight/input-audit 在冻结前后逐条检查采集证据与输入包的本地关联和时序。
 forward-workflow-start/stage-start/stage-finish/status 登记日常运行进度与恢复依据，
 读取既有周期和采集汇合状态；实际业务结果仍由对应入口核验，不重放业务动作。
@@ -1209,13 +1209,13 @@ def forward_collection_summary(
     ctx: typer.Context, dispatch_id: str, live_config: Path = Path("config/forward.json")
 ):
     """汇合已登记材料并分别报告信息与汇合截止状态。"""
-    from .collection_dispatch import summarize_dispatch
+    from .collection_report_diagnostics import summarize_with_report_status
 
     with _existing_research_session(
         ctx.obj["root"], live_config, ["frequency"], read_only=True
     ) as session:
         with session.lock:
-            result = summarize_dispatch(session.ledger, dispatch_id)
+            result = summarize_with_report_status(session.ledger, dispatch_id)
     output(result)
 
 
