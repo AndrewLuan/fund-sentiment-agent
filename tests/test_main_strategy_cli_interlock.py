@@ -1,5 +1,6 @@
 """隔离模拟验证旧 CLI 与未来主策略的共同周期锁。"""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
@@ -8,13 +9,130 @@ from threading import Event
 import pytest
 from filelock import FileLock, Timeout
 from test_main_strategy_atomic_executor import legacy_intent
+from test_sentiment_missing_decision import missing_rig as missing_rig
+from typer.testing import CliRunner
 
+from fund_research import cli
 from fund_research import main_strategy_atomic_guard as guard
 from fund_research import main_strategy_cli_interlock as interlock
 from fund_research import main_strategy_rolling_action as rolling
+from fund_research import sentiment_missing_decision as missing
 from fund_research.paper import PaperStore
 
 pytest_plugins = ("test_main_strategy_atomic_executor",)
+
+
+def test_forward_apply_keeps_frozen_future_action_out_of_legacy_order(configured, monkeypatch):
+    scenario, action_id = configured
+    session = scenario.session
+    session.funds = {"001": object()}
+    session.apply_sentiment = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+        AssertionError("unexpected legacy write")
+    )
+    (session.root / "cycle-latest.json").write_text(json.dumps({"target_nav_date": "2026-11-04"}))
+    monkeypatch.setattr(cli, "_live_session", lambda *_args, **_kwargs: session)
+    result = CliRunner().invoke(
+        cli.app, ["forward-apply", "synthetic-method", "--fund-code", "001"]
+    )
+    assert result.exit_code == 0, result.output
+    route = json.loads(result.stdout)["routing"]["001"]
+    assert route["route"] == "future_pending" and route["action_id"] == action_id
+    with closing(session.paper._connect()) as db:
+        state = session.paper._load(db, "sentiment")
+    assert state.get("advices", []) == [] and state["orders"] == []
+
+
+def test_forward_apply_checks_claim_before_legacy_write(configured, monkeypatch):
+    scenario, _ = configured
+    session = scenario.session
+    session.funds = {"001": object()}
+    session.apply_sentiment = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+        AssertionError("unexpected legacy write")
+    )
+    (session.root / "cycle-latest.json").write_text(json.dumps({"target_nav_date": "2026-11-04"}))
+    monkeypatch.setattr(cli, "_live_session", lambda *_args, **_kwargs: session)
+    monkeypatch.setattr(rolling, "_records", lambda *_: ({}, {}, {}))
+    with closing(session.paper._connect()) as db:
+        db.execute(guard._DDL)
+        db.execute(
+            "INSERT INTO main_strategy_atomic_claims_v1 VALUES (?, ?, ?, ?, ?, ?)",
+            ("sentiment", "2026-11-04", "a" * 64, "b" * 64, "pending", session.clock().isoformat()),
+        )
+        db.commit()
+    result = CliRunner().invoke(
+        cli.app, ["forward-apply", "synthetic-method", "--fund-code", "001"]
+    )
+    assert result.exit_code != 0
+    assert "future strategy claim blocks legacy write" in result.output
+    with closing(session.paper._connect()) as db:
+        state = session.paper._load(db, "sentiment")
+    assert state.get("advices", []) == [] and state["orders"] == []
+
+
+def test_missing_apply_cli_checks_claim_before_new_order(missing_rig, monkeypatch):
+    from contextlib import nullcontext
+    from datetime import timedelta
+
+    live, clock, _, ids = missing_rig
+    clock[0] += timedelta(minutes=5)
+    decision = missing.freeze_missing_decision(live, **ids)
+    clock[0] += timedelta(microseconds=1)
+    identity = decision["event"]["identity"]
+    with closing(live.paper._connect()) as db:
+        db.execute(guard._DDL)
+        db.execute(
+            "INSERT INTO main_strategy_atomic_claims_v1 VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "sentiment",
+                identity["target_date"],
+                "a" * 64,
+                "b" * 64,
+                "pending",
+                live.clock().isoformat(),
+            ),
+        )
+        db.commit()
+    monkeypatch.setattr(
+        cli, "_existing_research_session", lambda *_args, **_kwargs: nullcontext(live)
+    )
+    result = CliRunner().invoke(cli.app, ["forward-missing-apply", decision["event"]["record_id"]])
+    assert result.exit_code != 0
+    assert "future strategy claim blocks legacy write" in result.output
+    with closing(live.paper._connect()) as db:
+        state = live.paper._load(db, "sentiment")
+    assert state.get("advices", []) == [] and state["orders"] == []
+
+
+def test_missing_decision_cli_checks_claim_before_freeze(missing_rig, monkeypatch, tmp_path):
+    from contextlib import nullcontext
+    from datetime import timedelta
+
+    live, clock, _, ids = missing_rig
+    clock[0] += timedelta(minutes=5)
+    cycle, _, _ = missing._cycle_baseline(live, ids["cycle_id"], ids["fund_code"])
+    with closing(live.paper._connect()) as db:
+        db.execute(guard._DDL)
+        db.execute(
+            "INSERT INTO main_strategy_atomic_claims_v1 VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "sentiment",
+                cycle["context"]["target_nav_date"],
+                "a" * 64,
+                "b" * 64,
+                "pending",
+                live.clock().isoformat(),
+            ),
+        )
+        db.commit()
+    monkeypatch.setattr(
+        cli, "_existing_research_session", lambda *_args, **_kwargs: nullcontext(live)
+    )
+    request = tmp_path / "missing-request.json"
+    request.write_text(json.dumps(ids))
+    result = CliRunner().invoke(cli.app, ["forward-missing-decision", str(request)])
+    assert result.exit_code != 0
+    assert "future strategy claim blocks legacy write" in result.output
+    assert live.ledger._read(missing._EVENTS) == []
 
 
 def test_future_frozen_first_blocks_only_same_fund_and_target(configured):
