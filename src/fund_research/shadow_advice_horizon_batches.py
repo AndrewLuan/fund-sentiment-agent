@@ -22,10 +22,10 @@ def latest_refresh_batch(session):
         batch = report.get("refresh_batch")
         if not isinstance(batch, dict):
             return {"status": "waiting", "reason": "refresh_batch_unavailable"}
-        _, _, coverage, _ = nav_batches._read_batch(
+        _, history, coverage, _ = nav_batches._read_batch(
             session, batch, session.funds, _instant(session.clock())
         )
-        return {"status": "available", "batch": batch, "coverage": coverage}
+        return {"status": "available", "batch": batch, "coverage": coverage, "history": history}
     except FileNotFoundError:
         return {"status": "waiting", "reason": "refresh_report_unavailable"}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:

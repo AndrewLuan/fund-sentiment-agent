@@ -215,6 +215,26 @@ def test_daily_freshness_reaches_workflow_stage(monkeypatch, tmp_path, freshness
     assert horizon["status"] == expected
 
 
+@pytest.mark.parametrize(
+    ("coverage_status", "expected"),
+    [("observed", "observed"), ("waiting", "waiting"), ("unknown", "partial")],
+)
+def test_daily_coverage_reaches_workflow_stage(monkeypatch, tmp_path, coverage_status, expected):
+    monkeypatch.setattr(
+        workflow.shadow_advice_horizon_run,
+        "advance_registered_advice",
+        lambda _: {
+            "status": "observed",
+            "items": [{"status": "observed", "daily_coverage": {"status": coverage_status}}],
+        },
+    )
+    result = workflow.run_research_workflow(object(), project_root=tmp_path)
+    horizon = next(
+        stage["result"] for stage in result["stages"] if stage["stage"] == "shadow_horizon"
+    )
+    assert horizon["status"] == expected
+
+
 def test_signal_retry_replaces_earlier_partial_in_final_status(monkeypatch, tmp_path):
     states = iter([{"status": "observed"}, {"status": "partial"}, {"status": "observed"}])
     monkeypatch.setattr(

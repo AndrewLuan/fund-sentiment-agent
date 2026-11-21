@@ -3,13 +3,16 @@
 # 输入输出与副作用：仅对已登记影子场景创建期限退出；净值更新由既有刷新完成。
 # 主账户胜率独立；来源、时钟和公司行为覆盖分别保持未知。
 
+import json
 import sqlite3
 from contextlib import closing
 
+from . import main_strategy_order_identity as order_identity
 from . import shadow_advice_horizon_archive as archive
 from . import shadow_advice_horizon_batches as batches
 from . import shadow_advice_horizon_binding as bindings
 from . import shadow_advice_horizon_control_execution as control_exit
+from . import shadow_advice_horizon_coverage as coverage
 from . import shadow_advice_horizon_daily as daily
 from . import shadow_advice_horizon_delay as delays
 from . import shadow_advice_horizon_discovery as discovery
@@ -30,12 +33,13 @@ def _state(session, account, request_id):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         state = PaperStore._load(db, account)
         request = db.execute(
-            "SELECT order_id FROM requests WHERE account=? AND request=?", (account, request_id)
+            "SELECT payload, order_id FROM requests WHERE account=? AND request=?",
+            (account, request_id),
         ).fetchone()
     if not request:
         return state, None
-    rows = [order for order in state["orders"] if order["order_id"] == request[0]]
-    if len(rows) != 1:
+    rows = [order for order in state["orders"] if order["order_id"] == request[1]]
+    if len(rows) != 1 or not order_identity.request_matches_order(json.loads(request[0]), rows[0]):
         raise ValueError("shadow order request association unavailable")
     return state, rows[0]
 
@@ -110,6 +114,9 @@ def _advance_one(session, row, current):
         context["daily_freshness"] = freshness.assess_freshness(
             item, timeline, current, original, exit_order
         )
+        context["daily_coverage"] = coverage.assess_coverage(
+            item, timeline, current, original, exit_order, observed_at=session.clock()
+        )
         if exit_order is None:
             if schedule["would_be_delayed"]:
                 context["delay_observation"] = delays.record_delay(
@@ -182,6 +189,15 @@ def _advance_one(session, row, current):
     _, control_order = _state(session, control_id, f"control-exit:{binding_id}")
     context["daily_freshness"] = freshness.assess_freshness(
         item, timeline, current, original, None, control_order=control_order
+    )
+    context["daily_coverage"] = coverage.assess_coverage(
+        item,
+        timeline,
+        current,
+        original,
+        None,
+        observed_at=session.clock(),
+        control_order=control_order,
     )
     if control_order is None:
         if schedule["would_be_delayed"]:

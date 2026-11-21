@@ -8,6 +8,7 @@ from datetime import datetime, time, timedelta
 from time import perf_counter
 from zoneinfo import ZoneInfo
 
+import pytest
 from test_shadow_advice_horizon_binding import bound as bound
 from test_shadow_advice_horizon_execution import _ready
 from test_shadow_advice_horizon_protocol import configured as configured
@@ -29,6 +30,27 @@ def test_verified_refresh_is_reflected_in_daily_freshness(bound):
     item = next(row for row in result["items"] if row.get("binding_id") == saved["binding_id"])
     assert item["daily_supervision"]["status"] == "observed", item
     assert item["daily_freshness"]["status"] == "current", item
+    assert item["daily_coverage"]["scope"] == "dates_present_in_locally_verified_refresh_batch"
+    assert item["daily_coverage"]["daily_completion"] == "unknown"
+    assert any(row["status"] == "matched_value" for row in item["daily_coverage"]["dates"]), item
+
+
+def test_state_rejects_mismatched_request_payload(bound):
+    live, saved, _, _ = _ready(bound)
+    account = saved["event"]["identity"]["binding"]["scenario_id"]
+    with sqlite3.connect(live.root / "shadow.sqlite3") as db:
+        payload = json.loads(
+            db.execute(
+                "SELECT payload FROM requests WHERE account=? AND request=?", (account, account)
+            ).fetchone()[0]
+        )
+        payload["fund_code"] = "999999"
+        db.execute(
+            "UPDATE requests SET payload=? WHERE account=? AND request=?",
+            (json.dumps(payload), account, account),
+        )
+    with pytest.raises(ValueError, match="request association unavailable"):
+        daily._state(live, account, account)
 
 
 def test_paid_buy_has_verified_exit_day_snapshot(bound):

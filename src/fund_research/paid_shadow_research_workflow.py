@@ -58,6 +58,7 @@ def run_research_workflow(session, *, project_root):
         items = result.get("items", [])
         daily = [item["daily_supervision"] for item in items if "daily_supervision" in item]
         freshness = [item["daily_freshness"] for item in items if "daily_freshness" in item]
+        coverage = [item["daily_coverage"] for item in items if "daily_coverage" in item]
         if (
             any(item.get("status") == "unknown" for item in items)
             or any(
@@ -69,6 +70,10 @@ def run_research_workflow(session, *, project_root):
                 or view.get("status") not in {"current", "ended", "waiting"}
                 for view in freshness
             )
+            or any(
+                not isinstance(view, dict) or view.get("status") not in {"observed", "waiting"}
+                for view in coverage
+            )
         ):
             return {**result, "status": "partial"}
         if any(item.get("status") in {"waiting", "submitted"} for item in items) or any(
@@ -76,6 +81,8 @@ def run_research_workflow(session, *, project_root):
         ):
             return {**result, "status": "waiting"}
         if any(view.get("status") == "waiting" for view in freshness):
+            return {**result, "status": "waiting"}
+        if any(view.get("status") == "waiting" for view in coverage):
             return {**result, "status": "waiting"}
         return result
 
