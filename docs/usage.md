@@ -1474,7 +1474,7 @@ fund-research forward-shadow-paid-adoption-refresh BINDING_ID
 
 展示端读取 `data/forward/report.json` 中的预测目标日、生成时间、依据和模拟订单状态。已结清笔数与扣费后胜率读取 `forward-provisional-decision` 的 `decision.sample`。对外摘要标明目标日和模拟状态。
 
-- **Dot. 设备**适合显示一条定时摘要。读取保存报告后，把每只基金的模拟动作和结算进度写到已配置的 Text API 项。固定项按 Dot. App 中的时间刷新，循环项支持在线即时刷新。配置需要设备序列号、环境变量中的 `DOT_API_KEY` 和预设任务键。[Dot. Text API](https://dot.mindreset.tech/docs/service/open/text_api)
+- **ChatGPT Dot** 在自己的云端电脑运行。将预测和净值结算任务登记为该云端电脑上的日程，沿用北京时间 20:30、08:30 和 22:30。云端需可读取私有仓库，并使用持久化模拟账本。切换前先核对账本状态、依赖和云端行情访问，再按实际运行说明验收预测、结算和反馈；本机任务的执行位置由任务创建时的环境决定。[Dot 云端电脑](https://learn.chatgpt.com/docs/dots/computers-and-apps) · [Dot 日程管理](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot#scheduled-tasks)
 - **DeepSeek Harness** 适合按基金追问判断依据和订单进度。接入设计为本机只读 stdio MCP，读取保存报告并调用现有只读审计命令。Harness 的 `@deepseek-ai/dsh-mcp-client` 从指定工作目录启动该服务。项目的预测登记和模拟订单仍由现有工作流提交。启动 Harness 和模型对话需要单独配置运行环境。[DeepSeek Harness MCP 客户端](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)
 
 账户绑定包含执行代码指纹；相关代码变更后，旧绑定的动作执行复核返回 `unknown`。历史结算入口依据已保存的绑定和载体证明复核已有订单。
