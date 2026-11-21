@@ -995,7 +995,7 @@ PYTHONPATH=src .venv/bin/python autoresearch/classic-261028-2237/run_current_coh
 
 新建或恢复 `planned` 舆情申请前，`forward-apply` 在账本锁内复核预测方法、直接证据及所引用快照依赖；失败保留已有订单和应用记录。在有效周期窗口内重试已 `applied` 的记录时，入口恢复摘要和报告，原订单保持不变。该检查核对读取时的本地记录，外部不遵循账本锁的文件修改仍须通过备份和审计处理。
 
-开发主对话将实际运行委派给 `gpt-6.1-terra`、推理强度 `medium` 的 Codex 原生子会话；主对话只做开发、审查和离线测试。`forward-apply` 除检查基金、日期、截止与证据外，还要求舆情预测的行情 SHA256 等于该轮基线快照，防止不同输入混入同一轮账户对照。拒绝时不创建应用记录或模拟订单。
+实际运行交给用户的 Dot，在其云端电脑执行。开发主对话负责开发、审查和离线测试。`forward-apply` 核对基金、日期、截止、证据和行情 SHA256，舆情预测与同轮频率基线使用同一行情快照。校验通过后才创建应用记录和模拟订单。
 
 新增预测直接引用的证据若声明了非空 `related_funds`，该列表须包含预测基金；空列表表示关联尚未声明。舆情快照中的证据沿用相同检查。标签由调用者提供，具体原文、资产对象及关联依据仍需审阅；已登记预测按原身份保留，相同请求继续返回原记录。
 
@@ -1057,7 +1057,7 @@ uv run fund-research forward-trade-research --account frequency --account sentim
 
 研究入口在执行期间持有原目录句柄，并在取得账本锁后及读写前检查目录设备号与 inode，以检测目录身份变化；平台不支持打开目录句柄时该入口明确报错。文件锁协调遵守项目锁约定的进程；其他进程绕过该锁并同时替换目录时，文件锁不提供原子防替换保证。
 
-输出包含案例版本、输入和源码指纹、开发折结果及状态。`insufficient_data` 表示数据不足；`failed`、`partial` 和 `stale` 以非零退出码保留原因。命令追加案例与研究归档，不获取行情、不生成订单；开发分数用于候选研究，未来日期验证单独执行。实际运行按项目约定交给 Codex 原生子会话。
+输出包含案例版本、输入和源码指纹、开发折结果及状态。`insufficient_data` 表示数据不足。`failed`、`partial` 和 `stale` 以非零退出码保留原因。命令追加案例与研究归档，开发分数用于候选研究，未来日期验证单独执行。实际运行交给用户的 Dot。
 
 `forward-signal-supervision` 只读展示已冻结研究信号与指定模拟策略账户的批次关联。显式指定 `--account frequency` 或 `--account sentiment`；账户参数可重复。输出区分来源重叠、模型概率与策略使用状态，未买入、持有及待到账保持未知标签。
 
@@ -1180,7 +1180,7 @@ uv run fund-research forward-signal-supervision --account frequency --account se
 
 ### 管理人公告发现
 
-显式指定管理人、基金、页码、预算和输出目录，入口按页保存原始响应并报告解析状态。实际采集由 Codex 原生子会话执行，覆盖和份额适用性保持待核验。
+显式指定管理人、基金、页码、预算和输出目录，入口按页保存原始响应并报告解析状态。实际采集由 Dot 协调，覆盖和份额适用性保持待核验。
 
 ```bash
 uv run python -m fund_research.official_announcement_cli --site huaan --fund-code 022653 --page 1 --output-dir data/research/official-notices --max-pages 1 --total-seconds 30 --page-seconds 20 --max-bytes 1048576 --connect-timeout 5 --read-timeout 10 --user-agent 'Mozilla/5.0'
@@ -1373,7 +1373,7 @@ Python 函数 `versioned_nav_handoff.handoff_snapshots(ledger, sources, allowed_
 
 #### 逐基金登记舆情预测
 
-Codex 原生子会话可用三个命令操作已有前向周期、账本和 sentiment 模拟账户。三个请求均是显式 JSON；先用 `schema` 查看完整字段与约束：
+Dot 运行任务可用三个命令操作已有前向周期、账本和 sentiment 模拟账户。三个请求均使用显式 JSON。先用 `schema` 查看完整字段与约束。
 
 ```bash
 .venv/bin/fund-research schema forward-sentiment-input

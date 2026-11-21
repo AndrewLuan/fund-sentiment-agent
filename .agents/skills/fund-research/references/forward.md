@@ -1,8 +1,8 @@
 # 实际前向运行与模拟账户
 
-以下操作由实际运行子会话执行，使用 Codex 原生 `gpt-6.1-terra`、推理强度 `medium`。开发主对话只派发有明确范围的任务并审查返回结果，不直接执行下述真实取数、预测和模拟交易命令。运行后返回实际时间、使用的提交、记录路径、状态变化和异常；已有预测及订单身份须保留。
+以下操作由用户的 ChatGPT Dot 在其云端电脑协调执行。原先需要新开 Codex 子会话的运行交给 Dot，需要并行时使用 Dot 原生后台任务。回传实际时间、使用的提交、记录路径、状态变化和异常。已有预测及订单沿用原身份。
 
-用户已选择 FD003096、FD022653、FD023520；六位代码及产品身份见 `config/forward.json`。当前方案为三个独立模拟账户各 100,000 元，北京时间开放日 20:30 开始预测、20:45 截止；08:30 和 22:30 更新净值及结算。原生自动化状态以 Codex 应用中的实际任务为准，配置字段不启动任务。当前会话负责判断，不调用其他 LLM 或嵌套 Agent CLI。
+用户已选择 FD003096、FD022653、FD023520。产品身份见 `config/forward.json`。三个独立模拟账户各 100,000 元，北京时间开放日 20:30 开始预测、20:45 截止，08:30 和 22:30 更新净值及结算。以 Dot 的 Scheduled 页面核对任务、时间和云端执行位置。
 
 所有当前资料、预测、模拟订单写入 `data/forward`。原 `data/research` 历史研究不变，更不能将本次取得的 2026 年净值回填到旧研究。
 
@@ -34,7 +34,7 @@
 2. 用配置中的 `exchange_calendars` 日历检查今天是否为所有基金开放日。非开放日执行 `forward-refresh`，并按下方“净值更新与复盘”推进已有账户和场景；本轮只获取一次净值批次。日历超出范围或各基金日历不一致时报告错误，不猜测工作日。
 3. 在项目目录执行 `.venv/bin/fund-research forward-cycle`。它实际取得净值、保存快照、确认旧订单、结算旧预测、登记上涨频率基线，并按固定规则产生基线及买入持有模拟申请。缺失当天净值或超过截止时停止新预测；不回填、伪造观察时间或循环重试。`--bootstrap` 只用于已经完成的首次启动，以后不使用。
    周期生成后在实际截止前执行 `forward-shadow-horizon-step --live-config config/forward.json`，发现已登记的基线买卖建议并固定其期限绑定；卖出建议同时准备假设持有对照。读取每项返回的状态，保留未提交、缺配置和未知原因。
-4. 读取 `data/forward/cycle-latest.json`，固定其中的 base/target/deadline/snapshot。按[广域采集派发与汇合](../../../../docs/usage.md#广域采集派发与汇合)冻结 handoff 与多个开放范围的采集任务，留出逐基金冻结预测和模拟申请的时间。使用 Codex 原生 `gpt-6.1-terra`、`medium` 子会话并行收集；每个子会话在独立目录保存原件、调用参数及实际起止时间，协调子会话收到结果后立即串行登记 SearchRun、原件和任务结果。汇合时结合 `prediction_input_status`、汇合完成时间和逐条截止状态判断材料，保留失败、失联和迟到状态。新浪财经、知乎、bilibili 是起点，子会话依据发现扩展其他可读入口。保留重复、反对意见和旧日期；搜索摘要与可读正文分开，不将少数文章当作人群比例。
+4. 读取 `data/forward/cycle-latest.json`，固定其中的 base/target/deadline/snapshot。按[广域采集派发与汇合](../../../../docs/usage.md#广域采集派发与汇合)冻结 handoff 与多个开放范围的采集任务，留出逐基金冻结预测和模拟申请的时间。由 Dot 发起并行采集任务，每个任务在独立目录保存原件、调用参数及实际起止时间，协调者收到结果后串行登记 SearchRun、原件和任务结果。汇合时结合 `prediction_input_status`、汇合完成时间和逐条截止状态判断材料，保留失败、失联和迟到状态。新浪财经、知乎、bilibili 是起点，采集任务可扩展其他可读入口。保留重复、反对意见和旧日期，分别记录搜索摘要与可读正文。
 5. 把实际工具返回及时存入 `data/forward/research/日期/`。每次调用保存 `started_at`、`completed_at`、`parameters` 和 `result`，协调者用 `prepare-web-capture --request-only` 生成 SearchRun 请求，通过 `--data-dir data/forward/ledger search-run` 登记，再用 `forward-handoff-capture` 关联与 `raw_response` 完全一致的 UTF-8 原文；任务结果的 `capture_ids` 引用这些 SearchRun ID。正文用 `--data-dir data/forward/ledger prepare-web-evidence` 生成草稿，再用 `evidence` 登记实际证据并取得逐基金引用的 evidence ID。所有通用账本命令显式加 `--data-dir data/forward/ledger`。SearchRun 写入后若返回丢失，按原始时间、参数和原文查询已有记录，歧义时报告；每次 SearchRun 生成新 ID。先用 `--help` 核对具体参数；未知发布时间留空。
 6. 依据已冻结的舆情方法逐基金判断。当前 `codex_context_bounded_adjustment` 方法同时登记 `config/forward-sentiment-method.md`、`config/context-adjustment-policy.json` 和 `src/fund_research/context_adjustment.py` 全文；旧方法记录继续留存，新预测引用这次完整登记的身份。每条填写 `context_adjustment.baseline_prediction_id/delta/support`，基线 ID 取第 4 步周期的同基金频率预测。方向支持不足时填 `support="insufficient"`、`delta=0`；最终概率复用 `adjusted_probability` 的策略截断，理由说明原文与调整依据。登记方法及证据后，准备输入请求，先执行 `.venv/bin/fund-research forward-collection-preflight DISPATCH_ID input.json --live-config config/forward.json`，检查逐条来源与截止；直接资料显式声明。再按[逐基金登记说明](../../../../docs/usage.md#逐基金登记舆情预测)依次执行 `forward-sentiment-input`、`forward-sentiment-intent` 和 `forward-sentiment-predict`。先选定带时区的信息截止时间，留足完成输入与意图冻结的时间；实际时钟到达该时间后登记预测，并留足申请时间。请求引用本轮周期 ID、行情快照 SHA256、目标及基础日期、deadline 和实际证据，mode=forward。材料或时间不足时记录缺失；已登记预测及同轮成功部分保留。
    对已完成的输入包执行 `.venv/bin/fund-research forward-collection-input-audit DISPATCH_ID BUNDLE_ID --live-config config/forward.json`，记录逐条证据与采集的关联；直接资料使用显式 `--direct-evidence`。如果已有暂定模型，运行 `.venv/bin/fund-research forward-provisional-models --live-config config/forward.json`，选取在本轮信息截止前已登记且状态为 `available` 的最新模型；用本基金的模型 ID、意图 ID 和预测 ID 调用 `.venv/bin/fund-research forward-provisional-profit-signal` 保存独立收益信号。信号不改变当轮净值涨跌预测；模型缺失、时序不符或时间不足时记录状态并继续处理已完成的其他基金。
