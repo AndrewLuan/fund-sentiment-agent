@@ -261,6 +261,13 @@ def horizon_rows(items):
     """按场景呈现最新已核验价格观察和已归档的模拟到账结果。"""
     rows = []
     for item in items:
+        coverage = item.get("daily_coverage")
+        coverage = coverage if isinstance(coverage, dict) else {}
+        coverage_text = {
+            "observed": "批次内日期已核对",
+            "waiting": "批次内日期待处理",
+            "unknown": "批次内日期待核验",
+        }.get(coverage.get("status"), "未评估")
         freshness = item.get("daily_freshness")
         freshness = freshness if isinstance(freshness, dict) else {}
         freshness_state = freshness.get("status")
@@ -350,6 +357,7 @@ def horizon_rows(items):
                 }.get(status, status or "未知"),
                 "观察净值日": str(latest.get("valuation_date") or "待观察"),
                 "净值进度": freshness_text,
+                "逐日覆盖": coverage_text,
                 "观察时间": beijing(latest.get("captured_at")),
                 "最新观察": "待核验"
                 if newest and newest != latest
@@ -802,6 +810,9 @@ def render(path):
         if rows:
             st.dataframe(horizon_summary_rows(rows), hide_index=True, width="stretch")
             with st.expander("查看影子场景核验明细"):
+                st.caption(
+                    "逐日覆盖基于最新批次实际包含的日期；批次以外的覆盖和每日及时完成情况待核验。"
+                )
                 st.dataframe(rows, hide_index=True, width="stretch")
         else:
             st.caption("暂无影子建议退出记录。")

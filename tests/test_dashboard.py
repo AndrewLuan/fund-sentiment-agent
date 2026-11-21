@@ -113,6 +113,7 @@ def test_shadow_horizon_shows_verified_daily_and_paid_results(monkeypatch, tmp_p
                 "scenario_id": "shadow-buy",
                 "status": "observed",
                 "daily_freshness": {"status": "current", "reason": None},
+                "daily_coverage": {"status": "observed"},
                 "daily_supervision": {
                     "observations": [
                         {
@@ -154,6 +155,7 @@ def test_shadow_horizon_shows_verified_daily_and_paid_results(monkeypatch, tmp_p
                 "scenario_id": "pending",
                 "status": "waiting",
                 "daily_freshness": {"status": "waiting", "reason": "latest_nav_snapshot_missing"},
+                "daily_coverage": {"status": "waiting"},
                 "reason": "exit_payment_pending",
             },
             {
@@ -163,6 +165,7 @@ def test_shadow_horizon_shows_verified_daily_and_paid_results(monkeypatch, tmp_p
                 "status": "unknown",
                 "reason": "binding_unavailable",
                 "daily_freshness": {"status": "unknown", "reason": "daily_source_unavailable"},
+                "daily_coverage": {"status": "unknown"},
             },
             {
                 "fund_code": "022653",
@@ -218,6 +221,13 @@ def test_shadow_horizon_shows_verified_daily_and_paid_results(monkeypatch, tmp_p
     assert table.loc[1, "来源"] == "新主策略"
     assert table.loc[2, "等待原因"] == "退出款待到账"
     assert table.loc[0, "场景"] == "shadow-buy"
+    assert table["逐日覆盖"].tolist() == [
+        "批次内日期已核对",
+        "未评估",
+        "批次内日期待处理",
+        "批次内日期待核验",
+        "未评估",
+    ]
     assert any("查看影子场景核验明细" in item.label for item in app.expander)
     assert json.loads(sidecar.read_text()) == report
 
