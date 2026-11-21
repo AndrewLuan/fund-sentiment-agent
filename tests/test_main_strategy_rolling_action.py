@@ -1,4 +1,8 @@
-"""使用合成证明替身测试滚动选择和基线回退，不访问网络或真实账户。"""
+"""用临时账本和合成信号验证主模拟账户的滚动动作。
+
+覆盖评价计划选择、基线回退和冻结时序。清除进程内回执后，读回入口仍按原冻结时间
+核验缺信号的动作；测试使用隔离合成记录并拦截网络连接。
+"""
 
 import socket
 from datetime import date, datetime, timedelta, timezone
@@ -401,7 +405,8 @@ def test_legacy_frozen_advice_blocks_new_rolling_action(scenario, monkeypatch):
     assert not scenario.ledger._read(rolling._EVENTS)
 
 
-def test_later_signal_does_not_rewrite_frozen_baseline(scenario):
+@pytest.mark.parametrize("restart", [False, True])
+def test_later_signal_does_not_rewrite_frozen_baseline(scenario, restart):
     add_plan(scenario, "event", "a" * 64, scenario.now - timedelta(hours=1))
     frozen = rolling.freeze_rolling_action(
         scenario.session, plan_id="plan", intent_id="intent", prediction_id="prediction"
@@ -412,6 +417,8 @@ def test_later_signal_does_not_rewrite_frozen_baseline(scenario):
     later["opportunity"]["recorded_at"] = (scenario.now + timedelta(minutes=1)).isoformat()
     scenario.reports.append(later)
     scenario.session.clock = lambda: scenario.now + timedelta(minutes=2)
+    if restart:
+        rolling._COMPLETED.clear()
     verified = rolling.revalidate_frozen_rolling_action(
         scenario.session, frozen["event"]["record_id"]
     )
@@ -419,7 +426,8 @@ def test_later_signal_does_not_rewrite_frozen_baseline(scenario):
     assert verified["event"]["identity"]["action"]["action"] == "buy"
 
 
-def test_preexisting_signal_cannot_be_omitted_from_frozen_baseline(scenario):
+@pytest.mark.parametrize("restart", [False, True])
+def test_preexisting_signal_cannot_be_omitted_from_frozen_baseline(scenario, restart):
     add_plan(scenario, "event", "a" * 64, scenario.now - timedelta(hours=1))
     frozen = rolling.freeze_rolling_action(
         scenario.session, plan_id="plan", intent_id="intent", prediction_id="prediction"
@@ -428,8 +436,11 @@ def test_preexisting_signal_cannot_be_omitted_from_frozen_baseline(scenario):
     prior = signal_report("a" * 64, probability=0.2)
     prior["opportunity"]["recorded_at"] = (scenario.now - timedelta(minutes=1)).isoformat()
     scenario.reports.append(prior)
+    if restart:
+        rolling._COMPLETED.clear()
     verified = rolling.revalidate_frozen_rolling_action(
         scenario.session, frozen["event"]["record_id"]
     )
     assert verified["status"] == "unknown"
-    assert "preexisting signal" in verified["detail"]
+    if not restart:
+        assert "preexisting signal" in verified["detail"]

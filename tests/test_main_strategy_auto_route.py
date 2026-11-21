@@ -1,4 +1,8 @@
-"""使用实际合成预测结构验证主策略自动分支和舆情回退。"""
+"""验证模拟主策略的预测选路、冻结动作恢复和执行结果交接。
+
+复用临时 Ledger、PaperStore 和 V3 资格替身。新机会校验实际预测方法，
+已有动作沿用原计划及订单身份，资格变化时保留待处理状态。
+"""
 
 import json
 from datetime import timedelta
@@ -211,20 +215,13 @@ def test_matching_adjusted_forecast_executes_v3_with_real_prediction_proof(tmp_p
 def test_selected_matching_plan_applies_and_retries_one_order(configured, monkeypatch):
     scenario, action_id = configured
     scenario.spec.carrier_protocol_id = "a" * 64
-    event = {
-        "record_id": "plan",
-        "identity": {"plan": {}, "account": {"policy": {"rules": {"001": {}}}}},
-    }
     monkeypatch.setattr(plans, "_LEGACY_INTERLOCK_READY", True)
-    monkeypatch.setattr(plans, "_records", lambda *_: ({"event": event}, {}, {"event": {}}))
-    monkeypatch.setattr(
-        route.forecasts, "_prediction_rows", lambda *_: {"prediction": scenario.forecast}
-    )
-    monkeypatch.setattr(
-        route.forecasts,
-        "_persistence_observations",
-        lambda *_: {"prediction": {"intent_id": "intent"}},
-    )
+
+    def unexpected_reselection(*_args, **_kwargs):
+        pytest.fail("recovery must use the original frozen action")
+
+    monkeypatch.setattr(route, "_select_new", unexpected_reselection)
+    monkeypatch.setattr(route.rolling, "freeze_rolling_action", unexpected_reselection)
     qualification = {"record_id": "eligibility", "identity": {"plan_id": "plan"}}
     monkeypatch.setattr(
         route.eligibility, "_records", lambda *_: ({"event": qualification}, {}, {"event": {}})
@@ -234,16 +231,46 @@ def test_selected_matching_plan_applies_and_retries_one_order(configured, monkey
             scenario.session,
             target_date="2026-11-04",
             fund_code="001",
-            sentiment_method_id=scenario.forecast.method_id,
+            sentiment_method_id="changed-method",
         )
         assert selected["route"] == "future_strategy", selected
+        assert selected["reason"] == "resume_frozen_action"
+        assert selected["action_id"] == action_id
         assert selected["intent_id"] == "intent"
+        assert selected["prediction_id"] == "prediction"
         first = route.apply_selected(scenario.session, selected)
         assert first["execution"]["status"] == "recorded", first
         second = route.apply_selected(scenario.session, selected)
     assert second["execution"]["status"] == "recorded"
     assert first["action"]["event"]["record_id"] == action_id
     assert first["execution"]["receipt"] == second["execution"]["receipt"]
+
+
+def test_unverified_frozen_action_qualification_stays_pending(configured, monkeypatch):
+    scenario, action_id = configured
+    scenario.spec.carrier_protocol_id = "a" * 64
+    monkeypatch.setattr(plans, "_LEGACY_INTERLOCK_READY", True)
+    qualification = {"record_id": "eligibility", "identity": {"plan_id": "plan"}}
+    monkeypatch.setattr(
+        route.eligibility, "_records", lambda *_: ({"event": qualification}, {}, {"event": {}})
+    )
+    monkeypatch.setattr(
+        route.eligibility, "read_main_strategy_eligibility", lambda *_: {"status": "unknown"}
+    )
+    with scenario.session.lock:
+        selected = route.select_route(
+            scenario.session,
+            target_date="2026-11-04",
+            fund_code="001",
+            sentiment_method_id="changed-method",
+        )
+        result = route.apply_selected(scenario.session, selected)
+    assert result == {
+        "route": "future_pending",
+        "reason": "main_strategy_qualification_unverified",
+        "action_id": action_id,
+    }
+    assert scenario.session.paper.report("sentiment", [])["orders"] == []
 
 
 def test_auto_recovery_reads_existing_order_even_if_new_strategy_disabled(configured, monkeypatch):

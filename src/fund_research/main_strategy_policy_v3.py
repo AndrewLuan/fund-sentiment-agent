@@ -1,5 +1,6 @@
 # 功能概述：为未来主模拟账户定义绑定实际执行实现的事前计划。
-# 主要职责：固定候选策略、最低申购额、账户、规则、评价器和真实执行器身份。
+# 主要职责：登记、读回及事务内复核候选策略、账户、规则和最低申购额；
+# implementation_identity 固定评价、动作选择、冻结动作恢复和订单执行的源码及函数身份。
 # 代码库关系：复用主计划 v1/v2、PaperStore 锁序和本地事件证明；旧记录保持原样。
 # 输入输出与副作用：当前实现和旧入口互斥尚未完成，登记入口保持 waiting 且不写事件；
 # 时间、证据与运行时一致性为本机声明，不授权真实资金交易。
@@ -153,6 +154,7 @@ def implementation_identity():
     for name in (
         "_eligible_plan",
         "_signal",
+        "_inspection_signal",
         "_records",
         "freeze_rolling_action",
         "read_frozen_rolling_action",
@@ -199,7 +201,10 @@ def implementation_identity():
     for module_name, function_names in {
         "main_strategy_auto_route": (
             "select_route",
+            "_select_frozen",
             "_select_new",
+            "_qualification",
+            "_qualified_selection",
             "apply_selected",
             "refresh_local_report",
         ),

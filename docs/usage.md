@@ -1468,6 +1468,8 @@ fund-research forward-shadow-paid-adoption-refresh BINDING_ID
 
 主账户协作写入通过 `forward-apply`、`forward-missing-decision` 和 `forward-missing-apply` 使用共享周期锁与互斥检查。直接 Python 会话和 `PaperStore` 写入的跨入口互斥状态为未知；V3 门禁保持现状。离线合成测试覆盖目标日占位或已冻结动作出现时，这些 CLI 保留账户原状态。
 
+`forward-apply` 发现同基金、同目标日的 V3 冻结动作时，沿用该动作、原计划及原预测。资格或动作证明待核验时返回 `future_pending` 和已知的动作 ID。因当时缺少模型信号而冻结的基线动作，在进程重启后仍以原冻结时间核对信号登记。
+
 账户绑定包含执行代码指纹；相关代码变更后，旧绑定的动作执行复核返回 `unknown`。历史结算入口依据已保存的绑定和载体证明复核已有订单。
 
 `advance` 使用指定绑定扫描当前截止前的预测，并逐基金执行已验证的匹配信号或基线回退。相同基金和目标日出现多个预测时，该项标为冲突；缺少已选方向信号时保持等待。结果逐项包含执行或等待状态。`forward-shadow-paid-research-cycle` 在登记信号后发现并推进已绑定的当前账户，再使用最近一次已验证净值批次结算已登记账户；逐账户保存返回状态。现有日程的启用状态保持原样。

@@ -1,7 +1,9 @@
 # 功能概述：根据本机预测与事前规则研究未来主账户动作。
-# 主要职责：选择截止前的滚动模型评价计划，信号缺失时回退 NAV 基线。
-# 代码库关系：复用 V3 主计划、预测证明、评价信号和 paired_action_rules。
-# 输入输出与副作用：只读已登记记录，不登记动作或订单，也不授权执行。
+# 主要职责：inspect_rolling_action 选择滚动评价计划并计算 NAV 或模型动作；
+# freeze_rolling_action 记录动作和写后证明。读回与执行前重验复用同一计划、预测及信号证明。
+# 代码库关系：由主策略选路与执行器调用，使用 V3 计划、评价信号及 paired_action_rules。
+# 输入输出与副作用：恢复缺信号的已冻结动作时，按原冻结时间检查当时已登记的机会。
+# 只登记模拟建议证明；订单由账户执行器提交。
 
 import math
 import os
@@ -137,7 +139,22 @@ def _signal(session, evaluation_id, intent_id, prediction_id, forecast, now):
     return q, "signal_available", signal_id, report
 
 
-def inspect_rolling_action(session, *, plan_id, intent_id, prediction_id):
+def _inspection_signal(session, evaluation_id, intent_id, prediction_id, forecast, now, frozen_at):
+    if frozen_at is None:
+        return _signal(session, evaluation_id, intent_id, prediction_id, forecast, now)
+    for report in signals.read_evaluation_signals(session):
+        opportunity = report["opportunity"]
+        identity = opportunity["identity"]
+        if (
+            identity["intent_id"] == intent_id
+            and identity["prediction_id"] == prediction_id
+            and _instant(opportunity["recorded_at"]) <= frozen_at
+        ):
+            raise ValueError("preexisting signal omitted from action")
+    return None, "signal_not_generated", None, None
+
+
+def inspect_rolling_action(session, *, plan_id, intent_id, prediction_id, frozen_at=None):
     """按已登记预测和计划产生只读建议；实际动作由后续入口冻结。"""
     try:
         with session.lock, session.ledger.lock, directories._pinned_root(session.ledger) as check:
@@ -188,8 +205,8 @@ def inspect_rolling_action(session, *, plan_id, intent_id, prediction_id):
                     reason = "evaluation_plan_unavailable"
                 else:
                     selected, binding = selection
-                    q, reason, signal_id, signal_report = _signal(
-                        session, selected, intent_id, prediction_id, forecast, now
+                    q, reason, signal_id, signal_report = _inspection_signal(
+                        session, selected, intent_id, prediction_id, forecast, now, frozen_at
                     )
             action = baseline
             if q is not None:
@@ -216,8 +233,8 @@ def inspect_rolling_action(session, *, plan_id, intent_id, prediction_id):
                     (selected, binding) if selected is not None else None
                 ):
                     raise ValueError("evaluation selection changed during action inspection")
-                if selected is not None and _signal(
-                    session, selected, intent_id, prediction_id, forecast, now
+                if selected is not None and _inspection_signal(
+                    session, selected, intent_id, prediction_id, forecast, now, frozen_at
                 ) != (q, "signal_available" if q is not None else reason, signal_id, signal_report):
                     raise ValueError("signal changed during action inspection")
             end = _instant(session.clock())
@@ -339,6 +356,9 @@ def read_frozen_rolling_action(session, action_id):
                     plan_id=action["plan_id"],
                     intent_id=action["intent_id"],
                     prediction_id=action["prediction_id"],
+                    frozen_at=_instant(event["recorded_at"])
+                    if action["reason"] == "signal_not_generated"
+                    else None,
                 )
                 reviewed_at = _instant(session.clock())
                 if (

@@ -1,7 +1,8 @@
 # 功能概述：按本机已登记的 V3 策略、资格和逐基金预测选择模拟交易分支。
-# 主要职责：验证预测方法契约，关联实际意图；不可用时返回原舆情分支及原因。
-# 代码库关系：复用现有计划、资格、预测和动作入口；调用方持共享周期锁。
-# 输入输出与副作用：选择过程只读取本机记录；订单由对应已有事务入口提交。
+# 主要职责：select_route 为新机会验证预测方法，恢复时沿用已冻结动作及其计划。
+# apply_selected 复核资格后提交指定动作；refresh_local_report 更新本地账户报告。
+# 代码库关系：供 forward-apply 调用，复用计划、资格、预测及模拟账户事务。
+# 输入输出与副作用：调用方持共享周期锁；冻结动作待核验时保留其身份和待处理状态。
 
 import sqlite3
 
@@ -21,6 +22,7 @@ def _legacy(reason):
 
 def select_route(session, *, target_date, fund_code, sentiment_method_id):
     """优先恢复已冻结动作；保持实际预测身份并防止旧分支重复申请。"""
+    action_id = None
     try:
         with session.ledger.lock, directories._pinned_root(session.ledger) as check:
             locks.require_session_locks(session)
@@ -44,20 +46,7 @@ def select_route(session, *, target_date, fund_code, sentiment_method_id):
                         "action_id": action_id,
                         "execution": existing,
                     }
-                selected = _select_new(
-                    session,
-                    target_date=target_date,
-                    fund_code=fund_code,
-                    sentiment_method_id=sentiment_method_id,
-                )
-                if selected["route"] == "future_strategy":
-                    return selected
-                return {
-                    "route": "future_pending",
-                    "reason": "frozen_action_requires_recovery",
-                    "action_id": action_id,
-                    "detail": selected["reason"],
-                }
+                return _select_frozen(session, matches[0], check)
             return _select_new(
                 session,
                 target_date=target_date,
@@ -77,7 +66,60 @@ def select_route(session, *, target_date, fund_code, sentiment_method_id):
             "route": "future_pending",
             "reason": "action_discovery_unavailable",
             "detail": f"{type(exc).__name__}: {exc}",
+            **({"action_id": action_id} if action_id is not None else {}),
         }
+
+
+def _select_frozen(session, event, check):
+    """为既有动作查找原计划的资格，保留已登记的动作时序。"""
+    action_id = event["record_id"]
+    pending = {
+        "route": "future_pending",
+        "reason": "frozen_action_requires_recovery",
+        "action_id": action_id,
+    }
+    if not plans._LEGACY_INTERLOCK_READY:
+        return {**pending, "detail": "legacy_interlock_not_integrated"}
+    action = event["identity"]["action"]
+    now = _instant(session.clock())
+    if now >= _instant(action["deadline"]):
+        return {**pending, "detail": "frozen_action_deadline_passed"}
+    plan_id = action["plan_id"]
+    plan = plans.read_main_strategy_plan(session, plan_id)
+    if plan.get("status") != "waiting" or not isinstance(plan.get("event"), dict):
+        return {**pending, "detail": "frozen_action_plan_unavailable"}
+    spec = plans._parse(plan["event"]["identity"]["plan"])
+    qualification = _qualification(session, plan_id, now)
+    if qualification is None:
+        return {**pending, "detail": "main_strategy_qualification_unavailable"}
+    check()
+    return {
+        **_qualified_selection(session, spec, plan_id, qualification),
+        "reason": "resume_frozen_action",
+        "action_id": action_id,
+        "intent_id": action["intent_id"],
+        "prediction_id": action["prediction_id"],
+    }
+
+
+def _qualification(session, plan_id, now):
+    events, _, completed = eligibility._records(session, now)
+    matches = [
+        item
+        for key, item in events.items()
+        if item["identity"].get("plan_id") == plan_id and key in completed
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _qualified_selection(session, spec, plan_id, qualification):
+    path = session.root / "provisional-paired" / f"{spec.carrier_protocol_id}.sqlite3"
+    return {
+        "route": "future_strategy",
+        "plan_id": plan_id,
+        "eligibility_id": qualification["record_id"],
+        "paired_path": str(path),
+    }
 
 
 def _select_new(session, *, target_date, fund_code, sentiment_method_id):
@@ -133,26 +175,15 @@ def _select_new(session, *, target_date, fund_code, sentiment_method_id):
             ):
                 return _legacy("sentiment_prediction_unverified")
             plan_id = event["record_id"]
-            qualified, _, completed = eligibility._records(session, now)
-            matches = [
-                item
-                for key, item in qualified.items()
-                if item["identity"].get("plan_id") == plan_id and key in completed
-            ]
-            if len(matches) != 1:
+            qualification = _qualification(session, plan_id, now)
+            if qualification is None:
                 return _legacy("main_strategy_qualification_unavailable")
-            selected = matches[0]
-            carrier_id = spec.carrier_protocol_id
-            path = session.root / "provisional-paired" / f"{carrier_id}.sqlite3"
             check()
             return {
-                "route": "future_strategy",
+                **_qualified_selection(session, spec, plan_id, qualification),
                 "reason": "eligible_plan_and_matching_prediction",
-                "plan_id": plan_id,
-                "eligibility_id": selected["record_id"],
                 "intent_id": observed["intent_id"],
                 "prediction_id": prediction.prediction_id,
-                "paired_path": str(path),
             }
     except (
         OSError,
@@ -173,6 +204,7 @@ def apply_selected(session, selection):
     """资格复核通过后冻结并应用单基金；遇到不完整动作时保留其身份。"""
     if selection.get("route") != "future_strategy":
         return selection
+    action_id = selection.get("action_id")
     result = eligibility.read_main_strategy_eligibility(
         session, selection["paired_path"], selection["eligibility_id"]
     )
@@ -180,18 +212,31 @@ def apply_selected(session, selection):
         result.get("status") != "eligible"
         or result["event"]["identity"]["plan_id"] != selection["plan_id"]
     ):
+        if action_id is not None:
+            return {
+                "route": "future_pending",
+                "reason": "main_strategy_qualification_unverified",
+                "action_id": action_id,
+            }
         return _legacy("main_strategy_qualification_unverified")
-    action = rolling.freeze_rolling_action(
-        session,
-        plan_id=selection["plan_id"],
-        intent_id=selection["intent_id"],
-        prediction_id=selection["prediction_id"],
+    action = (
+        rolling.read_frozen_rolling_action(session, action_id)
+        if action_id is not None
+        else rolling.freeze_rolling_action(
+            session,
+            plan_id=selection["plan_id"],
+            intent_id=selection["intent_id"],
+            prediction_id=selection["prediction_id"],
+        )
     )
-    if action.get("status") != "recorded":
+    if action.get("status") != "recorded" or (
+        action_id is not None and action["event"]["record_id"] != action_id
+    ):
         return {
-            "route": "future_strategy",
+            "route": "future_pending" if action_id is not None else "future_strategy",
             "reason": "rolling_action_unavailable",
             "action": action,
+            **({"action_id": action_id} if action_id is not None else {}),
         }
     applied = executor.apply_future_strategy(
         session,
