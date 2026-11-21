@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import main_strategy_order_identity as order_identity
 
-MAIN_STRATEGY_GUARD_READY = False
+MAIN_STRATEGY_GUARD_READY = True
 
 _TABLE = "main_strategy_atomic_claims_v1"
 _DDL = (

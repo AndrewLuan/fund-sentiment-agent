@@ -1,6 +1,7 @@
 # 功能概述：按本机已登记的 V3 策略、资格和逐基金预测选择模拟交易分支。
 # 主要职责：select_route 为新机会验证预测方法，恢复时沿用已冻结动作及其计划。
 # apply_selected 复核资格后提交指定动作；refresh_local_report 更新本地账户报告。
+# freeze_qualified_action 为手动入口核对同一份资格，再登记模拟动作。
 # 代码库关系：供 forward-apply 调用，复用计划、资格、预测及模拟账户事务。
 # 输入输出与副作用：调用方持共享周期锁；冻结动作待核验时保留其身份和待处理状态。
 
@@ -120,6 +121,31 @@ def _qualified_selection(session, spec, plan_id, qualification):
         "eligibility_id": qualification["record_id"],
         "paired_path": str(path),
     }
+
+
+def freeze_qualified_action(session, *, plan_id, intent_id, prediction_id, paired_path=None):
+    """手动冻结与自动执行使用相同的独立配对资格。"""
+    waiting = {"status": "waiting", "reason": "main_strategy_qualification_unverified"}
+    with session.lock, session.ledger.lock:
+        if not plans._LEGACY_INTERLOCK_READY:
+            return {**waiting, "reason": "legacy_interlock_not_integrated"}
+        qualification = _qualification(session, plan_id, _instant(session.clock()))
+        if qualification is None:
+            return waiting
+        if paired_path is None:
+            plan = plans.read_main_strategy_plan(session, plan_id)
+            if plan.get("status") != "waiting" or not isinstance(plan.get("event"), dict):
+                return waiting
+            spec = plans._parse(plan["event"]["identity"]["plan"])
+            paired_path = _qualified_selection(session, spec, plan_id, qualification)["paired_path"]
+        result = eligibility.read_main_strategy_eligibility(
+            session, paired_path, qualification["record_id"]
+        )
+        if result.get("status") != "eligible" or result["event"]["identity"]["plan_id"] != plan_id:
+            return waiting
+        return rolling.freeze_rolling_action(
+            session, plan_id=plan_id, intent_id=intent_id, prediction_id=prediction_id
+        )
 
 
 def _select_new(session, *, target_date, fund_code, sentiment_method_id):

@@ -112,6 +112,36 @@ def test_missing_v3_qualification_uses_legacy_branch(monkeypatch):
     }
 
 
+def test_manual_freeze_requires_completed_qualification(configured, monkeypatch):
+    scenario, action_id = configured
+    session = scenario.session
+    original = session.ledger._read(route.rolling._EVENTS)
+    monkeypatch.setattr(route.eligibility, "_records", lambda *_: ({}, {}, {}))
+    result = route.freeze_qualified_action(
+        session, plan_id="plan", intent_id="other-intent", prediction_id="other-prediction"
+    )
+    assert result == {"status": "waiting", "reason": "main_strategy_qualification_unverified"}
+    assert [event["record_id"] for event in original] == [action_id]
+    assert session.ledger._read(route.rolling._EVENTS) == original
+
+
+def test_manual_freeze_uses_qualified_original_action(configured, monkeypatch):
+    scenario, action_id = configured
+    qualification = {"record_id": "eligibility", "identity": {"plan_id": "plan"}}
+    monkeypatch.setattr(
+        route.eligibility, "_records", lambda *_: ({"event": qualification}, {}, {"event": {}})
+    )
+    result = route.freeze_qualified_action(
+        scenario.session,
+        plan_id="plan",
+        intent_id="intent",
+        prediction_id="prediction",
+        paired_path="synthetic",
+    )
+    assert result["status"] == "recorded"
+    assert result["event"]["record_id"] == action_id
+
+
 def test_matching_adjusted_forecast_executes_v3_with_real_prediction_proof(tmp_path, monkeypatch):
     """预测、账户和申请走实际结构；计划及资格由隔离合成替身提供。"""
     from fund_research import main_strategy_atomic_executor as executor

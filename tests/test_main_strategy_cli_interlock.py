@@ -1,4 +1,8 @@
-"""隔离模拟验证旧 CLI 与未来主策略的共同周期锁。"""
+"""用临时模拟账户验证主策略与舆情入口的共同周期锁。
+
+先固定占位或逐基金动作，再经 CLI 和会话接口验证互斥、原订单结算及其它基金申请。
+并发测试用事件确认竞争方已取得周期锁后检查第二个入口。
+"""
 
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -8,6 +12,7 @@ from threading import Event
 
 import pytest
 from filelock import FileLock, Timeout
+from test_live import rig as rig
 from test_main_strategy_atomic_executor import legacy_intent
 from test_sentiment_missing_decision import missing_rig as missing_rig
 from typer.testing import CliRunner
@@ -17,6 +22,7 @@ from fund_research import main_strategy_atomic_guard as guard
 from fund_research import main_strategy_cli_interlock as interlock
 from fund_research import main_strategy_rolling_action as rolling
 from fund_research import sentiment_missing_decision as missing
+from fund_research.models import EvidenceInput, Forecast, ForecastInput
 from fund_research.paper import PaperStore
 
 pytest_plugins = ("test_main_strategy_atomic_executor",)
@@ -132,6 +138,8 @@ def test_missing_apply_cli_checks_claim_before_new_order(missing_rig, monkeypatc
     with closing(live.paper._connect()) as db:
         state = live.paper._load(db, "sentiment")
     assert state.get("advices", []) == [] and state["orders"] == []
+    with pytest.raises(ValueError, match="future strategy claim blocks legacy write"):
+        interlock.apply_missing_under_interlock(live, decision["event"]["record_id"])
 
 
 def test_missing_decision_cli_checks_claim_before_freeze(missing_rig, monkeypatch, tmp_path):
@@ -163,6 +171,9 @@ def test_missing_decision_cli_checks_claim_before_freeze(missing_rig, monkeypatc
     result = CliRunner().invoke(cli.app, ["forward-missing-decision", str(request)])
     assert result.exit_code != 0
     assert "future strategy claim blocks legacy write" in result.output
+    assert live.ledger._read(missing._EVENTS) == []
+    with pytest.raises(ValueError, match="future strategy claim blocks legacy write"):
+        interlock.freeze_missing_under_interlock(live, **ids)
     assert live.ledger._read(missing._EVENTS) == []
 
 
@@ -250,6 +261,43 @@ def test_absent_v3_action_keeps_legacy_route_open(configured, monkeypatch):
         interlock.require_legacy_cli_clear(
             scenario.session, target_date="2026-11-04", fund_codes=["001"]
         )
+
+
+def test_live_session_checks_frozen_action_before_writing_advice(rig, monkeypatch):
+    from live_proof_fixtures import add_proven_forecast
+
+    live, clock, _ = rig
+    live.cycle()
+    cycle = json.loads((live.root / "cycle-latest.json").read_bytes())
+    evidence = live.ledger.add_evidence(
+        EvidenceInput(
+            url="https://example.org/fixture",
+            content="fixture",
+            query="fixture",
+            observed_at=clock[0],
+            related_funds=list(live.funds),
+        )
+    )
+    method = live.ledger.add_method(name="synthetic", hypothesis="fixture", files={"x": "x"})
+    for raw in live.ledger.records("predictions"):
+        baseline = Forecast.model_validate(raw)
+        request = baseline.model_dump(include=set(ForecastInput.model_fields))
+        request.update(
+            method_id=method.method_id,
+            evidence_ids=[evidence.evidence_id],
+            p_up=0.8,
+            information_cutoff=clock[0],
+            rationale="synthetic",
+        )
+        add_proven_forecast(live, clock, cycle, request)
+    frozen = {"identity": {"fund_code": "000001", "target_date": cycle["target_nav_date"]}}
+    monkeypatch.setattr(rolling, "_records", lambda *_: ({"event": frozen}, {}, {}))
+    with pytest.raises(ValueError, match="frozen future action"):
+        live.apply_sentiment(method.method_id, "000001")
+    assert not (live.root / "applications" / f"{cycle['target_nav_date']}.json").exists()
+    assert live.paper.report("sentiment", [])["orders"] == []
+    live.apply_sentiment(method.method_id, "000002")
+    assert [row["fund_code"] for row in live.paper.report("sentiment", [])["orders"]] == ["000002"]
 
 
 @pytest.mark.parametrize("state", ["pending", "active", "uncertain"])

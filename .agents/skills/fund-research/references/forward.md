@@ -120,7 +120,7 @@
 
 V3 计划和资格使用事前登记的配对比较及严格门槛。运行 `forward-main-strategy-v3-register REQUEST.json` 登记计划，使用 `forward-main-strategy-v3-plan PLAN_ID` 核验；计划开始前运行 `forward-main-strategy-v3-qualify PLAN_ID BINDING_ID PAIRED_PATH` 并保存资格 ID，使用 `forward-main-strategy-v3-qualification ELIGIBILITY_ID PAIRED_PATH` 复核。`PAIRED_PATH` 可以使用相对项目根目录的路径。
 
-在已登记的逐基金预测上使用 `forward-main-strategy-v3-freeze PLAN_ID INTENT_ID PREDICTION_ID` 固定动作，再以 `forward-main-strategy-v3-apply ACTION_ID ELIGIBILITY_ID PAIRED_PATH` 提交模拟建议。`forward-main-strategy-v3-execution ACTION_ID` 在当前时刻读取已有建议及订单。旧入口跨版本互斥完成前，计划登记和申请返回 `waiting`；日常运行继续使用既有入口，并保留已提交订单的刷新与结算。
+配对资格通过后，对已登记的逐基金预测运行 `forward-main-strategy-v3-freeze PLAN_ID INTENT_ID PREDICTION_ID` 固定动作。自定义配对库路径使用 `--paired-path PAIRED_PATH`。随后以 `forward-main-strategy-v3-apply ACTION_ID ELIGIBILITY_ID PAIRED_PATH` 提交模拟建议，再用 `forward-main-strategy-v3-execution ACTION_ID` 核验建议及订单。`forward-apply` 在同一周期锁下按基金选择合格计划或既有舆情策略。已冻结动作使用原计划和原预测恢复，已提交订单由 `forward-refresh` 结算。
 
 ## 显式现金分红
 

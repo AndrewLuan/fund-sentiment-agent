@@ -1,6 +1,5 @@
 """真实 V3 计划记录和源码契约；配对输入为隔离合成替身。"""
 
-import hashlib
 import socket
 import subprocess
 import sys
@@ -9,10 +8,7 @@ import pytest
 import test_main_strategy_policy_v2 as fixtures
 from test_main_strategy_policy_v3 import request_v3
 
-from fund_research import main_strategy_atomic_executor as executor
-from fund_research import main_strategy_atomic_guard as guard
 from fund_research import main_strategy_policy_v3 as plans
-from fund_research import main_strategy_rolling_action as rolling
 from fund_research import main_strategy_v3_history_contract as contract
 
 prepared = fixtures.prepared
@@ -28,17 +24,8 @@ def no_network(monkeypatch):
 
 
 @pytest.fixture
-def recorded_v3_plan(prepared, monkeypatch):
+def recorded_v3_plan(prepared):
     live, clock, request = prepared
-    source_identity = plans._source()
-    monkeypatch.setattr(plans, "_LEGACY_INTERLOCK_READY", True)
-    monkeypatch.setattr(plans, "_source", lambda: source_identity)
-    monkeypatch.setattr(
-        plans, "_ready_source", lambda path, *_: hashlib.sha256(path.read_bytes()).hexdigest()
-    )
-    monkeypatch.setattr(executor, "MAIN_STRATEGY_EXECUTOR_READY", True)
-    monkeypatch.setattr(guard, "MAIN_STRATEGY_GUARD_READY", True)
-    monkeypatch.setattr(rolling, "MAIN_STRATEGY_ROLLING_READY", True)
     result = plans.register_main_strategy_plan(live, request_v3(request))
     assert result["registration_status"] == "observed", result
     return live, clock, result

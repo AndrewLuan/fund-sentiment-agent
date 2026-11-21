@@ -102,7 +102,7 @@ def issue_v3(live, clock, spec, fund, probability, *, existing_cycle=False):
 
 
 def test_qualified_v3_paid_trade_enters_win_rate_once(prepared_v3_qualified):
-    """真实临时账本和资格；仅 fixture 中显式关闭尚未完成的 READY 门禁。"""
+    """使用隔离合成账本和实际配对资格核对逐笔净利及去重。"""
     live, clock, _, plan_id, _, _ = prepared_v3_qualified
     plan = plans.read_main_strategy_plan(live, plan_id)
     assert plan["status"] == "waiting", plan

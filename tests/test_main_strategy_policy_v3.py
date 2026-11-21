@@ -209,7 +209,10 @@ def test_historical_source_change_preserves_order_settlement(prepared, monkeypat
     assert session.ledger._read(legacy._EVENTS if version == "v1" else v2._EVENTS) == events_before
 
 
-def test_unready_executor_never_registers_plan(prepared):
+def test_unready_executor_never_registers_plan(prepared, monkeypatch):
+    from fund_research import main_strategy_atomic_executor as executor
+
+    monkeypatch.setattr(executor, "MAIN_STRATEGY_EXECUTOR_READY", False)
     session, _, request = prepared
     before = {path.name: path.read_bytes() for path in session.ledger.root.glob("*.jsonl")}
     result = plans.register_main_strategy_plan(session, request_v3(request))
@@ -379,9 +382,9 @@ def test_incomplete_v3_event_blocks_overlapping_window(prepared):
     plans.assert_no_overlap(session.ledger, legacy._parse_plan(later), legacy._instant(clock[0]))
 
 
-def test_runtime_cannot_enable_unwired_interlock(prepared, monkeypatch):
+def test_runtime_cannot_change_interlock_readiness(prepared, monkeypatch):
     session, _, request = prepared
-    monkeypatch.setattr(plans, "_LEGACY_INTERLOCK_READY", True)
+    monkeypatch.setattr(plans, "_LEGACY_INTERLOCK_READY", False)
     with pytest.raises(ValueError, match="source changed"):
         plans.register_main_strategy_plan(session, request_v3(request))
     assert session.ledger._read(plans._EVENTS) == []

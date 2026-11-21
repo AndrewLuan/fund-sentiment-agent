@@ -2,8 +2,8 @@
 # 主要职责：登记、读回及事务内复核候选策略、账户、规则和最低申购额；
 # implementation_identity 固定评价、动作选择、冻结动作恢复和订单执行的源码及函数身份。
 # 代码库关系：复用主计划 v1/v2、PaperStore 锁序和本地事件证明；旧记录保持原样。
-# 输入输出与副作用：当前实现和旧入口互斥尚未完成，登记入口保持 waiting 且不写事件；
-# 时间、证据与运行时一致性为本机声明，不授权真实资金交易。
+# 输入输出与副作用：计划登记保留资格等待状态。会话入口使用共享周期锁；
+# 动作与订单执行还需核对同一计划的独立配对资格及冻结截止。
 
 import ast
 import hashlib
@@ -34,8 +34,8 @@ _SCHEMA = "main_strategy_plan_v3"
 _SCOPE = "sentiment_main_account_strategy_v3"
 _LOADED_SOURCE = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
-# 旧 v1/v2 登记和写后验证尚未在共同账本锁下检查 v3；完成后另行审查再启用。
-_LEGACY_INTERLOCK_READY = False
+# 主账户协作入口使用同一周期锁，并按基金及目标日核对既有动作。
+_LEGACY_INTERLOCK_READY = True
 _LOADED_LEGACY_INTERLOCK_READY = _LEGACY_INTERLOCK_READY
 
 
@@ -205,10 +205,15 @@ def implementation_identity():
             "_select_new",
             "_qualification",
             "_qualified_selection",
+            "freeze_qualified_action",
             "apply_selected",
             "refresh_local_report",
         ),
-        "main_strategy_cli_interlock": ("require_legacy_cli_clear",),
+        "main_strategy_cli_interlock": (
+            "require_legacy_cli_clear",
+            "freeze_missing_under_interlock",
+            "apply_missing_under_interlock",
+        ),
         "main_strategy_order_identity": ("request_matches_order", "_valid_sale", "_valid_pending"),
         "shadow_counterfactual_evaluation_plan": ("_records", "_target_keys"),
         "shadow_counterfactual_evaluation_signal": ("_binding", "read_evaluation_signals"),
@@ -224,8 +229,18 @@ def implementation_identity():
                 getattr(function, "__wrapped__", function)
             )
     cli = importlib.import_module(".cli", package=__package__)
-    for name in ("forward_apply", "forward_missing_decision", "forward_missing_apply"):
+    for name in (
+        "forward_apply",
+        "forward_missing_decision",
+        "forward_missing_apply",
+        "forward_main_strategy_v3_freeze",
+    ):
         functions[f"cli.{name}"] = legacy._function_identity(getattr(cli, name).__wrapped__)
+    live = importlib.import_module(".live", package=__package__)
+    for name in ("apply_sentiment", "_apply_sentiment_one"):
+        functions[f"LiveSession.{name}"] = legacy._function_identity(
+            getattr(live.LiveSession, name)
+        )
     for name in ("_live_session", "_existing_research_session", "friendly_errors", "read_json"):
         function = getattr(cli, name)
         functions[f"cli.{name}"] = legacy._function_identity(
@@ -370,7 +385,7 @@ def _waiting(reason):
 
 
 def register_main_strategy_plan(session, request):
-    """不开放旧入口互斥之前，只报告具体未完成条件。"""
+    """在比较窗口开始前登记模拟计划，资格由独立配对评价给出。"""
     payload = _dump(request) if isinstance(request, MainStrategyPlanV3) else deepcopy(request)
     spec = _parse(payload)
     _source()

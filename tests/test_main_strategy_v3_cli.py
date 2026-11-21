@@ -10,9 +10,9 @@ from typer.testing import CliRunner
 
 from fund_research import cli
 from fund_research import main_strategy_atomic_executor as executor
+from fund_research import main_strategy_auto_route as route
 from fund_research import main_strategy_eligibility_v3 as eligibility
 from fund_research import main_strategy_policy_v3 as policy
-from fund_research import main_strategy_rolling_action as rolling
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ def calls(monkeypatch):
         (policy, "read_main_strategy_plan", "plan"),
         (eligibility, "record_main_strategy_eligibility", "qualify"),
         (eligibility, "read_main_strategy_eligibility", "qualification"),
-        (rolling, "freeze_rolling_action", "freeze"),
+        (route, "freeze_qualified_action", "freeze"),
         (executor, "apply_future_strategy", "apply"),
         (executor, "inspect_existing_execution", "execution"),
     ):
@@ -79,6 +79,7 @@ def test_v3_cli_routes_all_commands_and_resolves_paired_path(calls, monkeypatch,
         "plan_id": "plan-id",
         "intent_id": "intent-id",
         "prediction_id": "prediction-id",
+        "paired_path": None,
     }
     sessions = [row for row in calls if row[0] == "session"]
     assert all(row[3] == ["sentiment"] for row in sessions)

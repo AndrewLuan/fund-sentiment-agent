@@ -1,6 +1,5 @@
-"""用真实形状的临时账本测试 V3；仅执行器 READY/身份为显式合成替代。"""
+"""在隔离合成账本中测试 V3 的配对结算、计划登记和真实资格门禁。"""
 
-import hashlib
 import json
 import socket
 from contextlib import contextmanager
@@ -47,20 +46,7 @@ def synthetic_phase(name):
 
 @pytest.fixture
 def prepared_v3_qualified(completed_run, monkeypatch):
-    """真实账本和源码契约；仅以测试替身放行尚未完成的 READY 门槛。"""
-    from fund_research import main_strategy_atomic_executor as executor
-    from fund_research import main_strategy_atomic_guard as guard
-    from fund_research import main_strategy_rolling_action as rolling
-
-    source_identity = plans._source()
-    monkeypatch.setattr(plans, "_LEGACY_INTERLOCK_READY", True)
-    monkeypatch.setattr(plans, "_source", lambda: source_identity)
-    monkeypatch.setattr(
-        plans, "_ready_source", lambda path, *_: hashlib.sha256(path.read_bytes()).hexdigest()
-    )
-    monkeypatch.setattr(executor, "MAIN_STRATEGY_EXECUTOR_READY", True)
-    monkeypatch.setattr(guard, "MAIN_STRATEGY_GUARD_READY", True)
-    monkeypatch.setattr(rolling, "MAIN_STRATEGY_ROLLING_READY", True)
+    """复用实际计划与资格，实现两臂模拟交易结算后的源码及证据复核。"""
     original_binding = bindings.register_binding
     stored = {}
 
@@ -203,7 +189,7 @@ def prepared_v3_qualified(completed_run, monkeypatch):
                 "funds": {code: fund.model_dump(mode="json") for code, fund in live.funds.items()},
                 "clock": clock[0].isoformat(),
                 "plan_id": stored["plan_id"],
-                "plan_source": source_identity,
+                "plan_source": plans._source(),
                 "eligibility_id": recorded["event"]["record_id"],
                 "paired_path": str(path),
             },

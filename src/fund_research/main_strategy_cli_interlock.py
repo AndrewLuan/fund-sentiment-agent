@@ -1,7 +1,8 @@
-# 功能概述：协调共享周期锁内的旧主账户 CLI 与未来主策略。
-# 主要职责：识别冻结动作及持久账户回执，阻止旧分支覆盖同一机会。
-# 代码库关系：供旧 CLI 入口在同一 session.lock 中调用；新入口也使用该锁。
-# 输入输出与副作用：仅检查本机账本和模拟账户；直接 Python 或数据库调用不在此锁域内。
+# 功能概述：协调共享周期锁内的舆情申请、缺证回退与未来主策略。
+# 主要职责：require_legacy_cli_clear 识别目标日占位、逐基金冻结动作与账户回执；
+# freeze_missing_under_interlock、apply_missing_under_interlock 持锁检查并调用原缺证流程。
+# 代码库关系：供 CLI 和 LiveSession 舆情入口使用；调用现有 Ledger、PaperStore 和决策证明。
+# 输入输出与副作用：核对本机账本及模拟账户；缺证入口可登记决策或推进对应模拟请求。
 
 from contextlib import closing
 from datetime import date
@@ -14,6 +15,34 @@ from . import main_strategy_policy as legacy
 from . import main_strategy_rolling_action as rolling
 from . import paired_portfolio_protocol as directories
 from .paper import _instant
+
+
+def freeze_missing_under_interlock(session, **request):
+    """持周期锁核对该基金的机会，再调用缺证决策登记。"""
+    from . import sentiment_missing_decision as missing
+
+    fund_code = request["fund_code"]
+    with session.lock:
+        cycle, _, _ = missing._cycle_baseline(session, request["cycle_id"], fund_code)
+        require_legacy_cli_clear(
+            session, target_date=cycle["context"]["target_nav_date"], fund_codes=[fund_code]
+        )
+        return missing.freeze_missing_decision(session, **request)
+
+
+def apply_missing_under_interlock(session, decision_id):
+    """持周期锁核对已登记缺证决策，并按原身份应用或恢复。"""
+    from . import sentiment_missing_apply as apply
+    from . import sentiment_missing_decision as missing
+
+    with session.lock:
+        decision = missing.read_missing_decision(session, decision_id)
+        if decision.get("status") == "recorded":
+            identity = decision["event"]["identity"]
+            require_legacy_cli_clear(
+                session, target_date=identity["target_date"], fund_codes=[identity["fund_code"]]
+            )
+        return apply.apply_missing_decision(session, decision_id)
 
 
 def require_legacy_cli_clear(session, *, target_date, fund_codes):

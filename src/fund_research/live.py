@@ -1718,8 +1718,9 @@ class LiveSession:
         return self.write_report(None)
 
     def _apply_sentiment_one(self, method_id, fund_code):
-        """逐基金处理已冻结预测；跨文件重试使用原身份，截止后只恢复已有结果。"""
+        """持周期锁处理单基金预测；创建新建议前核对策略占位，原订单沿用原请求恢复。"""
         from .context_adjustment import validate_adjustment
+        from .main_strategy_cli_interlock import require_legacy_cli_clear
         from .models import Forecast, Method
 
         if fund_code not in self.funds:
@@ -1796,6 +1797,7 @@ class LiveSession:
             return self.write_report(history)
         if item is not None and item["status"] == "expired":
             raise ValueError("该基金申请已经过期")
+        require_legacy_cli_clear(self, target_date=str(target), fund_codes=[fund_code])
         frozen = self._freeze_sentiment_advice(cycle, p, expected_intent)
         if app is None:
             app = dict(

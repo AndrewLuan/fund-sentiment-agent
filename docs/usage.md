@@ -1466,9 +1466,16 @@ fund-research forward-shadow-paid-adoption-refresh BINDING_ID
 
 计划至少选择一个方向的归档。已选方向的买卖信号使用 `action-freeze`，候选动作可以保持原方向或持有；未选方向和基线持有使用 `fallback-freeze`，两臂保留相同基线动作。`execute` 在截止前核验账户、预测和冻结动作，并在独立 SQLite 事务内提交两臂；重复调用先读取已有回执。结果为 `unknown` 且 `transaction_may_have_committed` 为 `true` 时，保留原身份重试以核对回执。该路径用于独立研究，主账户和用户要求的已结清交易胜率由既有主账户入口维护。研究周期可自动推进已绑定账户；真实运行验证仍待完成。
 
-主账户协作写入通过 `forward-apply`、`forward-missing-decision` 和 `forward-missing-apply` 使用共享周期锁与互斥检查。直接 Python 会话和 `PaperStore` 写入的跨入口互斥状态为未知；V3 门禁保持现状。离线合成测试覆盖目标日占位或已冻结动作出现时，这些 CLI 保留账户原状态。
+主账户模拟申请统一经 `forward-apply`、`forward-missing-decision`、`forward-missing-apply` 和 V3 命令处理。`LiveSession.apply_sentiment` 及 `main_strategy_cli_interlock` 提供使用同一周期锁的 Python 入口。占位及冻结动作保护对应交易机会，其它基金可继续申请，已提交订单由常规刷新推进。V3 计划须先于配对窗口登记，手动或自动冻结前复核独立配对资格。直接读写 SQLite 属于账户维护操作。
 
 `forward-apply` 发现同基金、同目标日的 V3 冻结动作时，沿用该动作、原计划及原预测。资格或动作证明待核验时返回 `future_pending` 和已知的动作 ID。因当时缺少模型信号而冻结的基线动作，在进程重启后仍以原冻结时间核对信号登记。
+
+### 用户接入方式
+
+展示端读取 `data/forward/report.json` 中的预测目标日、生成时间、依据和模拟订单状态。已结清笔数与扣费后胜率读取 `forward-provisional-decision` 的 `decision.sample`。对外摘要标明目标日和模拟状态。
+
+- **Dot. 设备**适合显示一条定时摘要。读取保存报告后，把每只基金的模拟动作和结算进度写到已配置的 Text API 项。固定项按 Dot. App 中的时间刷新，循环项支持在线即时刷新。配置需要设备序列号、环境变量中的 `DOT_API_KEY` 和预设任务键。[Dot. Text API](https://dot.mindreset.tech/docs/service/open/text_api)
+- **DeepSeek Harness** 适合按基金追问判断依据和订单进度。接入设计为本机只读 stdio MCP，读取保存报告并调用现有只读审计命令。Harness 的 `@deepseek-ai/dsh-mcp-client` 从指定工作目录启动该服务。项目的预测登记和模拟订单仍由现有工作流提交。启动 Harness 和模型对话需要单独配置运行环境。[DeepSeek Harness MCP 客户端](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)
 
 账户绑定包含执行代码指纹；相关代码变更后，旧绑定的动作执行复核返回 `unknown`。历史结算入口依据已保存的绑定和载体证明复核已有订单。
 

@@ -22,7 +22,7 @@ from . import main_strategy_rolling_action as rolling
 from . import paired_portfolio_protocol as directories
 from .paper import AdviceIntent, _instant
 
-MAIN_STRATEGY_EXECUTOR_READY = False
+MAIN_STRATEGY_EXECUTOR_READY = True
 _TABLE = "main_strategy_atomic_executions_v1"
 _DDL = (
     "CREATE TABLE main_strategy_atomic_executions_v1 ("

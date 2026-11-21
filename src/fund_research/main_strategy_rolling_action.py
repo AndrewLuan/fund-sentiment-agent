@@ -22,7 +22,7 @@ from . import shadow_counterfactual_evaluation_signal as signals
 from . import shadow_counterfactual_protocol as shadows
 from .paper import FundRules, _instant, _offset, _session
 
-MAIN_STRATEGY_ROLLING_READY = False
+MAIN_STRATEGY_ROLLING_READY = True
 _EVENTS = "main_strategy_rolling_actions"
 _OBSERVATIONS = "main_strategy_rolling_action_observations"
 _FINALS = "main_strategy_rolling_action_final_observations"

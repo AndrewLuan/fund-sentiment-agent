@@ -649,21 +649,13 @@ def forward_missing_decision(
     ctx: typer.Context, request_file: Path, live_config: Path = Path("config/forward.json")
 ):
     """按实际采集和审阅声明冻结单基金缺证决策。"""
-    from .main_strategy_cli_interlock import require_legacy_cli_clear
-    from .sentiment_missing_decision import _cycle_baseline, freeze_missing_decision
+    from .main_strategy_cli_interlock import freeze_missing_under_interlock
 
     request = MissingDecisionRequest.model_validate(read_json(request_file))
     with _existing_research_session(
         ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
     ) as session:
-        with session.lock:
-            cycle, _, _ = _cycle_baseline(session, request.cycle_id, request.fund_code)
-            require_legacy_cli_clear(
-                session,
-                target_date=cycle["context"]["target_nav_date"],
-                fund_codes=[request.fund_code],
-            )
-            result = freeze_missing_decision(session, **request.model_dump())
+        result = freeze_missing_under_interlock(session, **request.model_dump())
     output(result)
 
 
@@ -701,21 +693,12 @@ def forward_missing_apply(
     ctx: typer.Context, decision_id: str, live_config: Path = Path("config/forward.json")
 ):
     """复验缺证决策并按冻结规则提交模拟申请。"""
-    from .main_strategy_cli_interlock import require_legacy_cli_clear
-    from .sentiment_missing_apply import apply_missing_decision
-    from .sentiment_missing_decision import read_missing_decision
+    from .main_strategy_cli_interlock import apply_missing_under_interlock
 
     with _existing_research_session(
         ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
     ) as session:
-        with session.lock:
-            decision = read_missing_decision(session, decision_id)
-            if decision.get("status") == "recorded":
-                identity = decision["event"]["identity"]
-                require_legacy_cli_clear(
-                    session, target_date=identity["target_date"], fund_codes=[identity["fund_code"]]
-                )
-            result = apply_missing_decision(session, decision_id)
+        result = apply_missing_under_interlock(session, decision_id)
     output(result)
 
 
@@ -798,15 +781,20 @@ def forward_main_strategy_v3_freeze(
     intent_id: str,
     prediction_id: str,
     live_config: Path = Path("config/forward.json"),
+    paired_path: Path | None = None,
 ):
-    """按事前规则冻结单基金动作。"""
-    from .main_strategy_rolling_action import freeze_rolling_action
+    """复核配对资格后按事前规则冻结单基金动作。"""
+    from .main_strategy_auto_route import freeze_qualified_action
 
     with _existing_research_session(
         ctx.obj["root"], live_config, ["sentiment"], paper_write_lock=True, require_enabled=True
     ) as session:
-        result = freeze_rolling_action(
-            session, plan_id=plan_id, intent_id=intent_id, prediction_id=prediction_id
+        result = freeze_qualified_action(
+            session,
+            plan_id=plan_id,
+            intent_id=intent_id,
+            prediction_id=prediction_id,
+            paired_path=(ctx.obj["root"] / paired_path if paired_path is not None else None),
         )
     output(result)
 
