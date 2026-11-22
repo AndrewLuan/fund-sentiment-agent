@@ -23,6 +23,7 @@ refresh 逐基金保存实际行情批次及版本交接，部分成功只推进
 回放及待结算边界；方法名称另附映射，不在看板重算或混入模拟交易收益。
 交易日历仅用于本次明确配置的境内基金，基金暂停日仍须配置。历史研究目录不改写。
 每个公开写入入口持同一个运行锁，失败不自动重试；模拟引擎另用SQLite事务幂等。
+旧版就绪周期迁移后，_cycle_history 通过全部基线预测的摘要核验新位置的同名行情文件。
 cycle-latest 冻结行情、日期、截止及方法；基线准备完成后才允许应用舆情。
 新周期在写入 preparing 清单后登记不可变周期证明，再生成预测、建议及订单；
 恢复、申请和过期归档分别核验证明，旧周期仅保留原有恢复流程与未认证状态。
@@ -542,7 +543,21 @@ class LiveSession:
     def _cycle_history(self, cycle):
         """核对周期冻结的文件，并按当前时钟读取该原始快照。"""
         path = Path(cycle["snapshot"])
-        payload = path.read_bytes()
+        try:
+            payload = path.read_bytes()
+        except FileNotFoundError:
+            if (
+                cycle.get("registry") is not None
+                or cycle.get("baseline_status", "ready") != "ready"
+                or not path.is_absolute()
+                or path.parent.name != "market"
+            ):
+                raise
+            path = self.root.absolute() / "market" / path.name
+            if path.resolve(strict=True) != path or not path.is_file():
+                raise ValueError("迁移后的行情快照必须是规范路径下的普通文件")
+            payload = path.read_bytes()
+            self._baseline_predictions(cycle, sha256(payload).hexdigest())
         digest = sha256(payload).hexdigest()
         if cycle.get("snapshot_sha256", digest) != digest:
             raise ValueError("周期冻结的行情快照哈希不匹配")

@@ -6,6 +6,7 @@
 
 import json
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 import test_live
@@ -295,6 +296,24 @@ def test_legacy_ready_cycle_remains_unverified_without_backfill(rig, monkeypatch
         registry.cycle_registration_status(live.ledger, cycle["target_nav_date"])["status"]
         == "absent"
     )
+
+
+def test_refresh_uses_verified_relocated_legacy_snapshot(rig):
+    live, _, _ = rig
+    live.cycle()
+    manifest = live.root / "cycle-latest.json"
+    cycle = json.loads(manifest.read_bytes())
+    snapshot = Path(cycle["snapshot"])
+    cycle["snapshot"] = str(live.root / "former-location" / "market" / snapshot.name)
+    del cycle["registry"], cycle["snapshot_sha256"]
+    for name in (registry._EVENTS, registry._RECEIPTS, registry._PROOFS):
+        (live.ledger.root / f"{name}.jsonl").unlink()
+    manifest.write_text(json.dumps(cycle))
+    original = manifest.read_bytes()
+    assert live.refresh()["cycle_status"]["error"] is None
+    assert manifest.read_bytes() == original
+    snapshot.write_bytes(snapshot.read_bytes() + b"\n")
+    assert live.write_report(None)["cycle_status"]["error"]
 
 
 def test_legacy_preparing_cycle_keeps_predictions_without_new_advice(rig, monkeypatch):
