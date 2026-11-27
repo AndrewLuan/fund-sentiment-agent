@@ -1474,6 +1474,14 @@ fund-research forward-shadow-paid-adoption-refresh BINDING_ID
 
 展示端读取 `data/forward/report.json` 中的预测目标日、生成时间、依据和模拟订单状态。已结清笔数与扣费后胜率读取 `forward-provisional-decision` 的 `decision.sample`。对外摘要标明目标日和模拟状态。
 
+看板提供“基金历史与逐日检视”页面，按关注基金、日期及方法查看单位净值、逐条预测和模拟申请。报告生成端通过 `market_history` 保存规范化 CSV 哈希、数据取得时间和净值来源，通过 `forecast_cases` 保存同次账本核验的最新结算，并通过 `trade_audits` 提供逐批账务与关联状态。页面消费已保存报告；缺少新字段的历史报告等待下一次云端报告更新。[数据契约与展示验证](issue-7-8-dashboard.md)
+
+Harness 的只读 stdio 服务可通过 `.venv/bin/python -B -m fund_research.readonly_mcp --report 绝对报告路径 --paper-db 绝对模拟库路径` 启动。固定 SDK 依赖为 `mcp==2.2.0`，四个工具提供预测依据、订单进度、方向准确率和模拟交易审计。查询结果同时提供数据时间、读取时间、原件哈希与未知状态。[固定版本、完整配置及协议验证](issue-12-harness.md)
+
+反馈改进使用 `.venv/bin/python -m fund_research.feedback_cycle inspect/register/bind/review`，通过 `--ledger-root`、`--request` 和独占新建的 `--output` 交接历史反馈、候选方法及未来评审。每轮固定已阅读反馈哈希、改动依据、父版本、声明预算和研究产物；数值训练继续调用现有研究入口。[预算、Dot 命令与真实样本继续条件](issue-9-feedback.md)
+
+Dot 的真实前向运行、预测日报和结算更新按 [云端验收交接](issue-6-11-cloud-acceptance.md) 留存命令、时间、账本引用及渠道记录。当前云端状态以实际取得的运行证据核对。
+
 - **ChatGPT Dot** 在自己的云端电脑运行。将预测和净值结算任务登记为该云端电脑上的日程，沿用北京时间 20:30、08:30 和 22:30。云端需可读取私有仓库，并使用持久化模拟账本。切换前先核对账本状态、依赖和云端行情访问，再按实际运行说明验收预测、结算和反馈；本机任务的执行位置由任务创建时的环境决定。[Dot 云端电脑](https://learn.chatgpt.com/docs/dots/computers-and-apps) · [Dot 日程管理](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot#scheduled-tasks)
 - **DeepSeek Harness** 适合按基金追问判断依据和订单进度。接入设计为本机只读 stdio MCP，读取保存报告并调用现有只读审计命令。Harness 的 `@deepseek-ai/dsh-mcp-client` 从指定工作目录启动该服务。项目的预测登记和模拟订单仍由现有工作流提交。启动 Harness 和模型对话需要单独配置运行环境。[DeepSeek Harness MCP 客户端](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)
 

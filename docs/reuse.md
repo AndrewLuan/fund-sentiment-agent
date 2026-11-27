@@ -552,3 +552,15 @@ B站观点案例原先通过临时脚本接入较早的短窗口加载器。现�
 真实采集交接中，覆盖审阅沿用 `prepare_web_capture` 的单查询参数和原串清单检查；独立页面摘录复用 `prepare_web_evidence_draft` 的调用、来源映射和编号摘录核验。搜索与页面各保留真实调用身份；相同 URL 的不同结果位置继续分开。评价开始时间及采集方法在登记审阅时核对。[操作范围](usage.md#记录前向采集覆盖)
 
 逐建议处理复用 PaperStore 的账户 SQLite 事务、订单请求键和已有前向阈值；新增意图与处理结果保存在对应账户状态中，本地恢复只核对既有订单或标记过期。成交、份额、净值和费用继续由原模拟器推进。[进度与边界](advice-feedback.md)
+
+## 较大任务实例：Harness 只读基金查询
+
+2026-11-27 在确定 #12 方案前检索 DeepSeek Harness、MCP 官方 SDK 及相关论文，并取得固定提交的配置、stdio 传输和工具注册实现。[完整来源、许可、源码 SHA256 与需求对应关系](issue-10-reuse.md)保存本次核验。
+
+Harness 固定为 [`4b399c39a6d1479cd84ca591b4d7c88e24d38a96`](https://github.com/deepseek-ai/deepseek-harness/tree/4b399c39a6d1479cd84ca591b4d7c88e24d38a96)，其 MCP 客户端包版本为 `0.2.3-alpha.2`，许可为 MIT；直接复用该包的 `cwd/command/args/env` stdio 配置。Python SDK 调研读取 MIT 许可的 `v2.3.0` 固定源码，本轮运行依赖固定为实际安装验证的 `mcp==2.2.0`，由 `uv.lock` 保留发行包身份。
+
+项目已有保存报告、预测案例和模拟账本审计；缺少按基金查询的 MCP 接线、分页及时间交接。因此 `readonly_mcp.py` 通过官方 `MCPServer` 注册只读工具，复用既有审计计算，补充固定路径读取、有界结果和错误状态。官方 SDK 提供协议与传输，Harness 提供宿主桥接。验证使用真实 stdio 协议客户端和离线账本；Harness 宿主查询按实际环境另留证据。[实现及运行配置](issue-12-harness.md)
+
+历史走势复用 `nav_snapshot_csv` 的规范解析、SHA256 和版本信息；逐日检视复用 `Ledger.forecast_report`、`advice_daily_view` 和既有模拟批次审计。新增三个 dashboard 投影模块负责基金日期筛选、缺失日展开、身份关联及页面渲染。生产报告对舆情账户使用 `audit_proven_workflow` 核验真实周期及申请原件，频率账户沿用原批次审计并保留关联待核验状态。[数据契约及验证](issue-7-8-dashboard.md)
+
+反馈闭环组合 Ledger 的历史反馈、方法内容身份和 `evaluation_plan`／`forecast_comparison`；暂定交易与到账影子研究继续原入口。新增薄层固定已阅读反馈哈希、改动依据、父方法、声明预算与研究产物指纹，双侧指标按共同目标日期等权，未来决定沿用原事前 Brier 规则。[具体复用版本、预算及运行交接](issue-9-feedback.md)

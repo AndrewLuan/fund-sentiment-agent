@@ -18,6 +18,9 @@ write_report 原子替换看板报告，错误和滞后数据保留；浏览器�
 refresh 逐基金保存实际行情批次及版本交接，部分成功只推进可用净值对应的既有记录；
 本批未取得的基金在账户、影子及建议视图中统一标记估值未知，部分批次暂停权益曲线。
 预测明细保留账本原有理由和信息截止，供看板解释每一条预测的依据及时间范围。
+market_history 交接规范历史行及来源、取得时间；forecast_cases 保留同次账本核验的
+逐例结算与方法身份，供 dashboard 连接逐日预测、建议和订单，核验失败时状态为 unknown。
+trade_audits 复用 workflow_proof_audit 的真实周期与申请证明核验，按策略账户交接批次结果。
 行情明细的净值日期和获取时间来自同一最新日期行，避免较旧日期的后续修订混淆时效。
 报告中的 prediction_scores 直接使用 Ledger.score 的日期等权分组，保留准时、迟到、
 回放及待结算边界；方法名称另附映射，不在看板重算或混入模拟交易收益。
@@ -3364,6 +3367,32 @@ class LiveSession:
             except (OSError, ValueError):
                 history = None
         rows = self._paper_history(history) if history is not None else []
+        from .dashboard_history import build_market_history
+        from .workflow_proof_audit import audit_proven_workflow
+        from .workflow_trade_audit import audit_workflow
+
+        market_history = build_market_history(
+            []
+            if history is None
+            else [(history.to_csv(index=False).encode(), "write_report/history-normalized.csv")],
+            now=self.clock(),
+            fund_codes=tuple(self.funds),
+        )
+        market_history["input_representation"] = "normalized_csv"
+        if history is None:
+            market_history["status"] = "unknown"
+        trade_audits = {}
+        for account_id in ("frequency", "sentiment"):
+            try:
+                trade_audits[account_id] = (
+                    audit_proven_workflow(self, account_id)
+                    if account_id == "sentiment"
+                    else audit_workflow(self, account_id)
+                )
+            except Exception as exc:
+                trade_audits[account_id] = dict(
+                    status="unknown", error=f"{type(exc).__name__}: {exc}", batches=[]
+                )
         accounts = [
             self.paper.report(k, rows, unavailable_funds=unavailable_funds)
             if unavailable_funds
@@ -3467,8 +3496,15 @@ class LiveSession:
             warnings.append(error)
         forecasts = [
             {
+                "prediction_id": p["prediction_id"],
+                "method_id": p["method_id"],
                 "fund_code": p["fund_code"],
+                "base_nav_date": p["base_nav_date"],
                 "target_nav_date": p["target_nav_date"],
+                "deadline": p["deadline"],
+                "group": cases.get(p["prediction_id"], {}).get("group"),
+                "correct": cases.get(p["prediction_id"], {}).get("correct"),
+                "latest_outcome": deepcopy(cases.get(p["prediction_id"], {}).get("latest_outcome")),
                 "p_up": p["p_up"],
                 "method": names.get(p["method_id"], p["method_id"]),
                 "issued_at": p["issued_at"],
@@ -3516,6 +3552,12 @@ class LiveSession:
             ),
             "daily_supervision": self._daily_supervision_report(),
             "forecasts": forecasts,
+            "forecast_cases": deepcopy(list(cases.values())),
+            "forecast_cases_status": "unknown"
+            if scores.get("status") == "unknown"
+            else "available",
+            "market_history": market_history,
+            "trade_audits": trade_audits,
             "prediction_scores": scores,
             "settlement_observation_integrity": observation_integrity,
             "market_data": []

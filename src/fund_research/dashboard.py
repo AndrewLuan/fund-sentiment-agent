@@ -14,6 +14,7 @@
 # 报告生成时间超过24小时则提示陈旧；此阈值只判断文件更新，不推断基金净值发布日历。
 # 代码库关系：由 Streamlit 命令启动，--report 指向其他流程生成的报告。
 # 输入输出与副作用：每 30 秒重读文件；不写文件、不下单、不请求网络或调用模型。
+# 历史与逐日检视页复用 dashboard_inspection，将保存的快照、预测与交易审计按身份连接。
 import argparse
 import json
 import math
@@ -25,6 +26,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
+from fund_research.dashboard_inspection import render_inspection
 from fund_research.provisional_win_rate_report import read_saved_win_rate
 
 
@@ -39,6 +41,36 @@ def load_report(path):
         for item in report.get("forecasts", []):
             if not isinstance(item, dict):
                 raise ValueError("forecasts 的条目必须是对象")
+        for key in ("forecast_cases",):
+            if key in report and (
+                not isinstance(report[key], list)
+                or any(
+                    not isinstance(item, dict)
+                    or not isinstance(item.get("forecast"), dict)
+                    or (
+                        item.get("latest_outcome") is not None
+                        and not isinstance(item["latest_outcome"], dict)
+                    )
+                    for item in report[key]
+                )
+            ):
+                raise ValueError(f"{key} 必须包含预测对象及可选结算对象")
+        if "market_history" in report and (
+            not isinstance(report["market_history"], dict)
+            or not isinstance(report["market_history"].get("points"), list)
+            or any(not isinstance(item, dict) for item in report["market_history"]["points"])
+        ):
+            raise ValueError("market_history 必须包含净值对象列表")
+        if "trade_audits" in report and (
+            not isinstance(report["trade_audits"], dict)
+            or any(
+                not isinstance(item, dict)
+                or not isinstance(item.get("batches"), list)
+                or any(not isinstance(batch, dict) for batch in item["batches"])
+                for item in report["trade_audits"].values()
+            )
+        ):
+            raise ValueError("trade_audits 必须包含账户批次审计对象")
         scores = report.get("prediction_scores")
         if "prediction_scores" in report:
             if (
@@ -476,6 +508,20 @@ def render_saved_win_rate(path):
 
 def render(path):
     st.set_page_config(layout="wide")
+    page = st.sidebar.radio(
+        "查看页面",
+        ["账户总览", "历史与逐日检视"],
+        index=1 if st.query_params.get("view") == "history" else 0,
+        key="dashboard_page",
+    )
+    if page == "历史与逐日检视":
+        st.title("基金历史与逐日检视")
+        report, error = load_report(path)
+        if error:
+            st.warning(error)
+        else:
+            render_inspection(report, beijing)
+        return
     st.title("基金模拟收益")
     st.caption("模拟订单与收益按数据源的日频净值更新。")
     render_saved_win_rate(path)

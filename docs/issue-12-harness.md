@@ -1,0 +1,95 @@
+# DeepSeek Harness 只读接入（#12）
+
+服务入口为 `python -B -m fund_research.readonly_mcp`，使用官方 Python MCP SDK 的 stdio 传输。四个工具读取保存报告和模拟账本，按基金返回预测依据、订单进度、涨跌准确率及已结清模拟交易胜率。实际采集、预测登记和模拟执行由 Dot 的现有工作流负责。
+
+## 官方实现与固定版本
+
+调研日期：2026-11-27。
+
+| 上游 | 本轮固定版本 | 许可与适配范围 |
+|---|---|---|
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/tree/4b399c39a6d1479cd84ca591b4d7c88e24d38a96) | `4b399c39a6d1479cd84ca591b4d7c88e24d38a96`；`@deepseek-ai/dsh-mcp-client` `0.2.3-alpha.2` | MIT；复用现有 stdio MCP 插件、工作目录、参数、启动和调用超时配置。 |
+| [官方 MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v2.2.0) | **`mcp==2.2.0`**，临时环境已实际安装 | MIT；复用 `MCPServer`、`ToolError`、`ToolAnnotations`、官方 `Client` 及 stdio 子进程传输。 |
+
+Harness 配置字段以[固定提交中的客户端说明](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/mcp/mcp-client/README.md)为准。官方 SDK 后续发布的 `2.3.0` 与本轮安装验证的 `2.2.0` 分别记录；本轮依赖固定为 `2.2.0`。本适配代码自行实现项目数据投影，通过官方 SDK 完成协议处理。
+
+项目已在 `project.dependencies` 中固定 `"mcp==2.2.0"`，`uv.lock` 已更新并完成共享开发环境安装。模块入口已可用，CLI 和 `project.scripts` 可继续沿用现有配置。
+
+## 数据与查询
+
+| 原始工具名 | 输入 | 数据与结果 |
+|---|---|---|
+| `predictions` | `fund_code`、`offset=0`、`limit=20` | 优先读取已保存 `forecast_cases`；显式 `--forecast-report` 使用 `Ledger.forecast_report()` 保存结果。完整保留原始依据及证据 ID。旧报告使用 `forecasts` 条目。 |
+| `orders` | 同上，及 `account_id=sentiment` | 保存报告中的指定账户、指定基金模拟订单，包含原状态和日期字段。 |
+| `prediction_accuracy` | `fund_code` | 读取逐例反馈；按原始前向准时／迟到／回放和方法分组，按目标净值日期等权汇总正确率，保留 pending、unknown 数量。 |
+| `ledger_audit` | 同 `orders` | 在内存 SQLite 快照读取账户，调用现有 `ledger_net_audit.audit_ledger`；指定基金已完成批次中净盈利笔数／完成笔数为交易胜率。 |
+
+基金输入接受 `003096` 和 `FD003096` 格式。账户接受 `sentiment`、`frequency`、`buy_hold`。分页每次 1–50 条，偏移 0–100000。准确率按全部符合条件的案例计算，分页只影响逐条返回。交易完成和待处理状态沿用现有审计；结果保留公司行为覆盖、来源认证等原字段及暂定模拟口径。
+
+报告响应包含 `data_time`（保存报告的生成时间）、`read_at`（本次读取时间）、`source_sha256`、原报告状态和警告。账本审计的 `data_time_basis=account_snapshot_read_at` 表示本次读取账户状态的时刻；订单查询保留保存报告中的提交、确认和到账字段。保存报告可独立更新，调用者应逐次引用对应时间和哈希。
+
+## 启动与配置
+
+在安装项目依赖的同一 checkout 运行。路径为部署示例，接入时替换成 Harness 所在主机的真实绝对路径。
+
+```sh
+uv sync --frozen
+.venv/bin/python -B -m fund_research.readonly_mcp \
+  --report /workspace/shared/fund-sentiment-agent/project/data/forward/report.json \
+  --paper-db /workspace/shared/fund-sentiment-agent/project/data/forward/paper.sqlite3
+```
+
+新报告的 `forecast_cases` 提供准确率案例。旧报告需要由现有工作流保存 `forecast-report` JSON，再添加 `--forecast-report /absolute/path/forecast-report.json`。报告发布属于已有运行工作流，服务每次查询读取最新保存内容。
+
+将以下 entry 放入目标 Harness Cordis scope 的插件列表。运行主机须能读取同一套持久化数据。
+
+```yaml
+- id: fund-readonly
+  name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: fund_readonly
+    transport: stdio
+    cwd: /workspace/shared/fund-sentiment-agent/project
+    command: /workspace/shared/fund-sentiment-agent/project/.venv/bin/python
+    args:
+      - '-B'
+      - '-m'
+      - fund_research.readonly_mcp
+      - '--report'
+      - /workspace/shared/fund-sentiment-agent/project/data/forward/report.json
+      - '--paper-db'
+      - /workspace/shared/fund-sentiment-agent/project/data/forward/paper.sqlite3
+    startupTimeoutMs: 10000
+    toolCallTimeoutMs: 10000
+    closeTimeoutMs: 5000
+    failOnStartupError: true
+    reconnect:
+      enabled: false
+```
+
+模型侧名称为 `mcp__fund_readonly__predictions` 等。工具定义带 `readOnlyHint=true`、`destructiveHint=false`、`openWorldHint=false`。用只读文件系统权限运行服务；Python `-B` 保持导入时的源码目录状态。服务通信使用 stdin/stdout，运行诊断由官方 SDK 写入 stderr。
+
+## 有界读取与错误处理
+
+JSON 上限为每份 8 MiB；SQLite 文件上限为 32 MiB；账户 JSON 上限为 4 MiB；单账户审计最多 500 笔订单；单次结构化结果上限为 256 KiB。SQLite 查询另有 2 秒 VM 执行预算。到达限制时返回明确错误，由调用者缩小分页或由现有发布工作流提供经过审计的保存结果。
+
+SQLite 原文件以字节方式读取，检查普通文件、路径链接及读取前后文件身份和修改时间，再在内存连接查询。活动 `-wal`／`-journal` 存在时返回 `active_sqlite_journal_retry_or_publish_snapshot`；由现有工作流在事务完成后重试或发布一致、关闭日志的快照。查询保持原 SQLite 文件和目录状态。输入路径由启动参数固定；MCP 参数提供基金、账户与分页。
+
+缺文件返回 `source_missing`；损坏 JSON 返回 `invalid_json`；缺少逐例反馈返回 `forecast_cases_unavailable_publish_report`；时间错误返回 `invalid_data_time`／`future_report_time`；损坏 SQLite 返回 `sqlite_snapshot_unreadable`。SDK 将这些 `ToolError` 转为 MCP `isError` 结果，调用者按原因处理。错误消息使用固定代码，可结合部署端日志排查。
+
+## 离线协议验证
+
+使用临时环境 `/tmp/fund-readonly-mcp-venv`，安装实际可用的 `mcp==2.2.0`。针对性命令：
+
+```sh
+PYTHONPATH=src /tmp/fund-readonly-mcp-venv/bin/python -B -m pytest tests/test_readonly_mcp.py -q
+/tmp/fund-readonly-mcp-venv/bin/ruff check src/fund_research/readonly_mcp.py tests/test_readonly_mcp.py
+```
+
+本轮结果为 **22 passed**，Ruff 检查通过。临时环境的 exchange-calendars／NumPy 组合产生 5 条弃用警告。测试通过官方 `Client` 完成内存协议连接及真实 stdio 子进程连接。核对四个工具发现、结构化结果、错误结果和上下文关闭；10 秒总预算覆盖启动、请求及关闭，单请求读取预算为 5 秒。全程使用真实完成事件衔接。测试对数据目录和原件计算前后哈希，覆盖逐基金过滤、日期等权准确率、模拟净盈利闭环、缺失与损坏、路径链接、输入／输出／订单数量上限和活动日志拒绝。
+
+## 真实 Harness 验证状态
+
+当前会话已完成真实 MCP stdio 客户端离线验证。当前 PATH 中 `dsh`／`deepseek`、`/Applications` 中 DeepSeek 应用，以及 `~/.dsh`、`~/.config/dsh` 的检查结果为空。此会话可用的是开发 checkout 和离线环境；Harness 实例、Cordis 配置位置和模型会话尚待运行方提供。GitHub issue #12 的真实 Harness 查询验收保持待验证。
+
+接入环境准备好后，由用户的 Dot／指定运行方加载上述配置，确认四个工具出现，执行一次 `predictions` 查询（`fund_code: FD003096`），再执行 `orders`、`prediction_accuracy` 和 `ledger_audit`。保存 Harness 版本／提交、实际启动参数、北京时间、请求参数、完整工具结果、数据哈希和退出／报错状态。模型对话沿用该环境已有授权配置。接入过程中的权限或数据路径问题回传用户决定。
