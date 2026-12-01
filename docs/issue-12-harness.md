@@ -90,9 +90,9 @@ PYTHONPATH=src /tmp/fund-readonly-mcp-venv/bin/python -B -m pytest tests/test_re
 
 ## 真实 Harness 验证状态
 
-当前会话已完成真实 MCP stdio 客户端离线验证。当前 PATH 中 `dsh`／`deepseek`、`/Applications` 中 DeepSeek 应用，以及 `~/.dsh`、`~/.config/dsh` 的检查结果为空。此会话可用的是开发 checkout 和离线环境；Harness 实例、Cordis 配置位置和模型会话尚待运行方提供。GitHub issue #12 的真实 Harness 查询验收保持待验证。
+2026-12-01 北京时间 11:05:44–11:05:46，Mac 上的专属临时官方 Harness 宿主已完成四项真实查询，退出码 0。使用固定提交 `4b399c39a6d1479cd84ca591b4d7c88e24d38a96`、Node `24.22.3`、pnpm `11.28.5` 和冻结依赖，构建官方 `host-libraries`。提交 `d99ac92` 中的探针通过官方 Cordis、工具执行器与 MCP 插件读取项目原始模拟账本及保存报告，模型调用数为 0。
 
-接入环境准备好后，由用户的 Dot／指定运行方加载上述配置，确认四个工具出现，执行一次 `predictions` 查询（`fund_code: FD003096`），再执行 `orders`、`prediction_accuracy` 和 `ledger_audit`。保存 Harness 版本／提交、实际启动参数、北京时间、请求参数、完整工具结果、数据哈希和退出／报错状态。模型对话沿用该环境已有授权配置。接入过程中的权限或数据路径问题回传用户决定。
+四项 `FD003096` 查询均返回 `isError=false`，业务字段与独立 `ReadonlyQueries` 复算一致。预测包含两个方法各一条准时记录，sentiment 订单数和已完成批次数均为 0。三个输入文件前后 SHA-256 一致，四项响应的来源哈希全部匹配。完整回执 SHA-256 为 `bfcade52f067d5808fa08a7598e4eacf9082a61eed45100d566e6f4addc004f2`，输入核验为 `93861182e2c2d9f9d22c87d4a74b2b1290067e6fab27b3fa8544c23244d37ba2`，业务核验为 `51efcccdd706f8c38df03f6006c069dd3043aaf53cae2156d3024376d846ea07`。Dot 对其当前云端数据的查询及日常 profile 部署状态由云端独立留证。
 
 ### 已有宿主中的无模型验收路径
 
@@ -104,7 +104,7 @@ PYTHONPATH=src /tmp/fund-readonly-mcp-venv/bin/python -B -m pytest tests/test_re
 
 专属宿主可运行 [harness_readonly_probe.mjs](../tools/harness_readonly_probe.mjs)。它使用官方 Cordis Context，依次加载 session-projection、system-prompt、tools、native executor、MCP client；前四项的加载顺序可对照[上游测试](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/mcp/mcp-client/tests/mcp-client.spec.ts)。不启动 Web、DSH CLI、Agent 或模型。四项查询都经过官方执行器和 stdio MCP 桥。
 
-前提：在临时构建目录准备官方源码的**干净 checkout**，提交为上表的 `4b399c3…`；不要改基金项目自身的分支。使用该提交根目录 package.json 要求的 Node `^24.22.3 || >=26.13.1` 和 pnpm `11.28.5`。从空构建目录使用上游 `pnpm-lock.yaml` 执行 `pnpm install --frozen-lockfile` 和上游 `pnpm run build`，或复用同提交、同锁文件的可信已构建 checkout。仅下载零散的 TS 源文件不能代替构建。项目 Python 依赖另由基金项目的 `uv.lock` 提供。若环境无可用构建或依赖下载渠道，应记录具体缺项，不能以 SDK 客户端结果替代。
+在临时构建目录准备官方源码的干净 checkout，提交为上表的 `4b399c3…`。使用该提交根目录 package.json 要求的 Node `^24.22.3 || >=26.13.1` 和 pnpm `11.28.5`。已验证的安装与构建命令为 `pnpm install --frozen-lockfile --ignore-scripts`，随后运行 `node --import tsx scripts/compile-referenced-projects.ts host-libraries`。也可复用同提交、同锁文件的可信构建。项目 Python 依赖由基金项目的 `uv.lock` 提供。构建或下载失败时记录具体缺项与实际退出状态。
 
 在 Linux Dot 运行，指定真实路径（包括已经构建的上游 checkout）。`private_evidence_root` 是已存在的**私有持久化**证据目录。若日报未含 `forecast_cases`，将同批保存的 `forecast-report` 路径作为脚本最后一个参数。运行者只授予服务读取这些输入的权限；回执含原始报告字段，保留在私有目录。
 
