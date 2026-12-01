@@ -522,6 +522,72 @@ def test_strict_expired_diagnostics_reject_unknown_frozen_config(rig, config):
         live._record_expired_shadow_advice(strict=True)
 
 
+def test_pre_shadow_manifest_without_advice_can_roll_over(rig):
+    import json
+    from datetime import timedelta
+
+    live, clock, _ = rig
+    live.initialize()
+    cycle = dict(
+        generated_at=clock[0].isoformat(),
+        target_nav_date="2025-03-04",
+        base_nav_date="2025-03-03",
+        snapshot="old-market.csv",
+        frequency_method_id="legacy",
+        deadline=clock[0].isoformat(),
+        bootstrap=True,
+        sentiment_status="awaiting_codex_forecasts",
+    )
+    path = live.root / "cycle-latest.json"
+    path.write_text(json.dumps(cycle))
+    clock[0] += timedelta(days=1)
+    live._record_expired_shadow_advice(strict=True)
+    assert json.loads(path.read_bytes()) == cycle
+    assert not (live.root / "shadow.sqlite3").exists()
+    live.paper.record_advice_batch(
+        "sentiment",
+        [
+            dict(
+                request_id="old-sell",
+                fund_code="000002",
+                prediction_id="old-prediction",
+                execution_date=cycle["target_nav_date"],
+                deadline=cycle["deadline"],
+                probability=0.2,
+                action="sell",
+            )
+        ],
+    )
+    with pytest.raises(ValueError, match="旧周期含有买卖建议"):
+        live._record_expired_shadow_advice(strict=True)
+    assert json.loads(path.read_bytes()) == cycle
+    assert not (live.root / "shadow.sqlite3").exists()
+
+
+def test_registered_manifest_cannot_be_downgraded_to_pre_shadow_shape(rig):
+    import json
+    from datetime import timedelta
+
+    live, clock, _ = rig
+    live.cycle()
+    path = live.root / "cycle-latest.json"
+    cycle = json.loads(path.read_bytes())
+    keys = (
+        "generated_at",
+        "target_nav_date",
+        "base_nav_date",
+        "snapshot",
+        "frequency_method_id",
+        "deadline",
+        "bootstrap",
+        "sentiment_status",
+    )
+    path.write_text(json.dumps({k: cycle[k] for k in keys}))
+    clock[0] += timedelta(days=1)
+    with pytest.raises(ValueError, match="缺少登记标记"):
+        live._record_expired_shadow_advice(strict=True)
+
+
 def test_strict_expired_diagnostics_reject_clock_rollback(rig):
     import pytest
 

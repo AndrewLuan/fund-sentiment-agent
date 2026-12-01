@@ -233,14 +233,19 @@ def ledger(ctx: typer.Context) -> Ledger:
 
 
 @app.command()
-def status(ctx: typer.Context):
-    """显示配置与已实现入口，不创建日程。"""
+@friendly_errors
+def status(ctx: typer.Context, live_config: Path = Path("config/forward.json")):
+    """分别显示配置、本机已保存的运行记录及原生日程证据缺口。"""
+    from .runtime_status import saved_forward_status
+
     settings = ctx.obj["settings"]
     output(
         {
             "runtime": settings.runtime.model_dump(),
             "fund_codes": settings.targets.fund_codes,
             "schedule_enabled": settings.schedule.enabled,
+            "schedule_enabled_scope": "local_configuration_only",
+            "forward": saved_forward_status(ctx.obj["root"], live_config),
             "data_dir": str(ctx.obj["data_dir"]),
             "promotion_policy": settings.evaluation.get("promotion_policy", "not_configured"),
         }

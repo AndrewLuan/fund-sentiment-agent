@@ -107,6 +107,7 @@ def rig(tmp_path):
         feedback_as_of=clock[0],
         feedback_sha256=inspected["feedback_sha256"],
         basis_prediction_ids=[historical.prediction_id],
+        minimum_settled_cases=1,
     )
     return store, clock, parent, historical, request, predict, settle
 
@@ -182,6 +183,17 @@ def test_insufficient_feedback_waits_with_exact_continuation(rig):
     )
     assert waiting["status"] == "waiting"
     assert waiting["additional_settled_cases_required"] == 1
+    assert len(store.records("methods")) == 1
+
+
+def test_register_omitting_threshold_does_not_promote_single_case(rig):
+    store, _, _, _, request, _, _ = rig
+    default_request = cycle.CandidateInput.model_validate(
+        request.model_dump(exclude={"minimum_settled_cases"})
+    )
+    assert (
+        cycle.register_candidate(store, default_request)["additional_settled_cases_required"] == 3
+    )
     assert len(store.records("methods")) == 1
 
 
@@ -273,7 +285,9 @@ def test_cli_exclusive_receipt_preserves_existing_file(rig, tmp_path):
         str(output),
     ]
     cycle.main(args)
-    assert json.loads(output.read_text())["status"] == "ready"
+    receipt = json.loads(output.read_text())
+    assert receipt["status"] == "waiting"
+    assert receipt["additional_settled_cases_required"] == 3
     original = output.read_bytes()
     with pytest.raises(FileExistsError):
         cycle.main(args)

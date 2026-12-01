@@ -29,6 +29,7 @@ from .models import Method, Nonempty, Record
 
 _MANIFEST = "feedback-cycle.json"
 _SCHEMA = "feedback_cycle_v1"
+_DEFAULT_MINIMUM_SETTLED_CASES = 4
 Count = Annotated[int, Field(strict=True, ge=0)]
 
 
@@ -67,7 +68,7 @@ class CandidateInput(Record):
     feedback_sha256: Nonempty
     basis_prediction_ids: Annotated[list[Nonempty], Field(min_length=1)]
     group: Literal["forward_on_time", "forward_late", "replay"] = "forward_on_time"
-    minimum_settled_cases: Annotated[int, Field(strict=True, ge=1)] = 1
+    minimum_settled_cases: Annotated[int, Field(strict=True, ge=1)] = _DEFAULT_MINIMUM_SETTLED_CASES
     budget: ResearchBudget = Field(default_factory=ResearchBudget)
     declared_usage: ResearchUsage = Field(default_factory=ResearchUsage)
     research_artifacts: dict[Nonempty, dict] = Field(default_factory=dict)
@@ -100,7 +101,12 @@ def _scores(rows):
 
 
 def inspect_feedback(
-    store, *, parent_method_id, as_of, group="forward_on_time", minimum_settled_cases=1
+    store,
+    *,
+    parent_method_id,
+    as_of,
+    group="forward_on_time",
+    minimum_settled_cases=_DEFAULT_MINIMUM_SETTLED_CASES,
 ):
     """返回完整父方法反馈、可用案例 ID 和触发状态，保留待结算与未知案例。"""
     if group not in {"forward_on_time", "forward_late", "replay"}:

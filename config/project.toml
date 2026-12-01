@@ -1,12 +1,12 @@
-# fund-research CLI 读取此配置；研究日程仍由 Codex 原生任务另行设置。
+# fund-research CLI 读取此配置；实际前向运行与日程在 Dot 云端执行；本文件不控制原生日程。
 [project]
 name = "基金舆情研究"
 timezone = "Asia/Shanghai"
 phase = "forward_paper"
 
 [runtime]
-host = "codex"
-llm_execution = "current_codex_session"
+host = "dot"
+llm_execution = "current_dot_session"
 additional_llm_calls = false
 nested_agent_cli = false
 local_non_llm_training = true
@@ -19,7 +19,7 @@ target = "official_unit_nav_return"
 
 [schedule]
 enabled = false
-# 2026-11-04 核对两个原生 heartbeat 均已暂停；此字段本身不控制任务。
+# 此字段仅表示本地 CLI 不调度。Dot 启停与触发以 Scheduled 记录为准。
 forecast_time = "20:30"
 evidence_cutoff_time = "20:45"
 

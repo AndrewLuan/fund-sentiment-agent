@@ -93,3 +93,34 @@ PYTHONPATH=src /tmp/fund-readonly-mcp-venv/bin/python -B -m pytest tests/test_re
 当前会话已完成真实 MCP stdio 客户端离线验证。当前 PATH 中 `dsh`／`deepseek`、`/Applications` 中 DeepSeek 应用，以及 `~/.dsh`、`~/.config/dsh` 的检查结果为空。此会话可用的是开发 checkout 和离线环境；Harness 实例、Cordis 配置位置和模型会话尚待运行方提供。GitHub issue #12 的真实 Harness 查询验收保持待验证。
 
 接入环境准备好后，由用户的 Dot／指定运行方加载上述配置，确认四个工具出现，执行一次 `predictions` 查询（`fund_code: FD003096`），再执行 `orders`、`prediction_accuracy` 和 `ledger_audit`。保存 Harness 版本／提交、实际启动参数、北京时间、请求参数、完整工具结果、数据哈希和退出／报错状态。模型对话沿用该环境已有授权配置。接入过程中的权限或数据路径问题回传用户决定。
+
+### 已有宿主中的无模型验收路径
+
+固定版本的 [MCP Manager](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/mcp/mcp-manager/README.md) 随 Web／Desktop profile 挂载。在有权使用的专属宿主上，可以在 Settings 中单独添加 `fund_readonly` 服务器，用上面 stdio 配置中的实际 `cwd/command/args` 执行 probe，核对连接和工具列表。管理器是全 Host 范围；若只授权给某一 agent，应使用上述 scope 内插件配置，不在全局 Settings 添加。不要用 patch 覆盖现有服务器列表。probe 只能证明握手与发现。
+
+若宿主已有获授权的程序化工具执行入口，使用其 [工具服务](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/docs/subsystems/tools.md) `ctx.tools.execute()` 发起普通工具调用批次，逐个调用四个 `mcp__fund_readonly__*` 查询并检查数据时间与来源哈希。这一路径不需要发起模型聊天或启动嵌套 DSH CLI；程序化调用没有模型步骤日志，须单独保存请求与结果。仅有 Settings、无已授权工具执行入口时，验收只记到发现阶段。开发机上发现的 MCP 插件源码快照及其他项目的通用 Cordis 依赖均不构成已运行的目标 Harness。
+
+### Dot 在隔离的一次性宿主上调用四个工具
+
+专属宿主可运行 [harness_readonly_probe.mjs](../tools/harness_readonly_probe.mjs)。它使用官方 Cordis Context，依次加载 session-projection、system-prompt、tools、native executor、MCP client；前四项的加载顺序可对照[上游测试](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/mcp/mcp-client/tests/mcp-client.spec.ts)。不启动 Web、DSH CLI、Agent 或模型。四项查询都经过官方执行器和 stdio MCP 桥。
+
+前提：在临时构建目录准备官方源码的**干净 checkout**，提交为上表的 `4b399c3…`；不要改基金项目自身的分支。使用该提交根目录 package.json 要求的 Node `^24.22.3 || >=26.13.1` 和 pnpm `11.28.5`。从空构建目录使用上游 `pnpm-lock.yaml` 执行 `pnpm install --frozen-lockfile` 和上游 `pnpm run build`，或复用同提交、同锁文件的可信已构建 checkout。仅下载零散的 TS 源文件不能代替构建。项目 Python 依赖另由基金项目的 `uv.lock` 提供。若环境无可用构建或依赖下载渠道，应记录具体缺项，不能以 SDK 客户端结果替代。
+
+在 Linux Dot 运行，指定真实路径（包括已经构建的上游 checkout）。`private_evidence_root` 是已存在的**私有持久化**证据目录。若日报未含 `forecast_cases`，将同批保存的 `forecast-report` 路径作为脚本最后一个参数。运行者只授予服务读取这些输入的权限；回执含原始报告字段，保留在私有目录。
+
+```sh
+: "${built_upstream:?设置可信的上游构建目录}" "${project:?设置基金项目目录}" "${private_evidence_root:?设置私有证据目录}"
+umask 077
+run_dir=$(mktemp -d "$private_evidence_root/harness-XXXXXX") || exit 1
+mkdir "$run_dir/home" || exit 1
+env -i PATH="$PATH" HOME="$run_dir/home" TZ=Asia/Shanghai \
+  timeout -k 5s 90s node "$project/tools/harness_readonly_probe.mjs" \
+  "$built_upstream" "$project" "$project/data/forward/report.json" \
+  "$project/data/forward/paper.sqlite3" "$run_dir/receipt.json" \
+  >"$run_dir/host.stdout" 2>"$run_dir/host.stderr"
+code=$?
+echo "$code" >"$run_dir/exit-code"
+test "$code" -eq 0
+```
+
+回执内含插件版本与构建入口哈希、实际命令、起止时间、工具名、请求参数和结构化结果。各查询均需返回指定基金、可解析的数据时间及源 SHA-256，且回执 `ok=true`、退出码 0；另将摘要与实际输入快照哈希核对。看见四个名称、子进程启动或返回空样本本身都不证明预测与交易已完成，超时或无回执记为失败。这个探针验证专属临时宿主的集成；它不表示日常 Web/Desktop profile 已部署。

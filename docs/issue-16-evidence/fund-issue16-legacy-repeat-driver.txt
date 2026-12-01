@@ -1,0 +1,3 @@
+subprocess.TimeoutExpired: pytest legacy-carrier timed out after 449.9999574170215 seconds
+wrapper_exit=1
+pytest_natural_exit=none

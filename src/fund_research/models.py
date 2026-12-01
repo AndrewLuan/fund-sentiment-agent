@@ -378,8 +378,8 @@ class SettlementObservation(Record):
 
 
 class Runtime(Record):
-    host: Literal["codex"] = "codex"
-    llm_execution: Literal["current_codex_session"] = "current_codex_session"
+    host: Literal["codex", "dot"] = "codex"
+    llm_execution: Literal["current_codex_session", "current_dot_session"] = "current_codex_session"
     additional_llm_calls: Literal[False] = False
     nested_agent_cli: Literal[False] = False
     local_non_llm_training: bool = True

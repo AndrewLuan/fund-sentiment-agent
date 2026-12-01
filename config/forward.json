@@ -153,7 +153,5 @@
   "lookback_dates": 252,
   "buy_threshold": 0.55,
   "sell_threshold": 0.45,
-  "root": "data/forward",
-  "automation_id": "automation",
-  "refresh_automation_id": "automation-2"
+  "root": "data/forward"
 }
