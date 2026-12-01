@@ -2094,11 +2094,25 @@ class LiveSession:
                     raise ValueError("已有周期尚未超过截止时间")
                 return
             config = cycle.get("shadow_config")
-            if not isinstance(config, dict) or type(config.get("enabled")) is not bool:
+            # 最初的八字段周期早于影子配置和周期登记。仅在按原账户核对
+            # 确实没有需追踪的买卖建议时，允许从这种旧周期过渡。
+            legacy = set(cycle) == {
+                "generated_at",
+                "target_nav_date",
+                "base_nav_date",
+                "snapshot",
+                "frequency_method_id",
+                "deadline",
+                "bootstrap",
+                "sentiment_status",
+            }
+            if legacy and strict:
+                self._cycle_registry_gate(cycle)
+            elif not isinstance(config, dict) or type(config.get("enabled")) is not bool:
                 if strict:
                     raise ValueError("冻结周期影子配置无法核验")
                 return
-            if not config["enabled"]:
+            if not legacy and not config["enabled"]:
                 return
             target = cycle["target_nav_date"]
             intents = []
@@ -2110,11 +2124,13 @@ class LiveSession:
                         if (
                             intent["action"] in ("buy", "sell")
                             and intent["execution_date"] == target
-                            and _instant(intent["deadline"]) == deadline
+                            and (legacy or _instant(intent["deadline"]) == deadline)
                         ):
                             intents.append((account, intent))
             if not intents:
                 return
+            if legacy:
+                raise ValueError("旧周期含有买卖建议，冻结周期影子配置无法核验")
             from .paired_portfolio_protocol import _sync_ledger_directory
 
             diagnostic = dict(
