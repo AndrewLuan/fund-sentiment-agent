@@ -34,3 +34,23 @@ def test_diagnostics_do_not_promote_local_report_to_dot_receipt(tmp_path):
     assert [row["status"] for row in result["funds"]] == ["unknown", "failed", "unknown"]
     assert result["funds"][0]["latest_nav_date"] == "2026-11-11"
     assert list(root.iterdir()) == [report]
+
+
+def test_dot_and_legacy_runtime_validate_execution_boundaries():
+    import pytest
+    from pydantic import ValidationError
+
+    from fund_research.project_settings import ProjectSettings
+
+    for host, execution in (("dot", "current_dot_session"), ("codex", "current_codex_session")):
+        conf = {"project": {}, "runtime": {"host": host, "llm_execution": execution}}
+        assert ProjectSettings.model_validate(conf).runtime.host == host
+        for unsafe in ("additional_llm_calls", "nested_agent_cli"):
+            with pytest.raises(ValidationError):
+                ProjectSettings.model_validate(
+                    {**conf, "runtime": {**conf["runtime"], unsafe: True}}
+                )
+    with pytest.raises(ValidationError):
+        ProjectSettings.model_validate(
+            {"project": {}, "runtime": {"host": "dot", "llm_execution": "current_codex_session"}}
+        )

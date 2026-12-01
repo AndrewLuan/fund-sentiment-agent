@@ -116,8 +116,8 @@ from .models import (
     ForecastInput,
     SearchRunInput,
     check_temporal_integrity,
-    load_settings,
 )
+from .project_settings import load_settings
 from .sentiment import AnnotationInput, SnapshotInput
 
 app = typer.Typer(no_args_is_help=True, help="Codex 基金研究工具；不调用额外 LLM。")

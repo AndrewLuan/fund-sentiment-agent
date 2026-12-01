@@ -18,15 +18,11 @@ write_report 原子替换看板报告，错误和滞后数据保留；浏览器�
 refresh 逐基金保存实际行情批次及版本交接，部分成功只推进可用净值对应的既有记录；
 本批未取得的基金在账户、影子及建议视图中统一标记估值未知，部分批次暂停权益曲线。
 预测明细保留账本原有理由和信息截止，供看板解释每一条预测的依据及时间范围。
-market_history 交接规范历史行及来源、取得时间；forecast_cases 保留同次账本核验的
-逐例结算与方法身份，供 dashboard 连接逐日预测、建议和订单，核验失败时状态为 unknown。
-trade_audits 复用 workflow_proof_audit 的真实周期与申请证明核验，按策略账户交接批次结果。
 行情明细的净值日期和获取时间来自同一最新日期行，避免较旧日期的后续修订混淆时效。
 报告中的 prediction_scores 直接使用 Ledger.score 的日期等权分组，保留准时、迟到、
 回放及待结算边界；方法名称另附映射，不在看板重算或混入模拟交易收益。
 交易日历仅用于本次明确配置的境内基金，基金暂停日仍须配置。历史研究目录不改写。
 每个公开写入入口持同一个运行锁，失败不自动重试；模拟引擎另用SQLite事务幂等。
-旧版就绪周期迁移后，_cycle_history 通过全部基线预测的摘要核验新位置的同名行情文件。
 cycle-latest 冻结行情、日期、截止及方法；基线准备完成后才允许应用舆情。
 新周期在写入 preparing 清单后登记不可变周期证明，再生成预测、建议及订单；
 恢复、申请和过期归档分别核验证明，旧周期仅保留原有恢复流程与未认证状态。
@@ -546,21 +542,7 @@ class LiveSession:
     def _cycle_history(self, cycle):
         """核对周期冻结的文件，并按当前时钟读取该原始快照。"""
         path = Path(cycle["snapshot"])
-        try:
-            payload = path.read_bytes()
-        except FileNotFoundError:
-            if (
-                cycle.get("registry") is not None
-                or cycle.get("baseline_status", "ready") != "ready"
-                or not path.is_absolute()
-                or path.parent.name != "market"
-            ):
-                raise
-            path = self.root.absolute() / "market" / path.name
-            if path.resolve(strict=True) != path or not path.is_file():
-                raise ValueError("迁移后的行情快照必须是规范路径下的普通文件")
-            payload = path.read_bytes()
-            self._baseline_predictions(cycle, sha256(payload).hexdigest())
+        payload = path.read_bytes()
         digest = sha256(payload).hexdigest()
         if cycle.get("snapshot_sha256", digest) != digest:
             raise ValueError("周期冻结的行情快照哈希不匹配")
@@ -573,6 +555,30 @@ class LiveSession:
             ),
             self.clock(),
         )
+
+    def _cycle_history_with_legacy_location(self, cycle):
+        """常规入口可恢复迁移前的未登记周期；缺证证明仅使用原严格读取入口。"""
+        try:
+            return self._cycle_history(cycle)
+        except FileNotFoundError as exc:
+            old_path = Path(cycle["snapshot"])
+            if (
+                exc.filename != str(old_path)
+                or cycle.get("registry") is not None
+                or cycle.get("baseline_status", "ready") != "ready"
+                or not old_path.is_absolute()
+                or old_path.parent.name != "market"
+            ):
+                raise
+        path = self.root.absolute() / "market" / old_path.name
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError("迁移后的行情快照必须是规范路径下的普通文件")
+        digest = sha256(path.read_bytes()).hexdigest()
+        self._baseline_predictions(cycle, digest)
+        if cycle.get("snapshot_sha256", digest) != digest:
+            raise ValueError("周期冻结的行情快照哈希不匹配")
+        # 用已核对的摘要再次读取，防止两次读取间替换；不改动冻结的清单。
+        return self._cycle_history({**cycle, "snapshot": str(path), "snapshot_sha256": digest})
 
     def _write_cycle(self, path, cycle):
         """原子保存周期并同步目录，在登记证明前保留可重建上下文。"""
@@ -829,7 +835,7 @@ class LiveSession:
             or not isinstance(cycle["bootstrap"], bool)
         ):
             raise ValueError("未完成周期尚未过期或冻结上下文无效")
-        path, _ = self._cycle_history(cycle)
+        path, _ = self._cycle_history_with_legacy_location(cycle)
         saved = self._check_partial_baseline(cycle, sha256(path.read_bytes()).hexdigest())
         if (self.root / "applications" / f"{old_target}.json").exists():
             raise ValueError("基线未完成周期存在舆情应用记录")
@@ -887,7 +893,7 @@ class LiveSession:
             if baseline_status not in ("preparing", "ready"):
                 raise CycleRegistrationError("周期基线状态无效")
             registration = self._cycle_registry_gate(cycle)
-            snapshot, _ = self._cycle_history(cycle)
+            snapshot, _ = self._cycle_history_with_legacy_location(cycle)
             digest = sha256(snapshot.read_bytes()).hexdigest()
             if baseline_status == "ready":
                 self._baseline_predictions(cycle, digest)
@@ -928,7 +934,7 @@ class LiveSession:
             status["baseline_status"] = cycle.get("baseline_status", "ready")
             if status["baseline_status"] not in ("preparing", "ready"):
                 raise ValueError("周期基线状态无效")
-            snapshot, _ = self._cycle_history(cycle)
+            snapshot, _ = self._cycle_history_with_legacy_location(cycle)
             digest = sha256(snapshot.read_bytes()).hexdigest()
             status["snapshot_sha256"] = digest
             status["registry"] = self._cycle_registry_gate(cycle)
@@ -1130,7 +1136,7 @@ class LiveSession:
                         or previous["bootstrap"] != bootstrap
                     ):
                         raise ValueError("同目标日周期冻结上下文冲突")
-                    path, history = self._cycle_history(previous)
+                    path, history = self._cycle_history_with_legacy_location(previous)
                     cycle = previous
                     if (
                         previous.get("baseline_status", "ready") == "preparing"
@@ -1158,7 +1164,7 @@ class LiveSession:
                                 raise ValueError("已有周期尚未超过截止时间")
                             # 保留损坏的旧清单，避免新周期覆盖尚未核验的登记记录。
                             self._cycle_registry_gate(previous)
-                            previous_path, _ = self._cycle_history(previous)
+                            previous_path, _ = self._cycle_history_with_legacy_location(previous)
                             self._baseline_predictions(
                                 previous, sha256(previous_path.read_bytes()).hexdigest()
                             )
@@ -1755,7 +1761,7 @@ class LiveSession:
         self.initialize()
         deadline = datetime.fromisoformat(cycle["deadline"])
         target = date.fromisoformat(cycle["target_nav_date"])
-        snapshot, history = self._cycle_history(cycle)
+        snapshot, history = self._cycle_history_with_legacy_location(cycle)
         digest = sha256(snapshot.read_bytes()).hexdigest()
         baselines = self._baseline_predictions(cycle, digest)
         methods = {m["method_id"]: Method.model_validate(m) for m in self.ledger.records("methods")}
@@ -3367,6 +3373,7 @@ class LiveSession:
                 errors=[f"{type(exc).__name__}: {exc}"],
             )
 
+    # 报告交接规范行情行与来源、结算案例、方法和已核验的交易批次。
     def write_report(
         self,
         history,

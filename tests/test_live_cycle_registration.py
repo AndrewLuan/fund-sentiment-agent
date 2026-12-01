@@ -310,6 +310,10 @@ def test_refresh_uses_verified_relocated_legacy_snapshot(rig):
         (live.ledger.root / f"{name}.jsonl").unlink()
     manifest.write_text(json.dumps(cycle))
     original = manifest.read_bytes()
+    with pytest.raises(FileNotFoundError):
+        live._cycle_history(cycle)  # strict source contract never substitutes a migrated path
+    with pytest.raises(FileNotFoundError):
+        live._cycle_history_with_legacy_location({**cycle, "registry": {"cycle_id": "registered"}})
     assert live.refresh()["cycle_status"]["error"] is None
     assert manifest.read_bytes() == original
     snapshot.write_bytes(snapshot.read_bytes() + b"\n")

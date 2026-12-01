@@ -29,7 +29,7 @@ def _current(session):
     }
     if cycle.get("fund_rules") != expected_rules:
         raise ValueError("cycle fund rules differ from configuration")
-    snapshot, _ = session._cycle_history(cycle)
+    snapshot, _ = session._cycle_history_with_legacy_location(cycle)
     digest = sha256(snapshot.read_bytes()).hexdigest()
     if digest != cycle.get("snapshot_sha256"):
         raise ValueError("cycle snapshot changed")

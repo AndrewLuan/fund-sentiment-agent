@@ -84,3 +84,39 @@ def test_loaded_proof_function_mismatch_is_rejected(configured, monkeypatch):
     with pytest.raises(ValueError, match="loaded dependency differs"):
         missing.register_missing_policy(live, spec)
     assert not live.ledger._read(missing._EVENTS)
+
+
+def test_dot_runtime_preserves_1edad51_policy_and_new_registration(configured):
+    """Model dependency frozen by 1edad51 before the Dot host migration."""
+    from pathlib import Path
+
+    from fund_research.project_settings import load_settings
+
+    live, clock, spec = configured
+    deployment = load_settings(Path(__file__).resolve().parents[1] / "config/project.toml")
+    assert deployment.runtime.host == "dot"
+    assert deployment.runtime.llm_execution == "current_dot_session"
+    old_models_hash = "5ac92f36be75728128a051d75423b4102339f79c4fb0f64b3c74bb890c83c241"
+    original = missing.register_missing_policy(live, spec)["event"]
+    assert (
+        original["identity"]["dependencies"]["direct_source_sha256"]["models.py"] == old_models_hash
+    )
+    clock[0] += timedelta(hours=2)
+    assert missing.read_missing_policy(live, original["record_id"])["event"] == original
+    next_spec = {"start_at": spec["end_at"], "end_at": (clock[0] + timedelta(days=40)).isoformat()}
+    next_event = missing.register_missing_policy(live, next_spec)["event"]
+    assert next_event["record_id"] != original["record_id"]
+    assert missing.read_missing_policy(live, next_event["record_id"])["status"] == "registered"
+
+
+def test_changed_baseline_lookback_cannot_reuse_frozen_policy(configured):
+    live, _, spec = configured
+    original = missing.register_missing_policy(live, spec)["event"]
+    live.settings = live.settings.model_copy(
+        update={"lookback_dates": live.settings.lookback_dates + 1}
+    )
+    with pytest.raises(ValueError, match="missing-evidence policy dependencies changed"):
+        missing.read_missing_policy(live, original["record_id"])
+    with pytest.raises(ValueError, match="missing-evidence policy dependencies changed"):
+        missing.register_missing_policy(live, spec)
+    assert live.ledger._read(missing._EVENTS) == [original]
