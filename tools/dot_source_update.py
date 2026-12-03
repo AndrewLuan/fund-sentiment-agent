@@ -1,3 +1,7 @@
+# 本工具按两份经核验的 Git 归档原地更新 Dot 源码，供部署和恢复流程调用。
+# load_archive 核验提交号、归档摘要和 ROOTS 中的受管路径，read_existing 检查盘上基线。
+# main 的 check 模式只读。apply 和 recover 逐文件替换或删除，再同步目录并回读目标版本。
+# recover 接受处于这两版中任一状态的文件，适用于部署中断后继续安装或调换归档回滚。
 """Apply two trusted Git archives in place, without touching runtime data or Git refs."""
 
 import argparse
@@ -84,12 +88,16 @@ def main():
     old = load_archive(args.old, args.old_sha256, args.old_commit)
     new = load_archive(args.new, args.new_sha256, args.new_commit)
     changes = []
+    affected_dirs = set()
     for key in sorted(old.keys() | new.keys()):
         current = read_existing(root, key)
         if current != old.get(key) and not (args.mode == "recover" and current == new.get(key)):
             raise ValueError(f"local change or path collision: {key}; stopped before writing")
         if current != new.get(key):
             changes.append(key)
+        # A recovery can see the target bytes left by a run that failed during directory sync.
+        if old.get(key) != new.get(key):
+            affected_dirs.update(root / parent for parent in key.parents)
     print(f"Verified {len(old)} base and {len(new)} target entries, {len(changes)} changes.")
     if args.mode == "check":
         return
@@ -109,6 +117,17 @@ def main():
                 os.replace(tmp.name, p)
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
+    # Persist child entries before the parent entries that name newly created directories.
+    for directory in sorted(affected_dirs, key=lambda path: len(path.parts), reverse=True):
+        try:
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        except FileNotFoundError:
+            # Recovery may target an absent file whose old directory was never created.
+            continue
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
     for key in old.keys() | new.keys():
         if read_existing(root, key) != new.get(key):
             raise ValueError(f"post-update verification failed: {key}")
