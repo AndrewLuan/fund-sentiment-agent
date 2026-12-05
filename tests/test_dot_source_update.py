@@ -1,13 +1,14 @@
 """测试 Dot 原地源码更新器的目录同步和中断恢复。
 
 release 用带提交标记的两个 tar 包模拟签发端，并在临时项目中保留原模拟账本。
-run_cli 通过脚本入口执行 check、apply、recover。测试记录 fsync 的文件及目录
-身份，核对发布的字节、子目录与父目录的同步次序，以及目录写回失败后的重试。
+run_cli 执行部署、恢复和只读核验。测试检查 fsync 次序和账本身份，模拟旧版、
+部分安装及回滚，核对 verify 的退出码、逐项摘要和读取失败记录。
 """
 
 import errno
 import hashlib
 import io
+import json
 import os
 import runpy
 import stat
@@ -47,8 +48,9 @@ def release(tmp_path, monkeypatch):
     old_args = make_archive(tmp_path / "old.tar", OLD, "a" * 40)
     new_args = make_archive(tmp_path / "new.tar", NEW, "b" * 40)
 
-    def run_cli(mode):
-        monkeypatch.setattr(sys, "argv", [str(SCRIPT), mode, str(root), *old_args, *new_args])
+    def run_cli(mode, *, rollback=False):
+        base, target = (new_args, old_args) if rollback else (old_args, new_args)
+        monkeypatch.setattr(sys, "argv", [str(SCRIPT), mode, str(root), *base, *target])
         runpy.run_path(str(SCRIPT), run_name="__main__")
 
     return root, run_cli
@@ -101,6 +103,66 @@ def test_apply_syncs_created_replaced_and_removed_entries(release, monkeypatch):
     for name in ("src/live.py", "tools/sub/new.py"):
         path = root / name
         assert calls.index(path.stat().st_ino) < calls.index(path.parent.stat().st_ino)
+
+
+def test_verify_collects_all_differences_without_writing(release, monkeypatch, capsys):
+    root, run_cli = release
+    keep = root / "docs/keep.md"
+    keep.unlink()
+    keep.symlink_to(root / next(iter(LEDGER)))
+    original = file_contents(root)
+    calls = record_fsync(monkeypatch)
+    with pytest.raises(SystemExit) as error:
+        run_cli("verify")
+    assert error.value.code == 42
+    report = json.loads(capsys.readouterr().out)
+    assert report["target_commit"] == "b" * 40
+    assert report["checked_paths"] == len(OLD.keys() | NEW.keys())
+    assert report["failed_paths"] == 4
+    entries = report["entries"]
+    assert entries["docs/keep.md"]["status"] == "unreadable"
+    assert "actual_sha256" not in entries["docs/keep.md"]
+    assert entries["src/live.py"] == {
+        "status": "different",
+        "expected_sha256": hashlib.sha256(b"updated").hexdigest(),
+        "actual_sha256": hashlib.sha256(b"previous").hexdigest(),
+    }
+    assert entries["docs/retired.md"]["status"] == "still_present"
+    assert entries["tools/sub/new.py"]["status"] == "missing"
+    assert entries["uv.lock"]["status"] == "match"
+    assert calls == []
+    assert keep.is_symlink()
+    assert file_contents(root) == original
+
+
+def test_verify_after_install_and_rollback(release, capsys):
+    root, run_cli = release
+    ledger = root / next(iter(LEDGER))
+    inode = ledger.stat().st_ino
+    for rollback, target, retired in [
+        (False, NEW, "docs/retired.md"),
+        (True, OLD, "tools/sub/new.py"),
+    ]:
+        run_cli("apply", rollback=rollback)
+        capsys.readouterr()
+        run_cli("verify", rollback=rollback)
+        report = json.loads(capsys.readouterr().out)
+        assert report["target_files"] == len(target)
+        assert report["failed_paths"] == 0
+        assert report["entries"][retired] == {
+            "status": "removed",
+            "expected_sha256": None,
+            "actual_sha256": None,
+        }
+        for path, data in target.items():
+            digest = hashlib.sha256(data).hexdigest()
+            assert report["entries"][path] == {
+                "status": "match",
+                "expected_sha256": digest,
+                "actual_sha256": digest,
+            }
+        assert file_contents(root) == target | LEDGER
+        assert ledger.stat().st_ino == inode
 
 
 def test_recover_retries_directory_sync_after_all_contents_match(release, monkeypatch, capsys):

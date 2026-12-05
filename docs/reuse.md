@@ -564,3 +564,9 @@ Harness 固定为 [`4b399c39a6d1479cd84ca591b4d7c88e24d38a96`](https://github.co
 历史走势复用 `nav_snapshot_csv` 的规范解析、SHA256 和版本信息；逐日检视复用 `Ledger.forecast_report`、`advice_daily_view` 和既有模拟批次审计。新增三个 dashboard 投影模块负责基金日期筛选、缺失日展开、身份关联及页面渲染。生产报告对舆情账户使用 `audit_proven_workflow` 核验真实周期及申请原件，频率账户沿用原批次审计并保留关联待核验状态。[数据契约及验证](issue-7-8-dashboard.md)
 
 反馈闭环组合 Ledger 的历史反馈、方法内容身份和 `evaluation_plan`／`forecast_comparison`；暂定交易与到账影子研究继续原入口。新增薄层固定已阅读反馈哈希、改动依据、父方法、声明预算与研究产物指纹，双侧指标按共同目标日期等权，未来决定沿用原事前 Brier 规则。[具体复用版本、预算及运行交接](issue-9-feedback.md)
+
+## Dot 部署后的只读源码核验（#14）
+
+签发端沿用 Git 2.48.1 的 `git archive`（GPL-2.0），它将提交号写入 tar 的全局 PAX 头。[固定版本实现](https://github.com/git/git/blob/v2.48.1/archive-tar.c) · [许可](https://github.com/git/git/blob/v2.48.1/COPYING)
+
+归档认证、路径许可及逐文件读取沿用本私库 `2770df2` 的更新器，在原脚本内增加 `verify`。归档提供目标字节和受管路径，原有 `check` 在部署前遇到首处基线差异时停止。跨启动调查需要在同一次只读检查中记录所有差异，包括旧版应移除的文件。新入口将每个路径的读取状态和 SHA256 写至标准输出。离线用两份固定归档检验安装、回滚、缺失、内容不同和读取错误。云端用不同启动的原路径、项目外标记与原账本完成验收。[原更新器](https://github.com/AndrewLuan/fund-sentiment-agent/blob/2770df227260950863dbccd5b69db2655fbb0d34/tools/dot_source_update.py) · [云端命令](issue-14-dot-source-update.md#在原云端启动中只读复核)

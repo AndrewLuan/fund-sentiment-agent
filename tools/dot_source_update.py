@@ -1,11 +1,13 @@
 # 本工具按两份经核验的 Git 归档原地更新 Dot 源码，供部署和恢复流程调用。
 # load_archive 核验提交号、归档摘要和 ROOTS 中的受管路径，read_existing 检查盘上基线。
-# main 的 check 模式只读。apply 和 recover 逐文件替换或删除，再同步目录并回读目标版本。
+# check 预检旧版；verify_target 按新旧归档的路径并集只读核验安装结果，在 stdout 输出
+# 各项摘要及差异。verify 模式遇差异返回 42。apply 和 recover 写入后同步目录并回读。
 # recover 接受处于这两版中任一状态的文件，适用于部署中断后继续安装或调换归档回滚。
 """Apply two trusted Git archives in place, without touching runtime data or Git refs."""
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import stat
@@ -63,19 +65,72 @@ def load_archive(path, digest, commit):
 
 def read_existing(root, key):
     p = root / key
-    for ancestor in p.parents:
-        if ancestor == root:
-            break
-        if ancestor.is_symlink() or (ancestor.exists() and not ancestor.is_dir()):
-            raise ValueError(f"unsafe parent: {ancestor}")
-    if p.is_symlink() or (p.exists() and not p.is_file()):
+    parent = root
+    try:
+        for component in key.parts[:-1]:
+            parent /= component
+            if not stat.S_ISDIR(parent.lstat().st_mode):
+                raise ValueError(f"unsafe parent: {parent}")
+        mode = p.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
         raise ValueError(f"not a regular file: {key}")
-    return p.read_bytes() if p.exists() else None
+    return p.read_bytes()
+
+
+def verify_target(root, old, new, args):
+    entries = {}
+    failures = 0
+    for key in sorted(old.keys() | new.keys()):
+        expected = new.get(key)
+        entry = {
+            "expected_sha256": hashlib.sha256(expected).hexdigest()
+            if expected is not None
+            else None
+        }
+        try:
+            current = read_existing(root, key)
+        except (OSError, ValueError) as exc:
+            entry.update(status="unreadable", error=str(exc))
+        else:
+            entry["actual_sha256"] = (
+                hashlib.sha256(current).hexdigest() if current is not None else None
+            )
+            if current == expected:
+                entry["status"] = "match" if expected is not None else "removed"
+            elif expected is None:
+                entry["status"] = "still_present"
+            elif current is None:
+                entry["status"] = "missing"
+            else:
+                entry["status"] = "different"
+        if entry["status"] not in {"match", "removed"}:
+            failures += 1
+        entries[str(key)] = entry
+    print(
+        json.dumps(
+            {
+                "project": str(root),
+                "base_commit": args.old_commit,
+                "target_commit": args.new_commit,
+                "base_archive_sha256": args.old_sha256,
+                "target_archive_sha256": args.new_sha256,
+                "target_files": len(new),
+                "checked_paths": len(entries),
+                "failed_paths": failures,
+                "entries": entries,
+            },
+            indent=2,
+        )
+    )
+    if failures:
+        raise SystemExit(42)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["check", "apply", "recover"])
+    parser.add_argument("mode", choices=["check", "apply", "recover", "verify"])
     parser.add_argument("root", type=Path)
     for name in ("old", "new"):
         parser.add_argument(name, type=Path)
@@ -87,6 +142,9 @@ def main():
         parser.error("expected the existing unpacked Dot project, not a Git checkout")
     old = load_archive(args.old, args.old_sha256, args.old_commit)
     new = load_archive(args.new, args.new_sha256, args.new_commit)
+    if args.mode == "verify":
+        verify_target(root, old, new, args)
+        return
     changes = []
     affected_dirs = set()
     for key in sorted(old.keys() | new.keys()):
